@@ -1,0 +1,906 @@
+import Cocoa
+import WebKit
+import Network
+import Carbon
+
+final class PetPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class GlassPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private static weak var sharedDelegate: AppDelegate?
+
+    private var petPanel: PetPanel!
+    private var petWebView: WKWebView!
+
+    private var glassPanel: GlassPanel!
+    private var glassWebView: WKWebView!
+
+    private var statusItem: NSStatusItem!
+    private var menu: NSMenu!
+    private var alwaysOnTopItem: NSMenuItem!
+    private var snoozeItem: NSMenuItem!
+    private var loginItem: NSMenuItem!
+
+    private var webRoot: URL!
+    private var userPetSize: CGFloat = 180
+    private var petSize: CGFloat = 180
+    private var isGlassOpen = false
+    private var isSnoozed = false
+    private var isDragging = false
+    private var dragStartMouse: NSPoint = .zero
+    private var dragStartOrigin: NSPoint = .zero
+    private var lastMousePoint: NSPoint = .zero
+    private var gazeTimer: Timer?
+    private var focusTimer: Timer?
+    private var httpListener: NWListener?
+    private var hotKeyRef: EventHotKeyRef?
+    private var appResignObserver: NSObjectProtocol?
+    private let serverPort: UInt16 = 4789
+
+    private let voiceEngine = AudioVoiceEngine()
+    private let behaviorEngine = WindowBehaviorEngine()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDelegate.sharedDelegate = self
+        webRoot = Bundle.main.resourceURL!.appendingPathComponent("web")
+        setupEditMenu()
+        setupPetPanel()
+        setupGlassPanel()
+        setupStatusBar()
+        wireVoiceEngine()
+        wireBehaviorEngine()
+        registerGlobalHotkey()
+        // Auto-hide GlassPanel cleanly like a native macOS popover when clicking another app!
+        appResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.isGlassOpen else { return }
+            self.setGlassOpen(false)
+        }
+        startLocalServerAndLoad()
+        startGlobalGazeTimer()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let obs = appResignObserver { NotificationCenter.default.removeObserver(obs) }
+        gazeTimer?.invalidate()
+        focusTimer?.invalidate()
+        behaviorEngine.stop()
+        voiceEngine.stopSpeaking()
+        voiceEngine.stopListening()
+        voiceEngine.shutdownLocalWorker()
+        httpListener?.cancel()
+        if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
+    }
+
+    // Zero-permission global hotkey: Control + Option + V toggles Liquid Glass panel from any app!
+    private func registerGlobalHotkey() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, _ -> OSStatus in
+                DispatchQueue.main.async {
+                    AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            nil,
+            nil
+        )
+        let hotKeyID = EventHotKeyID(signature: OSType(0x56495349), id: 1) // 'VISI'
+        // kVK_ANSI_V = 9, controlKey | optionKey
+        RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
+
+    private func toggleGlassFromHotkey() {
+        setGlassOpen(!isGlassOpen)
+    }
+
+    // Standard hidden Edit menu so Cmd+C / Cmd+V / Cmd+X / Cmd+A work inside WKWebView inputs.
+    private func setupEditMenu() {
+        let mainMenu = NSMenu()
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    // MARK: - Panel 1: Tight Transparent Borderless Pet Stage
+    private func setupPetPanel() {
+        let size = petWindowSize()
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let origin = NSPoint(x: screen.maxX - size.width - 24, y: screen.minY + 20)
+
+        petPanel = PetPanel(
+            contentRect: NSRect(origin: origin, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        petPanel.isOpaque = false
+        petPanel.backgroundColor = .clear
+        petPanel.hasShadow = false
+        petPanel.level = .floating
+        petPanel.hidesOnDeactivate = false
+        petPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        petPanel.ignoresMouseEvents = false
+
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "visiHost")
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+
+        petWebView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: config)
+        petWebView.autoresizingMask = [.width, .height]
+        petWebView.navigationDelegate = self
+        petWebView.setValue(false, forKey: "drawsBackground")
+
+        petPanel.contentView = petWebView
+        petPanel.orderFrontRegardless()
+    }
+
+    // MARK: - Panel 2: Native Apple Liquid Glass Panel (NSGlassEffectView on macOS 26+)
+    private func setupGlassPanel() {
+        let size = NSSize(width: 356, height: 452)
+        glassPanel = GlassPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        glassPanel.isOpaque = false
+        glassPanel.backgroundColor = .clear
+        glassPanel.hasShadow = true
+        glassPanel.level = .floating
+        glassPanel.hidesOnDeactivate = false
+        glassPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "visiHost")
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+
+        glassWebView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: config)
+        glassWebView.autoresizingMask = [.width, .height]
+        glassWebView.navigationDelegate = self
+        glassWebView.setValue(false, forKey: "drawsBackground")
+
+        let container: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: NSRect(origin: .zero, size: size))
+            glass.autoresizingMask = [.width, .height]
+            glass.cornerRadius = 28
+            glass.tintColor = NSColor.black.withAlphaComponent(0.18)
+            glass.contentView = glassWebView
+            container = glass
+        } else {
+            let fx = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+            fx.autoresizingMask = [.width, .height]
+            fx.material = .hudWindow
+            fx.blendingMode = .behindWindow
+            fx.state = .active
+            fx.wantsLayer = true
+            fx.layer?.cornerRadius = 28
+            fx.layer?.masksToBounds = true
+            fx.addSubview(glassWebView)
+            container = fx
+        }
+
+        glassPanel.contentView = container
+        glassPanel.orderOut(nil)
+    }
+
+    private func petWindowSize() -> NSSize {
+        // Tight hitbox so invisible transparent padding never blocks nearby window buttons/tabs.
+        NSSize(width: petSize + 8, height: petSize + 28)
+    }
+
+    private func positionGlassNearPet() {
+        let petFrame = petPanel.frame
+        let glassSize = glassPanel.frame.size
+        let screen = petPanel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+
+        let onRightHalf = petFrame.midX >= screen.midX
+        var x = onRightHalf ? (petFrame.maxX - glassSize.width) : petFrame.minX
+        var y: CGFloat
+
+        // Never overlap Visi: open cleanly ABOVE if room exists, else BELOW, else BESIDE!
+        if petFrame.maxY + 10 + glassSize.height <= screen.maxY - 8 {
+            y = petFrame.maxY + 10
+        } else if petFrame.minY - 10 - glassSize.height >= screen.minY + 8 {
+            y = petFrame.minY - glassSize.height - 10
+        } else {
+            x = onRightHalf ? (petFrame.minX - glassSize.width - 12) : (petFrame.maxX + 12)
+            y = petFrame.midY - glassSize.height * 0.5
+        }
+
+        x = max(screen.minX + 10, min(x, screen.maxX - glassSize.width - 10))
+        y = max(screen.minY + 10, min(y, screen.maxY - glassSize.height - 10))
+        glassPanel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    private func setGlassOpen(_ open: Bool, tab: String? = nil) {
+        isGlassOpen = open
+        sendPetCommand(["glassOpen": open])
+        if open {
+            if !petPanel.isVisible {
+                isSnoozed = false
+                snoozeItem.state = .off
+                petPanel.orderFrontRegardless()
+                sendPetPower(paused: false)
+            }
+            positionGlassNearPet()
+            NSApp.activate(ignoringOtherApps: true)
+            glassPanel.makeKeyAndOrderFront(nil)
+            if let tab = tab {
+                sendGlassEvent(["type": "setTab", "tab": tab])
+            }
+            sendGlassEvent(["type": "opened"])
+        } else {
+            glassPanel.orderOut(nil)
+        }
+    }
+
+    // MARK: - Wiring Voice & Spatial Behavior Engines
+    private func wireVoiceEngine() {
+        voiceEngine.onVoiceLevel = { [weak self] level in
+            guard let self = self else { return }
+            let jsVal = level == nil ? "null" : String(format: "%.3f", level!)
+            self.petWebView.evaluateJavaScript("window.__visiVoiceLevel && window.__visiVoiceLevel(\(jsVal));", completionHandler: nil)
+        }
+        voiceEngine.onSpeechState = { [weak self] speaking in
+            guard let self = self else { return }
+            self.sendPetCommand(["speechActive": speaking])
+            self.sendGlassEvent(["type": "speechState", "speaking": speaking])
+        }
+        voiceEngine.onSttEvent = { [weak self] payload in
+            guard let self = self else { return }
+            if let listening = payload["listening"] as? Bool {
+                self.sendPetCommand(["sttListening": listening, "sttLevel": payload["level"] ?? 0])
+            }
+            var ev = payload
+            ev["type"] = "stt"
+            self.sendGlassEvent(ev)
+        }
+    }
+
+    private func wireBehaviorEngine() {
+        behaviorEngine.isPausedByInteraction = { [weak self] in
+            guard let self = self else { return true }
+            return self.isDragging || self.isGlassOpen || self.isSnoozed || !self.petPanel.isVisible
+        }
+        behaviorEngine.getPetFrame = { [weak self] in self?.petPanel.frame ?? .zero }
+        behaviorEngine.setPetOrigin = { [weak self] pt in self?.petPanel.setFrameOrigin(pt) }
+        behaviorEngine.setPetAlpha = { [weak self] alpha in self?.petPanel.alphaValue = alpha }
+        behaviorEngine.setStealthHidden = { [weak self] hidden in
+            guard let self = self else { return }
+            if hidden {
+                self.petPanel.orderOut(nil)
+                self.glassPanel.orderOut(nil)
+                self.sendPetPower(paused: true)
+            } else if !self.isSnoozed {
+                self.petPanel.orderFrontRegardless()
+                self.sendPetPower(paused: false)
+            }
+        }
+        behaviorEngine.onAppContext = { [weak self] bundleId, appName, category in
+            let payload: [String: Any] = ["bundleId": bundleId, "appName": appName, "category": category]
+            self?.sendPetAppContext(payload)
+            var ev = payload
+            ev["type"] = "appContext"
+            self?.sendGlassEvent(ev)
+        }
+        behaviorEngine.onPageTarget = { [weak self] x, y in
+            self?.sendPetCommand(["pageTarget": ["x": x, "y": y]])
+        }
+        behaviorEngine.onPowerState = { [weak self] paused in
+            self?.sendPetPower(paused: paused)
+        }
+        behaviorEngine.onDodgeReaction = { [weak self] in
+            self?.sendPetCommand(["feeling": "startled", "hold": 1.6, "accent": "glance"])
+        }
+        behaviorEngine.start()
+    }
+
+    // Only polls mouse when gazeMode == "mouse" (ZERO work in Page / Wander / Still modes!)
+    private func startGlobalGazeTimer() {
+        gazeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+            guard let self = self,
+                  self.petPanel.isVisible,
+                  !self.isDragging,
+                  !self.isSnoozed,
+                  self.behaviorEngine.config.gazeMode == "mouse" else { return }
+            let mouse = NSEvent.mouseLocation
+            if abs(mouse.x - self.lastMousePoint.x) < 1.0 && abs(mouse.y - self.lastMousePoint.y) < 1.0 {
+                return
+            }
+            self.lastMousePoint = mouse
+            let frame = self.petPanel.frame
+            let localX = mouse.x - frame.minX
+            let localY = frame.maxY - mouse.y
+            self.petWebView.evaluateJavaScript("window.__visiGaze && window.__visiGaze(\(localX),\(localY));", completionHandler: nil)
+        }
+    }
+
+    // MARK: - WKScriptMessageHandler
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
+        let senderWebView = message.webView ?? glassWebView!
+
+        switch type {
+        case "toggleGlass":
+            setGlassOpen(!isGlassOpen)
+        case "openGlass":
+            setGlassOpen(true, tab: body["tab"] as? String)
+        case "closeGlass":
+            setGlassOpen(false)
+        case "focusGlass":
+            NSApp.activate(ignoringOtherApps: true)
+            glassPanel.makeKeyAndOrderFront(nil)
+        case "dragStart":
+            isDragging = true
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = petPanel.frame.origin
+        case "dragMove":
+            guard isDragging else { return }
+            let now = NSEvent.mouseLocation
+            let nextOrigin = NSPoint(
+                x: dragStartOrigin.x + (now.x - dragStartMouse.x),
+                y: dragStartOrigin.y + (now.y - dragStartMouse.y)
+            )
+            petPanel.setFrameOrigin(nextOrigin)
+            if isGlassOpen { positionGlassNearPet() }
+        case "dragEnd":
+            isDragging = false
+        case "openContextMenu":
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        case "visiCmd":
+            if let cmd = body["cmd"] as? [String: Any] {
+                sendPetCommand(cmd)
+            }
+        case "petState":
+            if isGlassOpen {
+                var ev = body
+                ev["type"] = "petState"
+                sendGlassEvent(ev)
+            }
+        case "setPetSize":
+            if let px = body["size"] as? Double {
+                userPetSize = CGFloat(max(110, min(300, px)))
+                if behaviorEngine.config.moveMode != "perch" {
+                    resizePet(to: userPetSize)
+                }
+            }
+        case "setBehavior":
+            if let cfg = body["config"] as? [String: Any] {
+                var next = behaviorEngine.config
+                let prevMove = next.moveMode
+                if let m = cfg["moveMode"] as? String { next.moveMode = m }
+                if let g = cfg["gazeMode"] as? String { next.gazeMode = g }
+                if let d = cfg["cursorDodge"] as? Bool { next.cursorDodge = d }
+                if let f = cfg["proximityFade"] as? Bool { next.proximityFade = f }
+                if let a = cfg["appAdaptive"] as? Bool { next.appAdaptive = a }
+                if let s = cfg["autoStealth"] as? Bool { next.autoStealth = s }
+                if let t = cfg["alwaysOnTop"] as? Bool {
+                    next.alwaysOnTop = t
+                    let lvl: NSWindow.Level = t ? .floating : .normal
+                    petPanel.level = lvl
+                    glassPanel.level = lvl
+                    alwaysOnTopItem.state = t ? .on : .off
+                }
+                if next.moveMode == "perch" && prevMove != "perch" {
+                    resizePet(to: min(userPetSize, 112))
+                } else if next.moveMode != "perch" && prevMove == "perch" {
+                    resizePet(to: userPetSize)
+                }
+                behaviorEngine.applyConfig(next)
+                sendPetCommand(["gazeMode": next.gazeMode, "appAdaptive": next.appAdaptive])
+            }
+        case "setLoginItem":
+            let enable = (body["enabled"] as? Bool) ?? false
+            let active = UsageAndSystemBridge.setLaunchAtLogin(enable)
+            loginItem.state = active ? .on : .off
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "enabled": active])
+            }
+        case "startFocus":
+            let mins = max(1, min(120, (body["minutes"] as? Int) ?? 25))
+            startFocusSession(minutes: mins)
+        case "stopFocus":
+            stopFocusSession()
+        case "speak":
+            let engineName = (body["engine"] as? String) ?? "piper"
+            let text = (body["text"] as? String) ?? ""
+            let voice = (body["voice"] as? String) ?? ""
+            let language = (body["language"] as? String) ?? "id"
+            let instruct = (body["instruct"] as? String) ?? ""
+            if engineName == "openai" {
+                let apiKey = (body["apiKey"] as? String) ?? ""
+                let model = (body["model"] as? String) ?? "gpt-4o-mini-tts"
+                voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model)
+            } else if engineName == "piper" || engineName == "omnivoice" {
+                voiceEngine.speakLocalNeural(engineName: engineName, text: text, language: language, instruct: instruct)
+            } else {
+                let wpm = (body["rateWpm"] as? Int)
+                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm)
+            }
+        case "stopSpeak":
+            voiceEngine.stopSpeaking()
+        case "startListen":
+            let locale = (body["locale"] as? String) ?? "id-ID"
+            voiceEngine.startListening(locale: locale)
+        case "stopListen":
+            voiceEngine.stopListening()
+        case "httpPost":
+            handleHttpPost(body, targetWebView: senderWebView)
+        case "cliRun":
+            handleCliRun(body, targetWebView: senderWebView)
+        case "captureScreen":
+            let id = (body["id"] as? String) ?? ""
+            CliBridge.captureScreenBase64 { [weak self] ok, base64, path, err in
+                if let p = path { try? FileManager.default.removeItem(atPath: p) }
+                self?.resolveProxy(on: senderWebView, id: id, payload: ["ok": ok, "base64": base64 ?? "", "error": err ?? NSNull()])
+            }
+        case "getUsage":
+            let id = (body["id"] as? String) ?? ""
+            UsageAndSystemBridge.collectUsage { [weak self] snapshot in
+                self?.resolveProxy(on: senderWebView, id: id, payload: snapshot)
+            }
+        case "getSystemInfo":
+            let id = (body["id"] as? String) ?? ""
+            let isLiquidGlass: Bool
+            if #available(macOS 26.0, *) { isLiquidGlass = true } else { isLiquidGlass = false }
+            resolveProxy(
+                on: senderWebView,
+                id: id,
+                payload: [
+                    "ok": true,
+                    "clis": CliBridge.installedClis(),
+                    "localVoices": AudioVoiceEngine.localVoiceAvailability(),
+                    "hooksInstalled": CliBridge.antigravityHooksInstalled(),
+                    "launchAtLogin": UsageAndSystemBridge.isLaunchAtLoginEnabled(),
+                    "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
+                    "liquidGlass": isLiquidGlass,
+                    "voices": voiceEngine.availableAppleVoices()
+                ]
+            )
+        default:
+            break
+        }
+    }
+
+    private func startFocusSession(minutes: Int) {
+        focusTimer?.invalidate()
+        sendPetCommand(["activity": "working", "feeling": "calm", "pill": "Focus \(minutes)m", "pillDuration": 3000])
+        sendGlassEvent(["type": "focusState", "active": true, "endsAt": Int(Date().addingTimeInterval(Double(minutes * 60)).timeIntervalSince1970 * 1000)])
+        focusTimer = Timer.scheduledTimer(withTimeInterval: Double(minutes * 60), repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.focusTimer = nil
+            self.sendPetCommand(["activity": "idle", "feeling": "delighted", "hold": 5, "accent": "up-nod", "pill": "Sesi fokus selesai!", "pillDuration": 5000])
+            self.sendGlassEvent(["type": "focusState", "active": false])
+            self.voiceEngine.speakApple(text: "Sesi fokus selesai! Istirahat sebentar ya.", voiceName: "Damayanti", rateWpm: 185)
+        }
+    }
+
+    private func stopFocusSession() {
+        focusTimer?.invalidate()
+        focusTimer = nil
+        sendPetCommand(["activity": "idle", "pill": "Focus selesai", "pillDuration": 1800])
+        sendGlassEvent(["type": "focusState", "active": false])
+    }
+
+    private func resizePet(to px: CGFloat) {
+        petSize = px
+        let old = petPanel.frame
+        let nextSize = petWindowSize()
+        let nextOrigin = NSPoint(x: old.maxX - nextSize.width, y: old.minY)
+        petPanel.setFrame(NSRect(origin: nextOrigin, size: nextSize), display: true, animate: false)
+        sendPetCommand(["size": Double(px)])
+        if isGlassOpen { positionGlassNearPet() }
+    }
+
+    private func handleHttpPost(_ body: [String: Any], targetWebView: WKWebView) {
+        guard let id = body["id"] as? String,
+              let urlStr = body["url"] as? String,
+              let url = URL(string: urlStr),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || (scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost"))) else {
+            resolveProxy(on: targetWebView, id: (body["id"] as? String) ?? "", payload: ["ok": false, "status": 400, "body": "", "error": "URL tidak valid"])
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 45
+        if let headers = body["headers"] as? [String: String] {
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        }
+        if let rawBody = body["body"] as? String {
+            req.httpBody = rawBody.data(using: .utf8)
+        }
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            if let error = error {
+                self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": false, "status": 0, "body": error.localizedDescription, "error": error.localizedDescription])
+                return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": (200..<300).contains(status), "status": status, "body": text, "error": NSNull()])
+        }.resume()
+    }
+
+    private func handleCliRun(_ body: [String: Any], targetWebView: WKWebView) {
+        let id = (body["id"] as? String) ?? ""
+        let cli = (body["cli"] as? String) ?? "codex"
+        let prompt = (body["prompt"] as? String) ?? ""
+        let model = body["model"] as? String
+        let includeScreen = (body["includeScreen"] as? Bool) ?? false
+
+        CliBridge.runCli(cli: cli, prompt: prompt, model: model, includeScreen: includeScreen) { [weak self] ok, out, err in
+            self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": ok, "stdout": out, "error": err ?? NSNull()])
+        }
+    }
+
+    private func resolveProxy(on webView: WKWebView, id: String, payload: [String: Any]) {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8),
+              let idData = try? JSONSerialization.data(withJSONObject: [id]),
+              let idArr = String(data: idData, encoding: .utf8) else { return }
+        DispatchQueue.main.async {
+            webView.evaluateJavaScript("window.__visiProxyResolve && window.__visiProxyResolve((\(idArr))[0], \(jsonStr));", completionHandler: nil)
+        }
+    }
+
+    // MARK: - Dispatch Helpers
+    private func sendPetCommand(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.petWebView.evaluateJavaScript("window.__visiCommand && window.__visiCommand(\(json));", completionHandler: nil)
+        }
+    }
+
+    private func sendPetAppContext(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.petWebView.evaluateJavaScript("window.__visiAppContext && window.__visiAppContext(\(json));", completionHandler: nil)
+        }
+    }
+
+    private func sendPetPower(paused: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            self?.petWebView.evaluateJavaScript("window.__visiPower && window.__visiPower({paused:\(paused ? "true" : "false")});", completionHandler: nil)
+        }
+    }
+
+    private func sendGlassEvent(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.glassWebView.evaluateJavaScript("window.__glassEvent && window.__glassEvent(\(json));", completionHandler: nil)
+        }
+    }
+
+    // MARK: - Menu Bar & Context Menu
+    private func setupStatusBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let btn = statusItem.button {
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "VisiPet") {
+                img.isTemplate = true
+                btn.image = img
+            } else {
+                btn.title = "◉"
+            }
+            btn.toolTip = "VisiPet (⌃⌥V)"
+        }
+
+        menu = NSMenu()
+        menu.addItem(withTitle: "Open Panel (⌃⌥V)", action: #selector(toggleGlassMenu), keyEquivalent: "")
+        menu.addItem(withTitle: "Check Usage", action: #selector(openUsageMenu), keyEquivalent: "")
+        menu.addItem(withTitle: "Focus 25m", action: #selector(startFocusMenu), keyEquivalent: "")
+        snoozeItem = NSMenuItem(title: "Snooze / Stealth", action: #selector(toggleSnooze), keyEquivalent: "")
+        menu.addItem(snoozeItem)
+        menu.addItem(.separator())
+
+        let gazeMenu = NSMenu()
+        for (label, g) in [("Page Focus (No Cursor)", "page"), ("Follow Cursor", "mouse"), ("Wander", "wander"), ("Still Forward", "still")] {
+            let item = NSMenuItem(title: label, action: #selector(pickGazeMode(_:)), keyEquivalent: "")
+            item.representedObject = g
+            gazeMenu.addItem(item)
+        }
+        let gazeItem = NSMenuItem(title: "Gaze Mode", action: nil, keyEquivalent: "")
+        gazeItem.submenu = gazeMenu
+        menu.addItem(gazeItem)
+
+        let modeMenu = NSMenu()
+        for (label, mode) in [("Pin", "pinned"), ("Perch on Window", "perch"), ("Gentle Roam", "roam")] {
+            let item = NSMenuItem(title: label, action: #selector(pickMoveMode(_:)), keyEquivalent: "")
+            item.representedObject = mode
+            modeMenu.addItem(item)
+        }
+        let modeItem = NSMenuItem(title: "Position", action: nil, keyEquivalent: "")
+        modeItem.submenu = modeMenu
+        menu.addItem(modeItem)
+
+        let charMenu = NSMenu()
+        for fig in ["visitor", "keeper", "sprout", "sentinel", "lantern", "flame", "warden"] {
+            let item = NSMenuItem(title: fig.capitalized, action: #selector(pickFigure(_:)), keyEquivalent: "")
+            item.representedObject = fig
+            charMenu.addItem(item)
+        }
+        let charItem = NSMenuItem(title: "Character", action: nil, keyEquivalent: "")
+        charItem.submenu = charMenu
+        menu.addItem(charItem)
+
+        menu.addItem(.separator())
+        alwaysOnTopItem = NSMenuItem(title: "Always on Top", action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        alwaysOnTopItem.state = .on
+        menu.addItem(alwaysOnTopItem)
+
+        loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLoginMenu), keyEquivalent: "")
+        loginItem.state = UsageAndSystemBridge.isLaunchAtLoginEnabled() ? .on : .off
+        menu.addItem(loginItem)
+
+        menu.addItem(withTitle: "Reset Position", action: #selector(resetPosition), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit VisiPet", action: #selector(quitApp), keyEquivalent: "q")
+
+        statusItem.menu = menu
+    }
+
+    @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
+    @objc private func openUsageMenu() { setGlassOpen(true, tab: "usage") }
+    @objc private func startFocusMenu() { startFocusSession(minutes: 25) }
+
+    @objc private func toggleSnooze() {
+        isSnoozed.toggle()
+        snoozeItem.state = isSnoozed ? .on : .off
+        if isSnoozed {
+            voiceEngine.stopSpeaking()
+            voiceEngine.stopListening()
+            glassPanel.orderOut(nil)
+            isGlassOpen = false
+            petPanel.orderOut(nil)
+            sendPetPower(paused: true)
+        } else {
+            petPanel.orderFrontRegardless()
+            sendPetPower(paused: false)
+        }
+    }
+
+    @objc private func pickGazeMode(_ sender: NSMenuItem) {
+        if let g = sender.representedObject as? String {
+            var next = behaviorEngine.config
+            next.gazeMode = g
+            behaviorEngine.applyConfig(next)
+            sendPetCommand(["gazeMode": g])
+            sendGlassEvent(["type": "gazeModeChanged", "gazeMode": g])
+        }
+    }
+
+    @objc private func pickMoveMode(_ sender: NSMenuItem) {
+        if let m = sender.representedObject as? String {
+            var next = behaviorEngine.config
+            let prev = next.moveMode
+            next.moveMode = m
+            if m == "perch" && prev != "perch" {
+                resizePet(to: min(userPetSize, 112))
+            } else if m != "perch" && prev == "perch" {
+                resizePet(to: userPetSize)
+            }
+            behaviorEngine.applyConfig(next)
+            sendGlassEvent(["type": "moveModeChanged", "moveMode": m])
+        }
+    }
+
+    @objc private func pickFigure(_ sender: NSMenuItem) {
+        if let fig = sender.representedObject as? String { sendPetCommand(["figure": fig]) }
+    }
+
+    @objc private func toggleAlwaysOnTop() {
+        let on = petPanel.level == .floating
+        let lvl: NSWindow.Level = on ? .normal : .floating
+        petPanel.level = lvl
+        glassPanel.level = lvl
+        alwaysOnTopItem.state = on ? .off : .on
+    }
+
+    @objc private func toggleLoginMenu() {
+        let next = !UsageAndSystemBridge.isLaunchAtLoginEnabled()
+        let active = UsageAndSystemBridge.setLaunchAtLogin(next)
+        loginItem.state = active ? .on : .off
+        sendGlassEvent(["type": "loginItemChanged", "enabled": active])
+    }
+
+    @objc private func resetPosition() {
+        var next = behaviorEngine.config
+        next.moveMode = "pinned"
+        behaviorEngine.applyConfig(next)
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let size = petPanel.frame.size
+        petPanel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 24, y: screen.minY + 20))
+        petPanel.orderFrontRegardless()
+        if isGlassOpen { positionGlassNearPet() }
+    }
+
+    @objc private func quitApp() { NSApp.terminate(nil) }
+
+    // MARK: - Localhost Server (Static Web Bundle + Agent Hook API on 127.0.0.1:4789)
+    private func startLocalServerAndLoad() {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: serverPort)!)
+        guard let listener = try? NWListener(using: params) else { return }
+        httpListener = listener
+
+        listener.stateUpdateHandler = { [weak self] state in
+            if case .ready = state {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let petURL = URL(string: "http://127.0.0.1:\(self.serverPort)/pet.html") {
+                        self.petWebView.load(URLRequest(url: petURL))
+                    }
+                    if let glassURL = URL(string: "http://127.0.0.1:\(self.serverPort)/glass.html") {
+                        self.glassWebView.load(URLRequest(url: glassURL))
+                    }
+                }
+            }
+        }
+
+        listener.newConnectionHandler = { [weak self] conn in
+            conn.start(queue: .global(qos: .userInitiated))
+            self?.receiveHttp(on: conn, buffer: Data())
+        }
+        listener.start(queue: .global(qos: .userInitiated))
+    }
+
+    private func receiveHttp(on conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+            guard let self = self else { return }
+            var acc = buffer
+            if let data = data { acc.append(data) }
+
+            let sep = Data("\r\n\r\n".utf8)
+            if let range = acc.range(of: sep) {
+                let headerText = String(data: acc[..<range.lowerBound], encoding: .utf8) ?? ""
+                let bodyData = acc[range.upperBound...]
+                var contentLength = 0
+                for line in headerText.split(separator: "\r\n") {
+                    if line.lowercased().hasPrefix("content-length:") {
+                        contentLength = Int(line.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) ?? 0
+                    }
+                }
+                if bodyData.count >= contentLength || isComplete {
+                    self.handleLocalRequest(headerText: headerText, bodyData: Data(bodyData.prefix(contentLength)), conn: conn)
+                    return
+                }
+            }
+            if isComplete { conn.cancel() } else { self.receiveHttp(on: conn, buffer: acc) }
+        }
+    }
+
+    private func sendResponse(conn: NWConnection, status: String, contentType: String, body: Data) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    private func handleLocalRequest(headerText: String, bodyData: Data, conn: NWConnection) {
+        let firstLine = headerText.split(separator: "\r\n").first ?? ""
+        let parts = firstLine.split(separator: " ")
+        let method = parts.count > 0 ? String(parts[0]) : "GET"
+        let rawPath = parts.count > 1 ? String(parts[1]) : "/"
+        let path = rawPath.split(separator: "?").first.map(String.init) ?? "/"
+
+        if method == "POST" && (path == "/visi" || path == "/hook") {
+            if let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                sendPetCommand(obj)
+                var ev = obj
+                ev["type"] = "agentEvent"
+                sendGlassEvent(ev)
+                if let speakText = obj["speak"] as? String, !speakText.isEmpty {
+                    let eng = (obj["voiceEngine"] as? String) ?? "piper"
+                    DispatchQueue.main.async { [weak self] in
+                        if eng == "piper" || eng == "omnivoice" {
+                            self?.voiceEngine.speakLocalNeural(engineName: eng, text: speakText, language: "id", instruct: (obj["instruct"] as? String) ?? "")
+                        } else {
+                            self?.voiceEngine.speakApple(text: speakText, voiceName: "Damayanti", rateWpm: nil)
+                        }
+                    }
+                }
+                sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+            } else {
+                sendResponse(conn: conn, status: "400 Bad Request", contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"invalid json\"}".utf8))
+            }
+            return
+        }
+
+        if method == "GET" && path == "/health" {
+            sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true,\"app\":\"VisiPet\",\"version\":\"3.0\"}".utf8))
+            return
+        }
+
+        if method == "GET" && path == "/usage" {
+            UsageAndSystemBridge.collectUsage { [weak self] snap in
+                let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
+                self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
+            }
+            return
+        }
+
+        if method == "GET" && path == "/status" {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let probe = "JSON.stringify({petReady: typeof window.__visiCommand === 'function', canvas: !!document.querySelector('canvas'), canvasW: document.querySelector('canvas')?.width || 0, canvasH: document.querySelector('canvas')?.height || 0, fps: window.__visiFps || 0, gazeMode: window.__visiGazeMode || ''})"
+                self.petWebView.evaluateJavaScript(probe) { petRes, _ in
+                    self.glassWebView.evaluateJavaScript("typeof window.__glassEvent === 'function'") { glassRes, _ in
+                        let petStr = (petRes as? String) ?? "{}"
+                        let glassReady = (glassRes as? Bool) ?? false
+                        let combined = "{\"pet\":\(petStr),\"glassReady\":\(glassReady ? "true" : "false"),\"hooksInstalled\":\(CliBridge.antigravityHooksInstalled() ? "true" : "false"),\"launchAtLogin\":\(UsageAndSystemBridge.isLaunchAtLoginEnabled() ? "true" : "false")}"
+                        self.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data(combined.utf8))
+                    }
+                }
+            }
+            return
+        }
+
+        if method == "GET" {
+            var rel = path == "/" ? "pet.html" : path
+            while rel.hasPrefix("/") { rel.removeFirst() }
+            let target = webRoot.appendingPathComponent(rel).standardizedFileURL
+            if target.path.hasPrefix(webRoot.standardizedFileURL.path),
+               let fileData = try? Data(contentsOf: target) {
+                sendResponse(conn: conn, status: "200 OK", contentType: Self.mimeType(for: target.pathExtension.lowercased()), body: fileData)
+                return
+            }
+        }
+
+        sendResponse(conn: conn, status: "404 Not Found", contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"not found\"}".utf8))
+    }
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext {
+        case "html": return "text/html; charset=utf-8"
+        case "js", "mjs": return "application/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+@main
+struct VisiPetApp {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Persistent on-demand local TTS worker for VisiPet.
+
+Engines from user's TA voice-lab:
+  - piper     : Ultra-fast offline Indonesian neural voice (id_ID-news_tts-medium.onnx)
+  - omnivoice : Expressive Apple Silicon MLX OmniVoice-bfloat16 with emotion instruct
+"""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import wave
+
+# Isolate JSON protocol stream on original stdout; send any ML library logs to stderr.
+_proto_out = os.fdopen(os.dup(1), "w", buffering=1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+
+VOICE_LAB_DIR = Path(
+    os.environ.get(
+        "VISIPET_VOICE_LAB",
+        str(Path.home() / "Documents/CodingProject/TugasAkhirKIOSK/voice-lab"),
+    )
+)
+VOICE_LAB_ASSETS = VOICE_LAB_DIR / ".assets"
+PIPER_MODEL = VOICE_LAB_ASSETS / "id_ID-news_tts-medium.onnx"
+OMNIVOICE_DIR = VOICE_LAB_ASSETS / "omnivoice"
+
+_piper_voice = None
+_omni_model = None
+
+
+def emit(obj: dict) -> None:
+    _proto_out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    _proto_out.flush()
+
+
+def clean_text(text: str) -> str:
+    text = re.sub(r"[*_`#~]", "", text or "")
+    return " ".join(text.split()).strip()[:500]
+
+
+def synthesize_piper(text: str, out_path: str) -> None:
+    global _piper_voice
+    if _piper_voice is None:
+        from piper import PiperVoice
+        _piper_voice = PiperVoice.load(str(PIPER_MODEL))
+    chunks = list(_piper_voice.synthesize(text))
+    if not chunks:
+        raise RuntimeError("Piper returned empty audio")
+    sample_rate = chunks[0].sample_rate
+    pcm = b"".join(c.audio_int16_bytes for c in chunks)
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+
+
+def synthesize_omnivoice(text: str, out_path: str, language: str = "id", instruct: str = "") -> None:
+    global _omni_model
+    import numpy as np
+    if _omni_model is None:
+        from mlx_audio.tts.utils import load_model
+        _omni_model = load_model(OMNIVOICE_DIR)
+
+    lang = "id" if language.lower().startswith("id") else "en"
+    style = instruct.strip() if instruct and instruct.strip() else "natural warm friendly voice"
+    audio_parts = []
+    sr = getattr(_omni_model, "sample_rate", 24000)
+
+    for result in _omni_model.generate(
+        text=text,
+        language=lang,
+        instruct=style,
+        num_steps=16,
+    ):
+        arr = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+        if arr.size > 0:
+            audio_parts.append(arr)
+        if getattr(result, "sample_rate", None):
+            sr = int(result.sample_rate)
+
+    if not audio_parts:
+        raise RuntimeError("OmniVoice returned empty audio")
+
+    full = np.concatenate(audio_parts)
+    full = np.clip(full, -1.0, 1.0)
+    int16 = (full * 32767.0).astype(np.int16)
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(int16.tobytes())
+
+
+def main() -> None:
+    emit({"ready": True})
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req_id = ""
+        try:
+            req = json.loads(line)
+            req_id = str(req.get("id", ""))
+            engine = req.get("engine", "piper")
+            text = clean_text(req.get("text", ""))
+            out_path = req.get("out", "")
+            language = req.get("language", "id")
+            instruct = req.get("instruct", "")
+            if not text or not out_path:
+                raise ValueError("Missing text or out path")
+
+            t0 = time.perf_counter()
+            if engine == "omnivoice":
+                synthesize_omnivoice(text, out_path, language=language, instruct=instruct)
+            else:
+                synthesize_piper(text, out_path)
+            ms = round((time.perf_counter() - t0) * 1000)
+            emit({"id": req_id, "ok": True, "path": out_path, "ms": ms})
+        except Exception as exc:
+            emit({"id": req_id, "ok": False, "error": str(exc)})
+
+
+if __name__ == "__main__":
+    main()
