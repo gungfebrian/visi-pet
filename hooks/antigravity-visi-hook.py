@@ -14,6 +14,7 @@ def build_visi_payload(event):
     name = event.get("hookEventName", "")
     if name == "SessionStart":
         return {
+            "hookEvent": name,
             "activity": "idle",
             "feeling": "delighted",
             "hold": 2.4,
@@ -23,6 +24,7 @@ def build_visi_payload(event):
         }
     if name == "PreInvocation":
         return {
+            "hookEvent": name,
             "activity": "thinking",
             "feeling": "curious",
             "over": 0.45,
@@ -34,6 +36,8 @@ def build_visi_payload(event):
         err = event.get("error") or ""
         if err:
             return {
+                "hookEvent": name,
+                "hookError": True,
                 "activity": "thinking",
                 "feeling": "startled",
                 "hold": 2.5,
@@ -41,6 +45,7 @@ def build_visi_payload(event):
                 "pillDuration": 2800,
             }
         return {
+            "hookEvent": name,
             "activity": "working",
             "feeling": "curious",
             "pill": "Running " + str(tool),
@@ -51,6 +56,8 @@ def build_visi_payload(event):
         err = event.get("error") or ""
         if err or reason == "ERROR":
             return {
+                "hookEvent": name,
+                "hookError": True,
                 "activity": "idle",
                 "feeling": "deflated",
                 "hold": 3.0,
@@ -58,6 +65,7 @@ def build_visi_payload(event):
                 "pillDuration": 3000,
             }
         return {
+            "hookEvent": name,
             "activity": "idle",
             "feeling": "delighted",
             "hold": 3.0,

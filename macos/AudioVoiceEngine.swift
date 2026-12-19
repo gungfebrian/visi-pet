@@ -35,8 +35,11 @@ final class AudioVoiceEngine: NSObject {
     private var isSpeakingFlag = false
     var volumeBoost: Float = 1.4 // 0.5 ... 2.5 (50% - 250% Volume Booster with soft-clip limiter)
 
-    // Persistent warm local Python TTS worker (Piper / OmniVoice)
+    // Persistent warm local Python TTS worker (Piper / OmniVoice) — auto-reclaimed after idle!
     private let workerQueue = DispatchQueue(label: "visipet.tts.worker")
+    private var workerMetaLock = os_unfair_lock_s()
+    private var workerCachedPid: Int32?
+    private var workerLastUsedAt: Date = .distantPast
     private var workerProcess: Process?
     private var workerStdin: FileHandle?
     private var workerStdout: FileHandle?
@@ -658,13 +661,38 @@ final class AudioVoiceEngine: NSObject {
             workerProcess = proc
             workerStdin = inPipe.fileHandleForWriting
             workerStdout = outPipe.fileHandleForReading
+            os_unfair_lock_lock(&workerMetaLock)
+            workerCachedPid = proc.processIdentifier
+            workerLastUsedAt = Date()
+            os_unfair_lock_unlock(&workerMetaLock)
             return true
         } catch {
             return false
         }
     }
 
+    func localWorkerPid() -> Int32? {
+        os_unfair_lock_lock(&workerMetaLock)
+        let pid = workerCachedPid
+        os_unfair_lock_unlock(&workerMetaLock)
+        guard let pid = pid else { return nil }
+        return kill(pid, 0) == 0 ? pid : nil
+    }
+
+    func reclaimIdleWorkerIfNeeded(maxIdleSec: TimeInterval = 300) {
+        os_unfair_lock_lock(&workerMetaLock)
+        let pid = workerCachedPid
+        let idle = Date().timeIntervalSince(workerLastUsedAt)
+        os_unfair_lock_unlock(&workerMetaLock)
+        if pid != nil && !isSpeakingFlag && idle >= maxIdleSec {
+            shutdownLocalWorker()
+        }
+    }
+
     func shutdownLocalWorker() {
+        os_unfair_lock_lock(&workerMetaLock)
+        workerCachedPid = nil
+        os_unfair_lock_unlock(&workerMetaLock)
         workerQueue.async { [weak self] in
             self?.workerStdout?.readabilityHandler = nil
             try? self?.workerStdin?.close()
@@ -688,6 +716,9 @@ final class AudioVoiceEngine: NSObject {
 
         workerQueue.async { [weak self] in
             guard let self = self else { return }
+            os_unfair_lock_lock(&self.workerMetaLock)
+            self.workerLastUsedAt = Date()
+            os_unfair_lock_unlock(&self.workerMetaLock)
             guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
                 DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume) }
                 return

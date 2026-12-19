@@ -14,14 +14,25 @@ export type Provider =
 
 export type VoiceEngineType = "piper" | "omnivoice" | "apple" | "openai";
 
+export type ModelOption = {
+  id: string;
+  label: string;
+  family: string;
+  tier: string;
+};
+
 export type AppSettings = {
   provider: Provider;
   apiKey: string;
   openaiTtsKey: string;
   model: string;
   baseUrl: string;
+  // Secondary / Backup AI (auto-failover & 1-click swap)
+  fallbackProvider: Provider | "none";
+  fallbackModel: string;
   // Voice
   autoSpeak: boolean;
+  agentVoiceCues: boolean;
   voiceEngine: VoiceEngineType;
   voicePersonaId: string;
   voiceVolume: number; // 0.5 ... 2.5 (50% - 250% Volume Booster)
@@ -59,6 +70,7 @@ export type ChatMessage = {
   withScreen?: boolean;
   permission?: PermissionKind;
   latencyMs?: number;
+  usedBackup?: string;
 };
 
 export type ExpressionCommand = {
@@ -84,11 +96,107 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   local: "pet-local",
 };
 
-export const ANTIGRAVITY_PRESETS = [
-  { id: "gemini-helium-low", label: "Fast (~2s)" },
-  { id: "gemini-4-hydrogen-low", label: "Balanced" },
-  { id: "gemini-4-neon-medium", label: "Smart" },
-] as const;
+export const FALLBACK_ANTIGRAVITY_MODELS: ModelOption[] = [
+  { id: "gemini-helium-low", label: "Gemini Helium (Low)", family: "Helium", tier: "Low" },
+  { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", family: "Helium", tier: "Medium" },
+  { id: "gemini-helium-high", label: "Gemini Helium (High)", family: "Helium", tier: "High" },
+  { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", family: "Helium", tier: "XHigh" },
+  { id: "gemini-4-neon-low", label: "Gemini Neon (Low)", family: "Neon", tier: "Low" },
+  { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)", family: "Neon", tier: "Medium" },
+  { id: "gemini-4-neon-high", label: "Gemini Neon (High)", family: "Neon", tier: "High" },
+  { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)", family: "Neon", tier: "XHigh" },
+  { id: "gemini-4-carbon-low", label: "Gemini Carbon (Low)", family: "Carbon", tier: "Low" },
+  { id: "gemini-4-carbon-medium", label: "Gemini Carbon (Medium)", family: "Carbon", tier: "Medium" },
+  { id: "gemini-4-carbon-high", label: "Gemini Carbon (High)", family: "Carbon", tier: "High" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen (Low)", family: "Hydrogen", tier: "Low" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen (Medium)", family: "Hydrogen", tier: "Medium" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini Hydrogen (High)", family: "Hydrogen", tier: "High" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini Hydrogen (XHigh)", family: "Hydrogen", tier: "XHigh" },
+  { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", family: "Orchestrator", tier: "Neon" },
+  { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", family: "Orchestrator", tier: "Carbon" },
+  { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)", family: "Claude Opus", tier: "Low" },
+  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)", family: "Claude Opus", tier: "Medium" },
+  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", family: "Claude Opus", tier: "High" },
+  { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)", family: "Claude Sonnet", tier: "Low" },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)", family: "Claude Sonnet", tier: "Medium" },
+  { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", family: "Claude Sonnet", tier: "High" },
+];
+
+export const PROVIDER_MODEL_PRESETS: Partial<Record<Provider, ModelOption[]>> = {
+  "codex-cli": [
+    { id: "", label: "Default", family: "Codex", tier: "Auto" },
+    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", family: "GPT-5.3", tier: "Codex" },
+    { id: "gpt-5.4", label: "GPT-5.4", family: "GPT-5.4", tier: "Standard" },
+    { id: "o4-mini", label: "o4-mini", family: "o4-mini", tier: "Fast" },
+  ],
+  "gemini-cli": [
+    { id: "", label: "Default", family: "Gemini", tier: "Auto" },
+    { id: "gemini-2.5-flash", label: "2.5 Flash", family: "2.5 Flash", tier: "Fast" },
+    { id: "gemini-2.5-pro", label: "2.5 Pro", family: "2.5 Pro", tier: "Smart" },
+  ],
+  "claude-cli": [
+    { id: "", label: "Default", family: "Claude", tier: "Auto" },
+    { id: "sonnet", label: "Sonnet", family: "Sonnet", tier: "Balanced" },
+    { id: "haiku", label: "Haiku", family: "Haiku", tier: "Fast" },
+    { id: "opus", label: "Opus", family: "Opus", tier: "Smart" },
+  ],
+  openai: [
+    { id: "gpt-4o-mini", label: "GPT-4o mini", family: "GPT-4o", tier: "Mini" },
+    { id: "gpt-4o", label: "GPT-4o", family: "GPT-4o", tier: "Full" },
+    { id: "gpt-4.1-mini", label: "GPT-4.1 mini", family: "GPT-4.1", tier: "Mini" },
+    { id: "gpt-4.1", label: "GPT-4.1", family: "GPT-4.1", tier: "Full" },
+    { id: "o4-mini", label: "o4-mini", family: "o4-mini", tier: "Reason" },
+  ],
+  gemini: [
+    { id: "gemini-2.5-flash-lite", label: "2.5 Flash Lite", family: "2.5", tier: "Lite" },
+    { id: "gemini-2.5-flash", label: "2.5 Flash", family: "2.5", tier: "Flash" },
+    { id: "gemini-2.5-pro", label: "2.5 Pro", family: "2.5", tier: "Pro" },
+  ],
+  anthropic: [
+    { id: "claude-sonnet-4-5", label: "Sonnet 4.5", family: "Sonnet", tier: "4.5" },
+    { id: "claude-haiku-4-5", label: "Haiku 4.5", family: "Haiku", tier: "4.5" },
+    { id: "claude-opus-4-5", label: "Opus 4.5", family: "Opus", tier: "4.5" },
+  ],
+};
+
+export function normalizeFamilyName(raw: string): string {
+  return raw.replace(/^Gemini\s+/i, "").replace(/\s+5\.5$/i, "").trim();
+}
+
+export function formatShortModelBadge(
+  provider: Provider,
+  model: string,
+  agyModels: ModelOption[],
+): string {
+  const m = model.trim();
+  if (provider === "antigravity-cli") {
+    const eff = m || DEFAULT_MODELS["antigravity-cli"];
+    const found = agyModels.find((x) => x.id === eff);
+    if (found) {
+      const fam = normalizeFamilyName(found.family)
+        .replace(/^Claude\s+/i, "")
+        .replace(/^Orchestrator$/i, "Orch");
+      const tier = found.tier === "Medium" ? "Med" : found.tier;
+      return `${fam} · ${tier}`;
+    }
+    return eff.replace(/^gemini-(4-)?/i, "").replace(/-/g, " ");
+  }
+  const labels: Record<Provider, string> = {
+    "antigravity-cli": "Antigravity",
+    "codex-cli": "ChatGPT",
+    "gemini-cli": "Gemini CLI",
+    "claude-cli": "Claude CLI",
+    openai: "OpenAI",
+    gemini: "Gemini API",
+    anthropic: "Claude API",
+    ollama: m ? `Ollama · ${m.split(":")[0]}` : "Ollama",
+    local: "Offline",
+  };
+  if (m && provider !== "ollama" && provider !== "local") {
+    return `${labels[provider]} · ${m.replace(/^claude-|^gemini-/, "").slice(0, 12)}`;
+  }
+  return labels[provider];
+}
 
 export const OPENAI_VOICES = [
   "coral",
@@ -107,7 +215,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   openaiTtsKey: "",
   model: "gemini-helium-low",
   baseUrl: "http://127.0.0.1:11434",
+  fallbackProvider: "codex-cli",
+  fallbackModel: "",
   autoSpeak: true,
+  agentVoiceCues: false,
   voiceEngine: "piper",
   voicePersonaId: "visi",
   voiceVolume: 1.4,
@@ -178,13 +289,14 @@ type HostWindow = Window & {
   __visiProxyResolve?: (id: string, res: Record<string, unknown>) => void;
 };
 
-const pending = new Map<string, (res: Record<string, unknown>) => void>();
+const pending = new Map<string, { cb: (res: Record<string, unknown>) => void; timer: number }>();
 
 (window as HostWindow).__visiProxyResolve = (id, res) => {
-  const cb = pending.get(id);
-  if (cb) {
+  const entry = pending.get(id);
+  if (entry) {
+    window.clearTimeout(entry.timer);
     pending.delete(id);
-    cb(res);
+    entry.cb(res);
   }
 };
 
@@ -194,6 +306,7 @@ export function postHost(msg: Record<string, unknown>) {
 
 export function invokeHost<T extends Record<string, unknown>>(
   msg: Record<string, unknown>,
+  timeoutMs = 65000,
 ): Promise<T> {
   const handler = (window as HostWindow).webkit?.messageHandlers?.visiHost;
   if (!handler) {
@@ -201,7 +314,12 @@ export function invokeHost<T extends Record<string, unknown>>(
   }
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return new Promise((resolve) => {
-    pending.set(id, (res) => resolve(res as T));
+    const timer = window.setTimeout(() => {
+      if (pending.delete(id)) {
+        resolve({ ok: false, error: "Request timed out." } as unknown as T);
+      }
+    }, timeoutMs);
+    pending.set(id, { cb: (res) => resolve(res as T), timer });
     handler.postMessage({ ...msg, id });
   });
 }
@@ -351,7 +469,7 @@ function runLocalPet(text: string, persona: VoicePersona): { reply: string; expr
   };
 }
 
-export async function runBrainTurn(opts: {
+async function executeProviderTurn(opts: {
   userText: string;
   history: ChatMessage[];
   settings: AppSettings;
@@ -589,6 +707,41 @@ export async function runBrainTurn(opts: {
   }
 
   return { reply: "Provider belum didukung." };
+}
+
+export async function runBrainTurn(opts: {
+  userText: string;
+  history: ChatMessage[];
+  settings: AppSettings;
+  includeScreen: boolean;
+  appContext?: string;
+  liveContext?: string;
+  persona?: VoicePersona;
+}): Promise<{
+  reply: string;
+  expr?: ExpressionCommand;
+  label?: string;
+  elapsedMs?: number;
+  usedBackup?: string;
+}> {
+  try {
+    return await executeProviderTurn(opts);
+  } catch (primaryErr) {
+    const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const fb = opts.settings.fallbackProvider;
+    const isPerm = msg.startsWith("PERMISSION_SCREEN:");
+    const isCancel = /dibatalkan|cancelled|canceled/i.test(msg);
+    if (!isPerm && !isCancel && fb && fb !== "none" && fb !== opts.settings.provider) {
+      const backupSettings: AppSettings = {
+        ...opts.settings,
+        provider: fb,
+        model: opts.settings.fallbackModel.trim() || DEFAULT_MODELS[fb],
+      };
+      const res = await executeProviderTurn({ ...opts, settings: backupSettings });
+      return { ...res, usedBackup: fb };
+    }
+    throw primaryErr;
+  }
 }
 
 export type PadState = Pad;

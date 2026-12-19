@@ -11,18 +11,22 @@ import {
   type Pad,
 } from "visi-react";
 import {
-  ANTIGRAVITY_PRESETS,
   DEFAULT_MODELS,
+  FALLBACK_ANTIGRAVITY_MODELS,
   OPENAI_VOICES,
+  PROVIDER_MODEL_PRESETS,
+  formatShortModelBadge,
   instructForExpression,
   invokeHost,
   loadSettings,
+  normalizeFamilyName,
   postHost,
   runBrainTurn,
   saveSettings,
   type AppSettings,
   type ChatMessage,
   type ExpressionCommand,
+  type ModelOption,
   type PermissionKind,
   type Provider,
   type VoiceEngineType,
@@ -109,6 +113,61 @@ type UsageSnapshot = {
     last14?: { date: string; count: number }[];
   };
 };
+
+type SystemMetrics = {
+  appRamMB: number;
+  appCpuPct: number;
+  agyRunning: boolean;
+  agyRamMB: number;
+  ttsRunning: boolean;
+  ttsRamMB: number;
+  ollamaRunning: boolean;
+  ollamaRamMB: number;
+  macUsedGB: number;
+  macTotalGB: number;
+  macMemPct: number;
+};
+
+type OllamaStatus = {
+  installed: boolean;
+  running: boolean;
+  models: string[];
+  baseUrl: string;
+};
+
+const TIER_ORDER = ["Low", "Medium", "High", "XHigh", "Neon", "Carbon", "Fast", "Balanced", "Smart"];
+
+function sortTiers(items: ModelOption[]): ModelOption[] {
+  return [...items].sort((a, b) => {
+    const ia = TIER_ORDER.indexOf(a.tier);
+    const ib = TIER_ORDER.indexOf(b.tier);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.tier.localeCompare(b.tier);
+  });
+}
+
+function groupAgyModels(models: ModelOption[]): { family: string; items: ModelOption[] }[] {
+  const familyOrder = ["Helium", "Neon", "Carbon", "Hydrogen", "Claude Opus", "Claude Sonnet", "Orchestrator"];
+  const map = new Map<string, ModelOption[]>();
+  for (const m of models) {
+    const fam = normalizeFamilyName(m.family);
+    const list = map.get(fam) ?? [];
+    list.push({ ...m, family: fam });
+    map.set(fam, list);
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => {
+      const ia = familyOrder.indexOf(a);
+      const ib = familyOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    })
+    .map(([family, items]) => ({ family, items: sortTiers(items) }));
+}
 
 type GlassWindow = Window & {
   __glassEvent?: (ev: Record<string, unknown>) => void;
@@ -212,6 +271,16 @@ const Icon = {
       <path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" />
     </svg>
   ),
+  Swap: () => (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M7 16l-4-4 4-4M3 12h18M17 8l4 4-4 4" />
+    </svg>
+  ),
+  ChevronDown: () => (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  ),
 };
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
@@ -276,6 +345,17 @@ export function GlassPanelApp() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [harnessBusy, setHarnessBusy] = useState(false);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
+  const [agyModels, setAgyModels] = useState<ModelOption[]>(FALLBACK_ANTIGRAVITY_MODELS);
+  const [quickModelOpen, setQuickModelOpen] = useState(false);
+  const [ollama, setOllama] = useState<OllamaStatus>({
+    installed: false,
+    running: false,
+    models: [],
+    baseUrl: "http://127.0.0.1:11434",
+  });
+  const [ollamaBusy, setOllamaBusy] = useState(false);
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [freeingRam, setFreeingRam] = useState(false);
   const [customPersonas, setCustomPersonas] = useState<VoicePersona[]>(() => loadCustomPersonas());
   const customPersonasRef = useRef(customPersonas);
   customPersonasRef.current = customPersonas;
@@ -319,12 +399,126 @@ export function GlassPanelApp() {
 
   const sendVisi = (cmd: Record<string, unknown>) => postHost({ type: "visiCmd", cmd });
 
+  function appendMessage(msg: ChatMessage) {
+    // Cap chat history to 80 items so DOM & RAM never grow unbounded!
+    setMessages((prev) => [...prev.slice(-79), msg]);
+  }
+
   function updateSettings(patch: Partial<AppSettings>) {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
       saveSettings(next);
       return next;
     });
+  }
+
+  function refreshModels(force = false) {
+    const needOllama =
+      settingsRef.current.provider === "ollama" || settingsRef.current.fallbackProvider === "ollama";
+    invokeHost<{
+      ok?: boolean;
+      antigravity?: ModelOption[];
+      ollama?: OllamaStatus;
+      ollamaInstalled?: boolean;
+    }>({
+      type: "getAvailableModels",
+      force,
+      includeOllama: needOllama,
+      ollamaUrl: settingsRef.current.baseUrl,
+    }).then((res) => {
+      if (!res?.ok) return;
+      if (Array.isArray(res.antigravity) && res.antigravity.length > 0) {
+        setAgyModels(res.antigravity);
+      }
+      if (res.ollama) {
+        setOllama(res.ollama);
+      } else if (typeof res.ollamaInstalled === "boolean") {
+        setOllama((prev) => ({ ...prev, installed: Boolean(res.ollamaInstalled) }));
+      }
+    });
+  }
+
+  function controlOllama(action: "status" | "start" | "stop") {
+    setOllamaBusy(true);
+    invokeHost<OllamaStatus & { ok?: boolean }>({
+      type: "ollamaControl",
+      action,
+      baseUrl: settingsRef.current.baseUrl,
+    }).then((res) => {
+      setOllamaBusy(false);
+      if (res && typeof res.running === "boolean") {
+        setOllama({
+          installed: Boolean(res.installed),
+          running: Boolean(res.running),
+          models: Array.isArray(res.models) ? res.models : [],
+          baseUrl: res.baseUrl || settingsRef.current.baseUrl,
+        });
+        if (
+          res.running &&
+          Array.isArray(res.models) &&
+          res.models.length > 0 &&
+          settingsRef.current.provider === "ollama" &&
+          !res.models.includes(settingsRef.current.model)
+        ) {
+          updateSettings({ model: res.models[0] });
+        }
+      }
+      refreshMetrics();
+    });
+  }
+
+  function refreshMetrics() {
+    invokeHost<SystemMetrics & { ok?: boolean }>({ type: "getMetrics" }).then((m) => {
+      if (m && m.ok) {
+        setMetrics(m);
+        setSysInfo((prev) => ({ ...prev, agyWarm: Boolean(m.agyRunning) }));
+      }
+    });
+  }
+
+  function handleFreeMemory() {
+    if (freeingRam) return;
+    setFreeingRam(true);
+    invokeHost<SystemMetrics & { ok?: boolean }>({ type: "freeMemory" }).then((m) => {
+      setFreeingRam(false);
+      if (m && m.ok) {
+        setMetrics(m);
+        setSysInfo((prev) => ({ ...prev, agyWarm: Boolean(m.agyRunning) }));
+      }
+    });
+  }
+
+  function swapPrimaryAndBackup() {
+    const s = settingsRef.current;
+    if (!s.fallbackProvider || s.fallbackProvider === "none" || s.fallbackProvider === s.provider) return;
+    const nextPrimary = s.fallbackProvider;
+    const nextPrimaryModel = s.fallbackModel.trim() || DEFAULT_MODELS[nextPrimary];
+    updateSettings({
+      provider: nextPrimary,
+      model: nextPrimaryModel,
+      fallbackProvider: s.provider,
+      fallbackModel: s.model,
+    });
+  }
+
+  function selectAntigravityFamily(family: string, target: "primary" | "backup" = "primary") {
+    const groups = groupAgyModels(agyModels);
+    const targetGroup = groups.find((g) => g.family === family);
+    if (!targetGroup || targetGroup.items.length === 0) return;
+    const currentId =
+      target === "primary"
+        ? settings.model.trim() || DEFAULT_MODELS["antigravity-cli"]
+        : settings.fallbackModel.trim() || DEFAULT_MODELS["antigravity-cli"];
+    const currentOpt = agyModels.find((x) => x.id === currentId);
+    const matchingTier = currentOpt
+      ? targetGroup.items.find((x) => x.tier === currentOpt.tier)
+      : undefined;
+    const chosen = matchingTier ?? targetGroup.items[0];
+    if (target === "primary") {
+      updateSettings({ model: chosen.id });
+    } else {
+      updateSettings({ fallbackModel: chosen.id });
+    }
   }
 
   function refreshUsage(force = false) {
@@ -431,6 +625,7 @@ export function GlassPanelApp() {
       openaiModel: settings.openaiTtsModel,
       openaiKey,
       autoSpeak: settings.autoSpeak,
+      agentVoiceCues: settings.agentVoiceCues,
       volume: settings.voiceVolume,
     });
   }, [
@@ -447,8 +642,29 @@ export function GlassPanelApp() {
     settings.apiKey,
     settings.provider,
     settings.autoSpeak,
+    settings.agentVoiceCues,
     customPersonas,
   ]);
+
+  // Keep Swift worker strictly aligned with active provider/model (frees ~212 MB agy immediately when switched away!)
+  useEffect(() => {
+    postHost({
+      type: "syncProvider",
+      provider: settings.provider,
+      model: settings.model,
+    });
+    if (settings.provider === "ollama" || settings.fallbackProvider === "ollama") {
+      controlOllama("status");
+    }
+  }, [settings.provider, settings.model, settings.fallbackProvider]);
+
+  // Poll CPU/RAM metrics ONLY while Usage or Settings tab is visible (zero idle background work!)
+  useEffect(() => {
+    if (tab !== "usage" && tab !== "settings") return;
+    refreshMetrics();
+    const id = window.setInterval(refreshMetrics, 3000);
+    return () => window.clearInterval(id);
+  }, [tab]);
 
   // Initial system info + usage load + auto-connect Antigravity login when available
   useEffect(() => {
@@ -466,6 +682,7 @@ export function GlassPanelApp() {
     });
     refreshUsage(false);
     refreshStudy();
+    refreshModels(false);
   }, []);
 
   // Listen to Swift events
@@ -527,10 +744,7 @@ export function GlassPanelApp() {
             ev.permission === "microphone" || ev.permission === "speech" || ev.permission === "screen"
               ? (ev.permission as PermissionKind)
               : undefined;
-          setMessages((prev) => [
-            ...prev,
-            { id: `stt-${Date.now()}`, role: "assistant", text: ev.error as string, permission: perm },
-          ]);
+          appendMessage({ id: `stt-${Date.now()}`, role: "assistant", text: ev.error as string, permission: perm });
         }
       }
     };
@@ -650,7 +864,7 @@ export function GlassPanelApp() {
     const mySeq = ++turnSeqRef.current;
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen };
     const snap = [...messages];
-    setMessages((prev) => [...prev, userMsg]);
+    appendMessage(userMsg);
     setBusy(true);
 
     // 1. Check instant personalized macOS / Visi voice commands first (zero latency!)
@@ -666,10 +880,7 @@ export function GlassPanelApp() {
           overridePersona = resolvePersona(vc.personaId, customPersonasRef.current);
           updateSettings({ voicePersonaId: overridePersona.id, omniInstruct: overridePersona.omniInstruct });
         }
-        setMessages((prev) => [
-          ...prev,
-          { id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: vc.personaId || "command" },
-        ]);
+        appendMessage({ id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: vc.personaId || "command" });
         if (settingsRef.current.autoSpeak) {
           speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 }, overridePersona);
         }
@@ -682,7 +893,7 @@ export function GlassPanelApp() {
 
     try {
       const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
-      const { reply, expr, label, elapsedMs } = await runBrainTurn({
+      const { reply, expr, label, elapsedMs, usedBackup } = await runBrainTurn({
         userText: text,
         history: snap,
         settings: settingsRef.current,
@@ -694,10 +905,14 @@ export function GlassPanelApp() {
       if (turnSeqRef.current !== mySeq) return;
 
       if (typeof elapsedMs === "number") setLastLatencyMs(elapsedMs);
-      setMessages((prev) => [
-        ...prev,
-        { id: `a-${Date.now()}`, role: "assistant", text: reply, expression: label, latencyMs: elapsedMs },
-      ]);
+      appendMessage({
+        id: `a-${Date.now()}`,
+        role: "assistant",
+        text: reply,
+        expression: label,
+        latencyMs: elapsedMs,
+        usedBackup,
+      });
       sendVisi({ pill: null });
 
       if (expr) {
@@ -727,15 +942,12 @@ export function GlassPanelApp() {
       const isScreenPerm = rawMsg.startsWith("PERMISSION_SCREEN:");
       const cleanMsg = isScreenPerm ? rawMsg.replace("PERMISSION_SCREEN:", "").trim() : rawMsg;
       sendVisi({ activity: "idle", feeling: "unsure", hold: 3, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `e-${Date.now()}`,
-          role: "assistant",
-          text: cleanMsg,
-          permission: isScreenPerm ? "screen" : undefined,
-        },
-      ]);
+      appendMessage({
+        id: `e-${Date.now()}`,
+        role: "assistant",
+        text: cleanMsg,
+        permission: isScreenPerm ? "screen" : undefined,
+      });
     } finally {
       if (turnSeqRef.current === mySeq) setBusy(false);
     }
@@ -755,9 +967,165 @@ export function GlassPanelApp() {
     local: "Local",
   };
 
+  const agyGroups = groupAgyModels(agyModels);
+  const headerBadge = formatShortModelBadge(settings.provider, settings.model, agyModels);
+
+  function renderDynamicModelPicker(
+    targetProvider: Provider,
+    currentModel: string,
+    onPick: (nextModel: string) => void,
+    target: "primary" | "backup" = "primary",
+    compact = false,
+  ) {
+    if (targetProvider === "antigravity-cli") {
+      const effModel = currentModel.trim() || DEFAULT_MODELS["antigravity-cli"];
+      const activeOpt = agyModels.find((m) => m.id === effModel);
+      const activeFam = activeOpt
+        ? normalizeFamilyName(activeOpt.family)
+        : agyGroups[0]?.family ?? "Helium";
+      const activeGrp = agyGroups.find((g) => g.family === activeFam) ?? agyGroups[0];
+      return (
+        <div className={`model-picker ${compact ? "compact" : ""}`}>
+          <div className="pill-wrap">
+            {agyGroups.map((g) => (
+              <button
+                key={g.family}
+                type="button"
+                className={`gpill sm ${activeFam === g.family ? "active" : ""}`}
+                onClick={() => selectAntigravityFamily(g.family, target)}
+              >
+                {g.family}
+              </button>
+            ))}
+          </div>
+          {activeGrp && activeGrp.items.length > 0 && (
+            <div className={`seg-mini cols-${Math.min(4, Math.max(2, activeGrp.items.length))}`}>
+              {activeGrp.items.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={effModel === opt.id ? "active" : ""}
+                  onClick={() => onPick(opt.id)}
+                >
+                  {opt.tier}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (targetProvider === "ollama") {
+      return (
+        <div className={`model-picker ${compact ? "compact" : ""}`}>
+          <div className="ollama-bar">
+            <span className="well-meta">
+              {ollama.running
+                ? `Running · ${ollama.models.length} model${ollama.models.length === 1 ? "" : "s"}`
+                : ollama.installed
+                  ? "Stopped · 0 MB RAM"
+                  : "Not installed on this Mac"}
+            </span>
+            <div className="pill-wrap">
+              {!ollama.installed ? (
+                <>
+                  <button
+                    type="button"
+                    className="gpill sm active"
+                    onClick={() => postHost({ type: "openURL", url: "https://ollama.com/download" })}
+                  >
+                    <span>Install</span>
+                    <Icon.External />
+                  </button>
+                  <button
+                    type="button"
+                    className="gpill sm"
+                    disabled={ollamaBusy}
+                    onClick={() => controlOllama("status")}
+                  >
+                    <Icon.Refresh />
+                  </button>
+                </>
+              ) : ollama.running ? (
+                <>
+                  <button
+                    type="button"
+                    className="gpill sm"
+                    disabled={ollamaBusy}
+                    onClick={() => controlOllama("status")}
+                    title="Refresh models"
+                  >
+                    <Icon.Refresh />
+                  </button>
+                  <button
+                    type="button"
+                    className="gpill sm danger-hover"
+                    disabled={ollamaBusy}
+                    onClick={() => controlOllama("stop")}
+                  >
+                    Stop
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="gpill sm active"
+                  disabled={ollamaBusy}
+                  onClick={() => controlOllama("start")}
+                >
+                  {ollamaBusy ? "Starting..." : "Start Ollama"}
+                </button>
+              )}
+            </div>
+          </div>
+          {ollama.running && ollama.models.length > 0 && (
+            <div className="pill-wrap">
+              {ollama.models.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`gpill sm ${currentModel === m ? "active" : ""}`}
+                  onClick={() => onPick(m)}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+          {ollama.running && ollama.models.length === 0 && (
+            <span className="well-meta">Run `ollama pull llama3.2` in Terminal to add a local model.</span>
+          )}
+        </div>
+      );
+    }
+
+    const presets = PROVIDER_MODEL_PRESETS[targetProvider] ?? [];
+    if (presets.length > 0) {
+      return (
+        <div className={`model-picker ${compact ? "compact" : ""}`}>
+          <div className="pill-wrap">
+            {presets.map((opt) => (
+              <button
+                key={opt.id || "default"}
+                type="button"
+                className={`gpill sm ${currentModel.trim() === opt.id ? "active" : ""}`}
+                onClick={() => onPick(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    return null;
+  }
+
   return (
     <div className="glass-shell" onPointerDown={() => postHost({ type: "focusGlass" })}>
-      {/* Minimal Monochrome Header — Zero Colored Dots */}
+      {/* Minimal Monochrome Header — Click Model Pill for Instant Family/Tier Switcher */}
       <header className="header">
         <div className="brand">
           <div className="brand-mark">
@@ -766,10 +1134,24 @@ export function GlassPanelApp() {
           <div className="brand-text">
             <div className="brand-row">
               <h1>Visi</h1>
-              <span className="meta-pill">{providerShort[settings.provider]}</span>
+              <button
+                type="button"
+                className={`meta-pill clickable ${quickModelOpen ? "open" : ""}`}
+                onClick={() => {
+                  setQuickModelOpen((v) => {
+                    if (!v) refreshModels(false);
+                    return !v;
+                  });
+                }}
+                title="Quick switch AI model, tier, backup & voice cues"
+              >
+                <span>{headerBadge}</span>
+                <Icon.ChevronDown />
+              </button>
             </div>
             <span className="brand-sub">
               {pet.activity} · {pet.fps} fps
+              {metrics ? ` · ${metrics.appRamMB}MB` : ""}
             </span>
           </div>
         </div>
@@ -826,6 +1208,51 @@ export function GlassPanelApp() {
         </div>
       </header>
 
+      {/* Instant Floating Quick AI Switcher (Model Family × Tier + Backup Swap + Voice Cues) */}
+      {quickModelOpen && (
+        <div className="quick-tray">
+          <div className="quick-tray-head">
+            <span className="well-title">{providerShort[settings.provider]}</span>
+            <div className="pill-wrap">
+              <button
+                type="button"
+                className={`gpill sm ${settings.agentVoiceCues ? "active" : ""}`}
+                onClick={() => updateSettings({ agentVoiceCues: !settings.agentVoiceCues })}
+                title="Subtle voice cues for long thinking & task done"
+              >
+                Cues {settings.agentVoiceCues ? "On" : "Off"}
+              </button>
+              {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
+                <button
+                  type="button"
+                  className="gpill sm"
+                  onClick={swapPrimaryAndBackup}
+                  title={`Swap with backup (${providerShort[settings.fallbackProvider]})`}
+                >
+                  <Icon.Swap />
+                  <span>{providerShort[settings.fallbackProvider]}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="micro-btn"
+                onClick={() => setQuickModelOpen(false)}
+                title="Close switcher"
+              >
+                <Icon.Close />
+              </button>
+            </div>
+          </div>
+          {renderDynamicModelPicker(
+            settings.provider,
+            settings.model,
+            (nextModel) => updateSettings({ model: nextModel }),
+            "primary",
+            true,
+          )}
+        </div>
+      )}
+
       {/* Full-Capsule Segmented Navigation */}
       <nav className="seg-dock">
         {(
@@ -841,6 +1268,7 @@ export function GlassPanelApp() {
             type="button"
             className={`seg-tab ${tab === id ? "active" : ""}`}
             onClick={() => {
+              setQuickModelOpen(false);
               setTab(id);
               if (id === "usage") refreshUsage();
             }}
@@ -868,11 +1296,12 @@ export function GlassPanelApp() {
                     <Icon.External />
                   </button>
                 )}
-                {(m.expression || typeof m.latencyMs === "number") && (
+                {(m.expression || typeof m.latencyMs === "number" || m.usedBackup) && (
                   <div className="msg-tag">
                     {[
                       m.expression,
                       typeof m.latencyMs === "number" ? `${(m.latencyMs / 1000).toFixed(1)}s` : null,
+                      m.usedBackup ? `backup: ${providerShort[m.usedBackup as Provider] || m.usedBackup}` : null,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -904,15 +1333,12 @@ export function GlassPanelApp() {
               className={`gpill icon-only ${includeScreen ? "active" : ""}`}
               onClick={() => {
                 if (!includeScreen && sysInfo.permissions && !sysInfo.permissions.screen) {
-                  setMessages((prev) => [
-                    ...prev,
-                    {
-                      id: `perm-ss-${Date.now()}`,
-                      role: "assistant",
-                      text: "Butuh izin Screen Recording supaya Visi bisa melihat layar kamu.",
-                      permission: "screen",
-                    },
-                  ]);
+                  appendMessage({
+                    id: `perm-ss-${Date.now()}`,
+                    role: "assistant",
+                    text: "Butuh izin Screen Recording supaya Visi bisa melihat layar kamu.",
+                    permission: "screen",
+                  });
                   return;
                 }
                 setIncludeScreen((v) => !v);
@@ -1342,9 +1768,67 @@ export function GlassPanelApp() {
         </div>
       )}
 
-      {/* TAB 4: USAGE (Codex 5h/Weekly, Antigravity, Claude) */}
+      {/* TAB 4: USAGE (System RAM/CPU, Codex 5h/Weekly, Antigravity, GitHub, Claude) */}
       {tab === "usage" && (
         <div className="body-scroll">
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">System & Memory</span>
+              <button
+                type="button"
+                className="gpill sm"
+                disabled={freeingRam}
+                onClick={handleFreeMemory}
+                title="Shut down idle AI/TTS workers & sweep temp files"
+              >
+                {freeingRam ? "Freeing..." : "Free Idle RAM"}
+              </button>
+            </div>
+            <div className="stat-grid">
+              <div className="stat-cell">
+                <span>VisiPet</span>
+                <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
+              </div>
+              <div className="stat-cell">
+                <span>CPU</span>
+                <strong>{metrics ? `${metrics.appCpuPct.toFixed(1)}%` : "--"}</strong>
+              </div>
+              <div className="stat-cell">
+                <span>Mac RAM</span>
+                <strong>{metrics ? `${metrics.macMemPct}%` : "--"}</strong>
+              </div>
+            </div>
+            {metrics && (
+              <>
+                <div className="usage-row">
+                  <div className="usage-top">
+                    <span>Unified memory</span>
+                    <strong>
+                      {metrics.macUsedGB.toFixed(1)} / {metrics.macTotalGB.toFixed(0)} GB
+                    </strong>
+                  </div>
+                  <div className="usage-track">
+                    <div
+                      className={`usage-fill ${metrics.macMemPct >= 85 ? "high" : ""}`}
+                      style={{ width: `${Math.min(100, metrics.macMemPct)}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="worker-strip">
+                  <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
+                    Antigravity · {metrics.agyRunning ? `${metrics.agyRamMB} MB` : "Off"}
+                  </span>
+                  <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
+                    Voice TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB} MB` : "Off"}
+                  </span>
+                  <span className={`worker-chip ${metrics.ollamaRunning ? "on" : ""}`}>
+                    Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB} MB` : "Off"}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+
           <div className="well">
             <div className="well-head">
               <span className="well-title">
@@ -1590,9 +2074,6 @@ export function GlassPanelApp() {
                   const p = e.target.value as Provider;
                   const nextModel = DEFAULT_MODELS[p];
                   updateSettings({ provider: p, model: nextModel });
-                  if (p === "antigravity-cli") {
-                    postHost({ type: "warmBrain", model: nextModel });
-                  }
                 }}
               >
                 <optgroup label="Account Login (CLI)">
@@ -1611,38 +2092,48 @@ export function GlassPanelApp() {
               </select>
             </div>
 
-            {settings.provider === "antigravity-cli" && (
+            {settings.provider !== "local" && (
               <div className="field">
-                <label>Antigravity Speed</label>
-                <div className="seg-mini cols-3">
-                  {ANTIGRAVITY_PRESETS.map((preset) => {
-                    const activeModel = settings.model.trim() || DEFAULT_MODELS["antigravity-cli"];
-                    return (
+                <div className="well-head">
+                  <label>
+                    {settings.provider === "antigravity-cli"
+                      ? "Model Family & Tier"
+                      : settings.provider === "ollama"
+                        ? "Ollama Local Models"
+                        : "Model"}
+                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className="well-meta">{headerBadge}</span>
+                    {settings.provider === "antigravity-cli" && (
                       <button
-                        key={preset.id}
                         type="button"
-                        className={activeModel === preset.id ? "active" : ""}
-                        onClick={() => {
-                          updateSettings({ model: preset.id });
-                          postHost({ type: "warmBrain", model: preset.id });
-                        }}
+                        className="micro-btn"
+                        onClick={() => refreshModels(true)}
+                        title="Refresh live models from agy"
                       >
-                        {preset.label}
+                        <Icon.Refresh />
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
+                {renderDynamicModelPicker(
+                  settings.provider,
+                  settings.model,
+                  (nextModel) => updateSettings({ model: nextModel }),
+                  "primary",
+                  false,
+                )}
               </div>
             )}
 
-            {settings.provider !== "local" && (
+            {settings.provider === "ollama" && (
               <div className="field">
-                <label>Model</label>
+                <label>Ollama URL</label>
                 <input
                   type="text"
-                  value={settings.model}
-                  onChange={(e) => updateSettings({ model: e.target.value })}
-                  placeholder={DEFAULT_MODELS[settings.provider] || "default"}
+                  value={settings.baseUrl}
+                  onChange={(e) => updateSettings({ baseUrl: e.target.value })}
+                  placeholder="http://127.0.0.1:11434"
                 />
               </div>
             )}
@@ -1658,6 +2149,51 @@ export function GlassPanelApp() {
                 />
               </div>
             )}
+
+            {/* Secondary / Backup AI (Auto-failover + 1-click Swap — 100% Toggle, Zero Manual Typing!) */}
+            <div className="backup-box">
+              <div className="well-head">
+                <label className="backup-label">Secondary AI (Auto-Fallback)</label>
+                {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
+                  <button type="button" className="gpill sm" onClick={swapPrimaryAndBackup}>
+                    <Icon.Swap />
+                    <span>Swap</span>
+                  </button>
+                )}
+              </div>
+              <div className="field">
+                <select
+                  value={settings.fallbackProvider}
+                  onChange={(e) => {
+                    const fb = e.target.value as Provider | "none";
+                    updateSettings({
+                      fallbackProvider: fb,
+                      fallbackModel: fb === "none" ? "" : DEFAULT_MODELS[fb],
+                    });
+                  }}
+                >
+                  <option value="none">Off</option>
+                  <option value="antigravity-cli">Antigravity Login</option>
+                  <option value="codex-cli">ChatGPT Login</option>
+                  <option value="gemini-cli">Gemini Login</option>
+                  <option value="claude-cli">Claude Login</option>
+                  <option value="openai">OpenAI API</option>
+                  <option value="gemini">Gemini API</option>
+                  <option value="anthropic">Claude API</option>
+                  <option value="ollama">Ollama Local</option>
+                  <option value="local">Offline Pet</option>
+                </select>
+              </div>
+              {settings.fallbackProvider !== "none" && settings.fallbackProvider !== "local" && (
+                renderDynamicModelPicker(
+                  settings.fallbackProvider,
+                  settings.fallbackModel,
+                  (nextModel) => updateSettings({ fallbackModel: nextModel }),
+                  "backup",
+                  true,
+                )
+              )}
+            </div>
 
             <div className="link-row">
               {PROVIDER_LINKS[settings.provider].switchKey && (
@@ -1728,15 +2264,25 @@ export function GlassPanelApp() {
 
           <div className="well">
             <div className="well-head">
-              <span className="well-title">Performance Harness</span>
-              <button
-                type="button"
-                className="gpill sm"
-                disabled={harnessBusy}
-                onClick={runSpeedHarness}
-              >
-                {harnessBusy ? "Testing..." : "Run Speed Test"}
-              </button>
+              <span className="well-title">Performance & Memory</span>
+              <div className="pill-wrap">
+                <button
+                  type="button"
+                  className="gpill sm"
+                  disabled={freeingRam}
+                  onClick={handleFreeMemory}
+                >
+                  {freeingRam ? "Freeing..." : "Free RAM"}
+                </button>
+                <button
+                  type="button"
+                  className="gpill sm"
+                  disabled={harnessBusy}
+                  onClick={runSpeedHarness}
+                >
+                  {harnessBusy ? "Testing..." : "Speed Test"}
+                </button>
+              </div>
             </div>
             <div className="stat-grid">
               <div className="stat-cell">
@@ -1744,12 +2290,12 @@ export function GlassPanelApp() {
                 <strong>{lastLatencyMs !== null ? `${(lastLatencyMs / 1000).toFixed(2)}s` : "--"}</strong>
               </div>
               <div className="stat-cell">
-                <span>WebGL</span>
-                <strong>{pet.fps} fps</strong>
+                <span>VisiPet RAM</span>
+                <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
               </div>
               <div className="stat-cell">
-                <span>Worker</span>
-                <strong>{sysInfo.agyWarm ? "Warm" : "Cold"}</strong>
+                <span>CPU / FPS</span>
+                <strong>{metrics ? `${metrics.appCpuPct.toFixed(0)}% · ${pet.fps}` : `${pet.fps} fps`}</strong>
               </div>
             </div>
             <div className="link-row">
@@ -1788,6 +2334,19 @@ export function GlassPanelApp() {
                 checked={settings.autoSpeak}
                 onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
                 title="Auto-speak replies"
+              />
+            </div>
+
+            <div className="toggle-row">
+              <div className="perm-info">
+                <span className="toggle-label">Agent voice cues</span>
+                <span className="perm-state">Subtle "still thinking" (&gt;16s) &amp; "task done" voice</span>
+              </div>
+              <input
+                type="checkbox"
+                className="glass-switch"
+                checked={settings.agentVoiceCues}
+                onChange={(e) => updateSettings({ agentVoiceCues: e.target.checked })}
               />
             </div>
 

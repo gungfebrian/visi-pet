@@ -1339,3 +1339,102 @@ input[type="range"] {
 .persona-textarea:focus {
   border-color: rgba(255, 255, 255, 0.38);
 }
+
+/* ============================================================
+   Quick Model Switcher Tray, Dynamic Model Picker & RAM Strip
+   ============================================================ */
+.meta-pill.clickable {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.meta-pill.clickable:hover,
+.meta-pill.clickable.open {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: var(--ink);
+}
+
+.meta-pill.clickable svg {
+  transition: transform 0.2s var(--ease-glass);
+}
+
+.meta-pill.clickable.open svg {
+  transform: rotate(180deg);
+}
+
+.quick-tray {
+  margin: 0 12px 9px;
+  padding: 10px 11px;
+  border-radius: 18px;
+  background: rgba(14, 15, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 10px 26px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ollama-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hairline);
+}
+
+.backup-box {
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.backup-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.worker-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.worker-chip {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+  color: var(--ink-muted);
+}
+
+.worker-chip.on {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--ink);
+}

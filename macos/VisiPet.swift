@@ -45,6 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var dragStartOrigin: NSPoint = .zero
     private var lastMousePoint: NSPoint = .zero
     private var gazeTimer: Timer?
+    private var idleSweepTimer: Timer?
+    private var stillThinkingTimer: Timer?
+    private var lastThinkingCueAt: Date = .distantPast
+    private var lastDoneCueAt: Date = .distantPast
+    private var activeProvider: String = "antigravity-cli"
+    private var activeModel: String = CliBridge.defaultAntigravityModel
     private var httpListener: NWListener?
     private var hotKeyRef: EventHotKeyRef?
     private var voiceHotKeyRef: EventHotKeyRef?
@@ -66,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var openaiModel: String = "gpt-4o-mini-tts"
         var openaiKey: String = ""
         var autoSpeak: Bool = true
+        var agentVoiceCues: Bool = false
         var volume: Float = 1.4
     }
 
@@ -96,21 +103,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         startLocalServerAndLoad()
         startGlobalGazeTimer()
-        // Pre-warm persistent Antigravity CLI worker silently so the first chat turn is ~2s instead of 7s+
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
-            CliBridge.warmAntigravity()
+        SystemMetricsBridge.cleanupStaleTempFiles()
+        // Reclaim idle background workers (agy > 8 min, local Python TTS > 5 min) so VisiPet stays featherlight!
+        idleSweepTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            CliBridge.reclaimIdleAntigravity(maxIdleSec: 480)
+            self.voiceEngine.reclaimIdleWorkerIfNeeded(maxIdleSec: 300)
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         if let obs = appResignObserver { NotificationCenter.default.removeObserver(obs) }
         gazeTimer?.invalidate()
+        idleSweepTimer?.invalidate()
+        stillThinkingTimer?.invalidate()
         studyEngine.stop()
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
         voiceEngine.shutdownLocalWorker()
         CliBridge.resetAntigravityWorker(rewarm: false)
+        SystemMetricsBridge.cleanupStaleTempFiles()
         httpListener?.cancel()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
         if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk) }
@@ -484,9 +497,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func speakAnnouncement(_ text: String) {
+    private func speakWithCurrentPrefs(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, voicePrefs.autoSpeak else { return }
+        guard !trimmed.isEmpty else { return }
         let local = AudioVoiceEngine.localVoiceAvailability()
         let fx = voicePrefs.fx
         let useClone = !voicePrefs.refAudio.isEmpty && local["omnivoice"] == true
@@ -498,7 +511,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 apiKey: voicePrefs.openaiKey,
                 voice: voicePrefs.openaiVoice,
                 model: voicePrefs.openaiModel,
-                fx: fx
+                fx: fx,
+                volume: voicePrefs.volume
             )
         } else if (eng == "piper" && local["piper"] == true) || (eng == "omnivoice" && local["omnivoice"] == true) {
             voiceEngine.speakLocalNeural(
@@ -508,15 +522,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 instruct: voicePrefs.omniInstruct,
                 fx: fx,
                 refAudio: voicePrefs.refAudio,
-                refText: voicePrefs.refText
+                refText: voicePrefs.refText,
+                volume: voicePrefs.volume
             )
         } else {
             voiceEngine.speakApple(
                 text: trimmed,
                 voiceName: voicePrefs.appleVoice,
                 rateWpm: voicePrefs.appleRateWpm,
-                fx: fx
+                fx: fx,
+                volume: voicePrefs.volume
             )
+        }
+    }
+
+    private func speakAnnouncement(_ text: String) {
+        guard voicePrefs.autoSpeak else { return }
+        speakWithCurrentPrefs(text)
+    }
+
+    private func formatAgentCue(kind: String) -> String {
+        let isEn = voicePrefs.language.lowercased().hasPrefix("en") || voicePrefs.personaId.lowercased().hasPrefix("rocky")
+        let p = voicePrefs.personaId.lowercased()
+        switch kind {
+        case "thinking":
+            if isEn {
+                return p == "jarvis" ? "Still working on it, Gung." : "Still thinking on this, Gung."
+            }
+            return "Masih mikir sebentar, Gung."
+        case "error":
+            if isEn {
+                return "Hit a snag, Gung. Check the error."
+            }
+            return "Ada error sedikit, Gung. Coba dicek ya."
+        default: // done
+            if isEn {
+                switch p {
+                case "jarvis": return "Your task is ready, Gung."
+                case "tars": return "Task complete, Gung."
+                case "baymax": return "All done, Gung."
+                default: return "Your task is done, Gung."
+                }
+            }
+            return "Tugasmu sudah beres, Gung."
+        }
+    }
+
+    private func handleAgentHookCue(event: String, isError: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if event == "PreInvocation" {
+                self.stillThinkingTimer?.invalidate()
+                self.stillThinkingTimer = nil
+                guard self.voicePrefs.agentVoiceCues, !self.isSnoozed else { return }
+                // Only speak "still thinking" if the task genuinely takes >16s (never spam short turns!)
+                self.stillThinkingTimer = Timer.scheduledTimer(withTimeInterval: 16.0, repeats: false) { [weak self] _ in
+                    guard let self = self,
+                          self.voicePrefs.agentVoiceCues,
+                          !self.isSnoozed,
+                          Date().timeIntervalSince(self.lastThinkingCueAt) >= 45.0 else { return }
+                    self.lastThinkingCueAt = Date()
+                    self.speakWithCurrentPrefs(self.formatAgentCue(kind: "thinking"))
+                }
+            } else if event == "Stop" {
+                self.stillThinkingTimer?.invalidate()
+                self.stillThinkingTimer = nil
+                guard self.voicePrefs.agentVoiceCues,
+                      !self.isSnoozed,
+                      Date().timeIntervalSince(self.lastDoneCueAt) >= 12.0 else { return }
+                self.lastDoneCueAt = Date()
+                self.speakWithCurrentPrefs(self.formatAgentCue(kind: isError ? "error" : "done"))
+            }
         }
     }
 
@@ -944,12 +1020,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
             if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
             if let a = body["autoSpeak"] as? Bool { voicePrefs.autoSpeak = a }
+            if let cues = body["agentVoiceCues"] as? Bool {
+                voicePrefs.agentVoiceCues = cues
+                if !cues {
+                    stillThinkingTimer?.invalidate()
+                    stillThinkingTimer = nil
+                }
+            }
             if let vol = body["volume"] as? Double {
                 let clamped = Float(max(0.25, min(2.5, vol)))
                 voicePrefs.volume = clamped
                 voiceEngine.volumeBoost = clamped
             }
+            // Free local Python TTS worker immediately when user switches to Apple or OpenAI without voice clone!
+            if (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") && voicePrefs.refAudio.isEmpty {
+                voiceEngine.shutdownLocalWorker()
+            }
             sendPetCommand(["personaId": voicePrefs.personaId])
+        case "syncProvider":
+            let provider = (body["provider"] as? String) ?? "antigravity-cli"
+            let model = ((body["model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            activeProvider = provider
+            activeModel = model.isEmpty ? CliBridge.defaultAntigravityModel : model
+            if provider == "antigravity-cli" {
+                CliBridge.warmAntigravity(model: activeModel)
+            } else {
+                // Immediately release ~212 MB Antigravity worker when user is on another provider!
+                CliBridge.resetAntigravityWorker(rewarm: false)
+            }
+        case "getAvailableModels":
+            let id = (body["id"] as? String) ?? ""
+            let force = (body["force"] as? Bool) ?? false
+            let includeOllama = (body["includeOllama"] as? Bool) ?? false
+            let ollamaUrl = (body["ollamaUrl"] as? String) ?? "http://127.0.0.1:11434"
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let agyModels = CliBridge.fetchAntigravityModels(forceRefresh: force)
+                if includeOllama {
+                    CliBridge.checkOllamaStatus(baseUrl: ollamaUrl) { ollamaInfo in
+                        self?.resolveProxy(on: senderWebView, id: id, payload: [
+                            "ok": true,
+                            "antigravity": agyModels,
+                            "ollama": ollamaInfo
+                        ])
+                    }
+                } else {
+                    self?.resolveProxy(on: senderWebView, id: id, payload: [
+                        "ok": true,
+                        "antigravity": agyModels,
+                        "ollamaInstalled": CliBridge.isOllamaInstalled()
+                    ])
+                }
+            }
+        case "ollamaControl":
+            let id = (body["id"] as? String) ?? ""
+            let action = (body["action"] as? String) ?? "status"
+            let baseUrl = (body["baseUrl"] as? String) ?? "http://127.0.0.1:11434"
+            let done: ([String: Any]) -> Void = { [weak self] res in
+                self?.resolveProxy(on: senderWebView, id: id, payload: res)
+            }
+            switch action {
+            case "start":
+                CliBridge.startOllama(baseUrl: baseUrl, completion: done)
+            case "stop":
+                CliBridge.stopOllama(baseUrl: baseUrl, completion: done)
+            default:
+                CliBridge.checkOllamaStatus(baseUrl: baseUrl, completion: done)
+            }
+        case "getMetrics":
+            let id = (body["id"] as? String) ?? ""
+            SystemMetricsBridge.collectMetrics(
+                agyPid: CliBridge.antigravityWorkerPid(),
+                ttsPid: voiceEngine.localWorkerPid()
+            ) { [weak self] metrics in
+                self?.resolveProxy(on: senderWebView, id: id, payload: metrics)
+            }
+        case "freeMemory":
+            let id = (body["id"] as? String) ?? ""
+            CliBridge.resetAntigravityWorker(rewarm: false)
+            voiceEngine.shutdownLocalWorker()
+            SystemMetricsBridge.cleanupStaleTempFiles()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self = self else { return }
+                SystemMetricsBridge.collectMetrics(
+                    agyPid: CliBridge.antigravityWorkerPid(),
+                    ttsPid: self.voiceEngine.localWorkerPid()
+                ) { metrics in
+                    self.resolveProxy(on: senderWebView, id: id, payload: metrics)
+                }
+            }
         case "speak":
             let engineName = (body["engine"] as? String) ?? "piper"
             let text = (body["text"] as? String) ?? ""
@@ -1501,7 +1659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func sendResponse(conn: NWConnection, status: String, contentType: String, body: Data) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: http://127.0.0.1:\(serverPort)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
         conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
@@ -1520,6 +1678,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 var ev = obj
                 ev["type"] = "agentEvent"
                 sendGlassEvent(ev)
+                if let hookEv = obj["hookEvent"] as? String, !hookEv.isEmpty {
+                    handleAgentHookCue(event: hookEv, isError: (obj["hookError"] as? Bool) ?? false)
+                }
                 if let speakText = obj["speak"] as? String, !speakText.isEmpty {
                     let eng = (obj["voiceEngine"] as? String) ?? "piper"
                     let fx = (obj["fx"] as? String) ?? "none"
@@ -1572,6 +1733,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if method == "GET" && path == "/usage" {
             UsageAndSystemBridge.collectUsage { [weak self] snap in
                 let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
+                self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
+            }
+            return
+        }
+
+        if method == "GET" && path == "/metrics" {
+            SystemMetricsBridge.collectMetrics(
+                agyPid: CliBridge.antigravityWorkerPid(),
+                ttsPid: voiceEngine.localWorkerPid()
+            ) { [weak self] snap in
+                let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
+                self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
+            }
+            return
+        }
+
+        if method == "GET" && path == "/models" {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let models = CliBridge.fetchAntigravityModels(forceRefresh: false)
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "antigravity": models,
+                    "ollamaInstalled": CliBridge.isOllamaInstalled()
+                ]
+                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false}".utf8)
                 self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
             }
             return

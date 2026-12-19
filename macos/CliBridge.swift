@@ -17,6 +17,11 @@ enum CliBridge {
     private static var agyModel: String = ""
     private static var agyLineBuf = Data()
     private static var agyWarmFlag = false
+    private static var agyLastUsedAt: Date = .distantPast
+
+    private static let modelsCacheLock = NSLock()
+    private static var cachedAgyModels: [[String: String]] = []
+    private static var cachedAgyModelsAt: Date = .distantPast
 
     static let defaultAntigravityModel = "gemini-helium-low"
 
@@ -61,6 +66,173 @@ enum CliBridge {
         agyStateLock.lock()
         defer { agyStateLock.unlock() }
         return agyWarmFlag && (agyProc?.isRunning == true)
+    }
+
+    static func antigravityWorkerPid() -> Int32? {
+        agyStateLock.lock()
+        defer { agyStateLock.unlock() }
+        guard let p = agyProc, p.isRunning else { return nil }
+        return p.processIdentifier
+    }
+
+    static func reclaimIdleAntigravity(maxIdleSec: TimeInterval = 480) {
+        agyStateLock.lock()
+        let running = agyProc?.isRunning == true
+        let idle = Date().timeIntervalSince(agyLastUsedAt)
+        agyStateLock.unlock()
+        if running && idle >= maxIdleSec {
+            resetAntigravityWorker(rewarm: false)
+        }
+    }
+
+    static func fetchAntigravityModels(forceRefresh: Bool = false) -> [[String: String]] {
+        modelsCacheLock.lock()
+        let fresh = !forceRefresh && !cachedAgyModels.isEmpty && Date().timeIntervalSince(cachedAgyModelsAt) < 600
+        let snap = cachedAgyModels
+        modelsCacheLock.unlock()
+        if fresh { return snap }
+
+        guard let binPath = findBinary("agy") else { return snap }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binPath)
+        proc.arguments = ["models"]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
+        env["NO_COLOR"] = "1"
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            return snap
+        }
+        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: killer)
+        let rawData = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        killer.cancel()
+
+        let raw = String(data: rawData, encoding: .utf8) ?? ""
+        var parsed: [[String: String]] = []
+        var seen = Set<String>()
+        for lineSub in raw.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let line = lineSub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, line.contains("\t") else { continue }
+            let cols = line.split(separator: "\t", maxSplits: 1)
+            guard cols.count == 2 else { continue }
+            let id = cols[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = cols[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !id.contains(" "), !seen.contains(id) else { continue }
+            seen.insert(id)
+
+            var family = label
+            var tier = "Default"
+            if let open = label.lastIndex(of: "("), let close = label.lastIndex(of: ")"), close > open {
+                family = String(label[..<open]).trimmingCharacters(in: .whitespaces)
+                tier = String(label[label.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
+            }
+            if family.hasPrefix("Gemini ") {
+                family = String(family.dropFirst("Gemini ".count))
+            }
+            parsed.append([
+                "id": id,
+                "label": label,
+                "family": family,
+                "tier": tier
+            ])
+        }
+
+        if !parsed.isEmpty {
+            modelsCacheLock.lock()
+            cachedAgyModels = parsed
+            cachedAgyModelsAt = Date()
+            modelsCacheLock.unlock()
+            return parsed
+        }
+        return snap
+    }
+
+    // MARK: - On-Demand Ollama Manager (NEVER auto-starts in background unless explicitly requested!)
+    static func isOllamaInstalled() -> Bool {
+        findBinary("ollama") != nil || FileManager.default.fileExists(atPath: "/Applications/Ollama.app")
+    }
+
+    static func checkOllamaStatus(baseUrl: String, completion: @escaping ([String: Any]) -> Void) {
+        let installed = isOllamaInstalled()
+        let cleaned = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let root = cleaned.isEmpty ? "http://127.0.0.1:11434" : cleaned
+        guard let url = URL(string: "\(root)/api/tags"),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            completion(["ok": true, "installed": installed, "running": false, "models": [], "baseUrl": root])
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard err == nil, (200..<300).contains(code), let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                completion(["ok": true, "installed": installed, "running": false, "models": [], "baseUrl": root])
+                return
+            }
+            var models: [String] = []
+            if let arr = obj["models"] as? [[String: Any]] {
+                for item in arr {
+                    if let name = item["name"] as? String, !name.isEmpty {
+                        models.append(name)
+                    }
+                }
+            }
+            completion(["ok": true, "installed": true, "running": true, "models": models, "baseUrl": root])
+        }.resume()
+    }
+
+    static func startOllama(baseUrl: String, completion: @escaping ([String: Any]) -> Void) {
+        if FileManager.default.fileExists(atPath: "/Applications/Ollama.app") {
+            DispatchQueue.main.async {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Ollama.app"))
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.8) {
+                checkOllamaStatus(baseUrl: baseUrl, completion: completion)
+            }
+            return
+        }
+        guard let bin = findBinary("ollama") else {
+            completion(["ok": false, "installed": false, "running": false, "models": [], "error": "Ollama belum terpasang di Mac ini."])
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["serve"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.4) {
+                checkOllamaStatus(baseUrl: baseUrl, completion: completion)
+            }
+        }
+    }
+
+    static func stopOllama(baseUrl: String, completion: @escaping ([String: Any]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            for target in ["ollama", "Ollama"] {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                p.arguments = ["-x", target]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                try? p.run()
+                p.waitUntilExit()
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.4) {
+                checkOllamaStatus(baseUrl: baseUrl, completion: completion)
+            }
+        }
     }
 
     static func cancelAll() {
@@ -207,6 +379,7 @@ enum CliBridge {
         if gotInit && proc.isRunning {
             agyStateLock.lock()
             agyWarmFlag = true
+            agyLastUsedAt = Date()
             agyStateLock.unlock()
             return true
         }
@@ -286,6 +459,9 @@ enum CliBridge {
             turnKiller.cancel()
 
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            agyStateLock.lock()
+            agyLastUsedAt = Date()
+            agyStateLock.unlock()
             if gotResult && errorText == nil && !responseText.isEmpty {
                 completion(true, responseText, nil, elapsed)
             } else {
