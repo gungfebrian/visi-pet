@@ -238,10 +238,75 @@ final class AudioVoiceEngine: NSObject {
         }
     }
 
-    // Native real-time-fast DSP voice personality renderer (Project Hail Mary Rocky Eridian chords, JARVIS, TARS, Baymax)
+    // Lore-accurate Eridian musical lexicon inspired by open-source `lahirumaramba/rocky` (MIT)
+    private static let eridianLexicon: [String: [[Float]]] = [
+        "amaze": [[659.25, 830.61, 987.77]],           // E Major (excited/amazed)
+        "happy": [[783.99, 987.77, 1174.66]],          // G Major (bright joy)
+        "cool": [[783.99, 987.77, 1174.66]],           // G Major
+        "yes": [[523.25, 659.25, 783.99]],             // C Major (solid agreement)
+        "good": [[523.25, 659.25, 783.99]],            // C Major
+        "fist": [[523.25, 659.25, 783.99]],            // C Major (fist my bump!)
+        "bump": [[659.25, 830.61, 987.77]],            // E Major
+        "bad": [[220.00, 233.08, 277.18]],             // Low dark dissonance
+        "sad": [[293.66, 349.23, 440.00]],             // D Minor
+        "sleep": [[261.63, 311.13, 392.00]],           // C Minor relaxing
+        "tidur": [[261.63, 311.13, 392.00]],           // C Minor relaxing
+        "danger": [[698.46, 740.00, 783.99]],          // Urgent high cluster
+        "error": [[698.46, 740.00, 783.99]],           // Urgent high cluster
+        "bug": [[698.46, 740.00, 783.99]],             // Urgent high cluster
+        "no": [[349.23, 370.00, 392.00]],              // Abrupt dismissal
+        "question": [[440.00, 466.16]],                // Iconic Eridian inquiry semitone
+        "grace": [[493.88, 622.25, 739.99]],           // B Major/Minor personal signature
+        "gung": [[493.88, 622.25, 739.99]],            // Gung's personal Eridian name chord
+        "friend": [[440.00, 554.37, 659.25]],          // A Major
+        "rocky": [                                     // Iconic 6-chord ascending Eridian name fanfare
+            [349.23, 440.00, 523.25],
+            [440.00, 554.37, 659.25],
+            [523.25, 659.25, 783.99],
+            [587.33, 739.99, 880.00],
+            [659.25, 830.61, 987.77],
+            [783.99, 987.77, 1174.66]
+        ]
+    ]
+
+    private static func deterministicEridianChord(for word: String) -> [Float] {
+        // Stable FNV-1a hash -> 3 musical frequencies in Eridian vocal band (220..880Hz)
+        var h: UInt64 = 14695981039346656037
+        for b in word.utf8 {
+            h ^= UInt64(b)
+            h &*= 1099511628211
+        }
+        let f1 = Float(220 + Int(h % 520))
+        let f2 = Float(260 + Int((h >> 12) % 560))
+        let f3 = Float(320 + Int((h >> 24) % 580))
+        return [f1, f2, f3]
+    }
+
+    private static func synthEridianChord(_ freqs: [Float], sr: Double, duration: Double, volume: Float) -> [Float] {
+        let len = max(1, Int(sr * duration))
+        var buf = [Float](repeating: 0, count: len)
+        let twoPi = Float.pi * 2.0
+        let inv = 1.0 / Float(max(1, freqs.count))
+        for i in 0..<len {
+            let phase = Float(i) / Float(max(1, len - 1))
+            let env = sinf(Float.pi * phase) // Smooth bell envelope from lahirumaramba/rocky
+            let t = Float(i) / Float(sr)
+            var sum: Float = 0
+            for f in freqs {
+                sum += inv * (sinf(twoPi * f * t) + 0.18 * sinf(twoPi * f * 2.0 * t))
+            }
+            buf[i] = sum * env * volume
+        }
+        return buf
+    }
+
+    // Native real-time-fast DSP voice personality renderer:
+    // - "rocky-clone": Preserves James Ortiz OmniVoice clone cleanly + adds subtle lore-accurate Eridian lexicon signature chimes
+    // - "rocky": Full word-by-word polyphonic Eridian chord engine (lahirumaramba/rocky MIT) layered cleanly with speech
+    // - "jarvis" / "tars" / "baymax": Character acoustic profiles
     private func applyVoiceFxIfNeeded(inputURL: URL, fx: String, text: String) -> URL {
         let mode = fx.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard mode == "rocky" || mode == "jarvis" || mode == "tars" || mode == "baymax" else {
+        guard mode == "rocky-clone" || mode == "rocky" || mode == "jarvis" || mode == "tars" || mode == "baymax" else {
             return inputURL
         }
         guard let inFile = try? AVAudioFile(forReading: inputURL) else { return inputURL }
@@ -263,63 +328,77 @@ final class AudioVoiceEngine: NSObject {
         for i in 0..<n { samples[i] = ch0[i] }
 
         var output: [Float]
-        let twoPi = Float.pi * 2.0
 
         switch mode {
+        case "rocky-clone":
+            // Authentic James Ortiz cloned voice stays 100% pure & un-mangled!
+            // Add subtle Eridian lexicon chord greeting/cadence based on key words in the sentence.
+            let lowerWords = text.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            let introChords: [[Float]]
+            if lowerWords.contains("rocky") {
+                introChords = Array((Self.eridianLexicon["rocky"] ?? []).prefix(3))
+            } else if lowerWords.contains("amaze") {
+                introChords = Self.eridianLexicon["amaze"] ?? [[659.25, 830.61, 987.77]]
+            } else if lowerWords.contains("bad") || lowerWords.contains("bug") || lowerWords.contains("error") {
+                introChords = Self.eridianLexicon["bad"] ?? [[220.0, 233.08, 277.18]]
+            } else if lowerWords.contains("sleep") || lowerWords.contains("tidur") {
+                introChords = Self.eridianLexicon["sleep"] ?? [[261.63, 311.13, 392.0]]
+            } else {
+                introChords = Self.eridianLexicon["friend"] ?? [[440.0, 554.37, 659.25]]
+            }
+            var intro: [Float] = []
+            for ch in introChords {
+                intro.append(contentsOf: Self.synthEridianChord(ch, sr: sr, duration: introChords.count > 1 ? 0.085 : 0.22, volume: 0.20))
+            }
+            var outro: [Float] = []
+            if text.contains("?") || lowerWords.contains("question") {
+                outro = Self.synthEridianChord([440.0, 466.16], sr: sr, duration: 0.24, volume: 0.18)
+            } else if text.contains("!") {
+                outro = Self.synthEridianChord([659.25, 830.61, 987.77], sr: sr, duration: 0.19, volume: 0.18)
+            }
+            output = intro + samples + outro
+
         case "rocky":
-            // 1. Warm Eridian musical intro chord (marimba/celesta pentatonic triad: D4 + A4 + F#5)
-            let introLen = Int(sr * 0.25)
-            var intro = [Float](repeating: 0, count: introLen)
-            let introFreqs: [Float] = [293.66, 440.0, 587.33, 739.99]
-            for i in 0..<introLen {
-                let t = Float(i) / Float(sr)
-                let attack = min(1.0, t / 0.014)
-                let decay = expf(-t * 9.5)
-                var sum: Float = 0
-                for (k, f) in introFreqs.enumerated() {
-                    let w: Float = (k == 0) ? 0.36 : (k == 1 ? 0.30 : (k == 2 ? 0.20 : 0.14))
-                    // Fundamental + soft woody 2nd harmonic
-                    sum += w * (sinf(twoPi * f * t) + 0.25 * sinf(twoPi * f * 2.0 * t) * expf(-t * 14.0))
+            // Full lore-accurate word-by-word polyphonic Eridian chord sequence (from lahirumaramba/rocky MIT)
+            // synchronized across the speech timeline so every word has its real Eridian chord underneath!
+            let words = text.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            let chordSlots = max(1, words.count)
+            let samplesPerWord = max(Int(sr * 0.12), n / chordSlots)
+            var chordTrack = [Float](repeating: 0, count: n)
+
+            for (idx, w) in words.enumerated() {
+                let startIdx = min(n - 1, idx * samplesPerWord)
+                let seq = Self.eridianLexicon[w] ?? [Self.deterministicEridianChord(for: w)]
+                let subDur = min(0.24, Double(samplesPerWord) / sr / Double(max(1, seq.count)))
+                var cursor = startIdx
+                for ch in seq {
+                    let tone = Self.synthEridianChord(ch, sr: sr, duration: max(0.06, subDur), volume: 0.22)
+                    for j in 0..<tone.count where (cursor + j) < n {
+                        chordTrack[cursor + j] += tone[j]
+                    }
+                    cursor += tone.count
                 }
-                intro[i] = sum * attack * decay * 0.34
             }
 
-            // 2. Subtle musical Eridian resonance blended with speech (keeps every word crystal clear!)
-            var voiced = [Float](repeating: 0, count: n)
-            var env: Float = 0
+            // Brief opening Eridian signature chord + clear blended speech & word-by-word chords
+            let opener = Self.synthEridianChord(
+                words.contains("amaze") ? [659.25, 830.61, 987.77] : [523.25, 659.25, 783.99],
+                sr: sr,
+                duration: 0.20,
+                volume: 0.24
+            )
+            var mixed = [Float](repeating: 0, count: n)
             for i in 0..<n {
-                let x = samples[i]
-                let ax = abs(x)
-                env = ax > env ? (env * 0.82 + ax * 0.18) : (env * 0.992 + ax * 0.008)
-                let t = Float(i) / Float(sr)
-                // Gentle musical harmonic shimmer shifting across D-major pentatonic tones every ~0.35s
-                let step = Int(t / 0.32) % 4
-                let f1: Float = [293.66, 329.63, 369.99, 440.0][step]
-                let f2: Float = f1 * 1.498 // musical fifth
-                let chord = 0.55 * sinf(twoPi * f1 * t) + 0.45 * sinf(twoPi * f2 * t)
-                let ring = x * (0.86 + 0.14 * chord)
-                let harmonicBed = chord * env * 0.16
-                voiced[i] = max(-0.98, min(0.98, ring + harmonicBed))
+                mixed[i] = max(-0.98, min(0.98, samples[i] * 0.88 + chordTrack[i] * 0.72))
             }
-
-            // 3. Expressive Eridian ending cadence ("Question?" -> rising fifth, "!" -> bright triad)
-            let isQuestion = text.contains("?")
-            let outroLen = Int(sr * 0.20)
-            var outro = [Float](repeating: 0, count: outroLen)
-            let outroFreqs: [Float] = isQuestion ? [440.0, 659.25, 880.0] : [293.66, 369.99, 440.0, 587.33]
-            for i in 0..<outroLen {
-                let t = Float(i) / Float(sr)
-                let attack = min(1.0, t / 0.012)
-                let decay = expf(-t * 11.0)
-                let pitchLift: Float = isQuestion ? (1.0 + 0.08 * min(1.0, t / 0.15)) : 1.0
-                var sum: Float = 0
-                for f in outroFreqs {
-                    sum += sinf(twoPi * f * pitchLift * t)
-                }
-                outro[i] = (sum / Float(outroFreqs.count)) * attack * decay * 0.28
-            }
-
-            output = intro + voiced + outro
+            let closer = (text.contains("?") || words.contains("question"))
+                ? Self.synthEridianChord([440.0, 466.16], sr: sr, duration: 0.26, volume: 0.24)
+                : Self.synthEridianChord([659.25, 830.61, 987.77], sr: sr, duration: 0.18, volume: 0.22)
+            output = opener + mixed + closer
 
         case "jarvis":
             // Crisp studio AI presence + tight 14ms subtle glass acoustic sheen

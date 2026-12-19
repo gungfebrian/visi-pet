@@ -83,8 +83,11 @@ def synthesize_omnivoice(
         "language": lang,
         "num_steps": 16,
     }
-    if ref_audio and Path(ref_audio).is_file():
-        gen_kwargs["ref_audio"] = ref_audio
+    resolved_ref = ref_audio
+    if resolved_ref == "builtin:rocky-james":
+        resolved_ref = str(Path.home() / "Library/Application Support/VisiPet/voices/rocky-james.wav")
+    if resolved_ref and Path(resolved_ref).is_file():
+        gen_kwargs["ref_audio"] = resolved_ref
         if ref_text and ref_text.strip():
             gen_kwargs["ref_text"] = ref_text.strip()
     else:

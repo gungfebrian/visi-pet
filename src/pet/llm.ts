@@ -288,7 +288,7 @@ function parseCliOutput(raw: string): { reply: string; expr?: ExpressionCommand;
 
 function runLocalPet(text: string, persona: VoicePersona): { reply: string; expr: ExpressionCommand; label: string } {
   const lower = text.trim().toLowerCase();
-  const isRocky = persona.id === "rocky";
+  const isRocky = persona.id === "rocky" || persona.id === "rocky-chords";
   if (lower.startsWith("/")) {
     const cmd = lower.slice(1).trim();
     const feelings = ["calm", "warm", "curious", "unsure", "delighted", "startled", "angry", "deflated", "docile", "disdainful", "neutral"];

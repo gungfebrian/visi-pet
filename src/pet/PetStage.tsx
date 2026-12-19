@@ -97,6 +97,12 @@ const SPEAK_CHOREOGRAPHY: Record<
     accents: ["up-nod", "tilt", "up-nod", "glance", "take"],
     aura: "delighted",
   },
+  "rocky-chords": {
+    intervalMs: 1250,
+    opener: "up-nod",
+    accents: ["up-nod", "tilt", "up-nod", "glance", "take"],
+    aura: "delighted",
+  },
   jarvis: {
     intervalMs: 2100,
     opener: "soft-nod",

@@ -408,10 +408,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         switch kind {
         case "studyComplete":
             switch p {
-            case "rocky":
+            case "rocky", "rocky-chords":
                 return breakMin > 0
-                    ? "Amaze! Amaze! Amaze! \(track) block done, \(minutes) minutes! Good, good, good, Gung! Now rest \(breakMin) minutes! Fist my bump!"
-                    : "Amaze! Amaze! Amaze! \(track) block done, \(minutes) minutes! Cool, cool, cool, Gung! Fist my bump!"
+                    ? "Amaze amaze amaze! \(track) block done, \(minutes) minutes! Is full good, Gung! Now rest \(breakMin) minutes. Fist my bump!"
+                    : "Amaze amaze amaze! \(track) block done, \(minutes) minutes! Good good good, Gung! Fist my bump!"
             case "jarvis":
                 return breakMin > 0
                     ? "Splendid work, Gung. \(minutes) verified minutes on \(track) logged. I recommend a \(breakMin)-minute recalibration."
@@ -436,8 +436,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         case "breakComplete":
             switch p {
-            case "rocky":
-                return "Break finished! Cool, cool, cool! Question? Ready to engineer again, Gung? Yes, yes, yes!"
+            case "rocky", "rocky-chords":
+                return "Break finished! Is good good good. You ready go build again, Gung, question?"
             case "jarvis":
                 return "Break complete, Gung. All systems are standing by whenever you wish to resume."
             case "tars":
@@ -452,10 +452,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         case "alarm":
             switch p {
-            case "rocky":
+            case "rocky", "rocky-chords":
                 return isSleepAlarm
-                    ? "Sleep Guard, Gung! Wait... humans need seven to eight hours sleep, question? Yes, yes, yes! You sleep now, I watch!"
-                    : "Alarm! Alarm! Alarm! \(label), Gung! Time now, yes, yes, yes!"
+                    ? "Listen, Gung. Sleep Guard now. Humans need seven to eight hours sleep. You go sleep now, question? Rocky watch!"
+                    : "Alarm alarm alarm! \(label), Gung. Time now. Understand!"
             case "jarvis":
                 return isSleepAlarm
                     ? "Pardon the interruption, Gung. It is time to protect your seven to eight hours of sleep."
@@ -1511,9 +1511,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     let fx = (obj["fx"] as? String) ?? "none"
                     let lang = (obj["language"] as? String) ?? "id"
                     let voiceName = (obj["voice"] as? String) ?? "Damayanti"
+                    let refAudio = (obj["refAudio"] as? String) ?? ""
+                    let refText = (obj["refText"] as? String) ?? ""
                     DispatchQueue.main.async { [weak self] in
                         if eng == "piper" || eng == "omnivoice" {
-                            self?.voiceEngine.speakLocalNeural(engineName: eng, text: speakText, language: lang, instruct: (obj["instruct"] as? String) ?? "", fx: fx)
+                            self?.voiceEngine.speakLocalNeural(
+                                engineName: eng,
+                                text: speakText,
+                                language: lang,
+                                instruct: (obj["instruct"] as? String) ?? "",
+                                fx: fx,
+                                refAudio: refAudio,
+                                refText: refText
+                            )
                         } else {
                             self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx)
                         }

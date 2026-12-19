@@ -152,7 +152,7 @@ enum VoiceCommandRouter {
         // 2. Voice Persona Switcher (Rocky, JARVIS, TARS, Baymax, Coach, Visi)
         if lower.contains("suara ") || lower.contains("mode ") || lower.contains("persona ") || lower.contains("voice ") || lower.contains("jadi ") {
             let personaMatches: [(keys: [String], id: String, reply: String)] = [
-                (["rocky", "eridian", "hail mary"], "rocky", "Amaze! Amaze! Amaze! Rocky is here, Gung! Cool cool cool! Fist my bump!"),
+                (["rocky", "eridian", "hail mary"], "rocky", "Amaze amaze amaze! Rocky is here, Gung. You are friend now. Time go build, question? Fist my bump!"),
                 (["jarvis"], "jarvis", "All systems nominal, Gung. Ready when you are."),
                 (["tars"], "tars", "Humor setting seventy-five percent. Ready to work, Gung."),
                 (["baymax"], "baymax", "Hello Gung. I am here to care for your focus and sleep."),
@@ -411,21 +411,21 @@ enum VoiceCommandRouter {
         let isLate = hour >= 23 || hour < 5
 
         switch personaId.lowercased() {
-        case "rocky":
+        case "rocky", "rocky-chords":
             let low = clean.lowercased()
             if low.contains("tidak ditemukan") || low.contains("gagal") {
-                return "Bad bad bad! \(clean) Wait... think think think, Gung!"
+                return "Bad bad bad! \(clean) Wait. Rocky think think think."
             }
             if low.contains("fokus") || low.contains("belajar") || low.contains("dimulai") {
-                return "Amaze! \(clean) Work work work, Gung! Good good good! Fist my bump!"
+                return "Understand! \(clean) Time go build, Gung. Good good good! Fist my bump!"
             }
             if low.contains("commit") || low.contains("streak") || low.contains("github") {
-                return "Amaze! Amaze! \(clean) Cool cool cool, Gung! Fist my bump!"
+                return "Amaze amaze amaze! \(clean) Is full good, Gung! Fist my bump!"
             }
             if low.contains("jam ") && isLate {
-                return "\(clean) Wait... late now, Gung! Question? Humans need sleep, yes yes yes?"
+                return "\(clean) Is late now, Gung. You go sleep soon, question? Rocky watch!"
             }
-            return "Cool cool cool! \(clean) Good good good, Gung!"
+            return "Understand! \(clean) Good good good, Gung!"
 
         case "jarvis":
             if isLate && clean.lowercased().contains("jam ") {

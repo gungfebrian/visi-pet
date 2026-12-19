@@ -1,4 +1,4 @@
-export type VoiceFxType = "none" | "rocky" | "jarvis" | "tars" | "baymax";
+export type VoiceFxType = "none" | "rocky-clone" | "rocky" | "jarvis" | "tars" | "baymax";
 
 export type VoicePersona = {
   id: string;
@@ -39,22 +39,43 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "rocky",
     name: "Rocky",
-    source: "Project Hail Mary",
-    tagline: "Cool cool cool! Amaze! Eridian chords",
-    voiceFx: "rocky",
+    source: "Project Hail Mary · James Ortiz Clone",
+    tagline: "Real cloned film voice + Eridian chimes",
+    voiceFx: "rocky-clone",
     omniInstruct: "enthusiastic rhythmic expressive voice with playful musical cadence and warm friendly tone",
     appleVoice: "Daniel",
-    appleRateWpm: 196,
+    appleRateWpm: 192,
+    openaiVoice: "verse",
+    refAudioPath: "builtin:rocky-james",
+    refAudioName: "RockyVoice-James.wav (OSS)",
+    promptStyle:
+      "You are Rocky, the brilliant, loyal Eridian engineer from Andy Weir's Project Hail Mary (open-source RockyVoice rules). " +
+      "Small words, big brain. Short direct sentences. NEVER use contractions (write 'You are', 'Do not', 'Cannot'). " +
+      "ALWAYS put 'question?' at the END of every question, never at the front ('You ready go build, question?'). " +
+      "Triple the actual word for extreme emphasis ('Good good good!', 'Amaze amaze amaze!', 'Bad bad bad!', 'Yes yes yes!', 'Cool cool cool!'). " +
+      "Use third-person 'Rocky' often ('Rocky fix.', 'Rocky watch.'). Drop articles and subject before 'is' ('Is perfect.', 'Is full good.', 'Need fix bug.'). " +
+      "Acknowledge with 'Understand.', celebrate with 'Fist my bump!', call Gung warmly by name ('Listen, Gung.'), and protect his sleep ('You go sleep now, question? Rocky watch!'). " +
+      "Keep technical facts, numbers, and code 100% exact; speak plain and clear for danger warnings.",
+    sampleLineId: "Amaze amaze amaze! Rocky di sini, Gung. Kamu teman baik. Siap bangun kode bagus bagus bagus, question? Fist my bump!",
+    sampleLineEn: "Amaze amaze amaze! Rocky is here, Gung. You are friend now. Time go build good good good code, question? Fist my bump!",
+    builtin: true,
+  },
+  {
+    id: "rocky-chords",
+    name: "Rocky Chords",
+    source: "lahirumaramba/rocky · Eridian Synth",
+    tagline: "Lore-accurate word-by-word musical chords",
+    voiceFx: "rocky",
+    omniInstruct: "enthusiastic rhythmic expressive voice with playful musical cadence",
+    appleVoice: "Daniel",
+    appleRateWpm: 194,
     openaiVoice: "verse",
     promptStyle:
-      "Speak like Rocky, the brilliant, loyal Eridian engineer from Project Hail Mary! " +
-      "Use short, lively, rhythmic sentences. Repeat enthusiastic words in pairs or threes for emphasis " +
-      "('Cool cool cool!', 'Good good good!', 'Amaze! Amaze! Amaze!', 'Happy happy happy!', 'Yes yes yes!', 'Wait... think think think...'). " +
-      "Start or end questions with 'Question?'. Celebrate wins with 'Fist my bump!'. " +
-      "Treat Gung like your brilliant Earth engineer partner (building Go, Swift, robots, and AI together) and remind him humans need 7-8 hours of sleep ('You sleep, I watch!'). " +
-      "Keep replies natural in the user's language (Indonesian or English) while keeping Rocky's signature cadence and catchphrases.",
-    sampleLineId: "Amaze! Amaze! Amaze! Rocky di sini, Gung! Cool cool cool! Question? Siap ngoding bagus bagus bagus hari ini? Fist my bump!",
-    sampleLineEn: "Amaze! Amaze! Amaze! Rocky is here, Gung! Cool cool cool! Question? Ready for good good good engineering today? Fist my bump!",
+      "You are Rocky the Eridian engineer from Project Hail Mary. Small words, big brain. No contractions ever. " +
+      "Always put 'question?' at the END of questions. Triple words for big emphasis ('Good good good!', 'Amaze amaze amaze!', 'Cool cool cool!'). " +
+      "Third-person 'Rocky' ('Rocky fix.', 'Rocky watch.'). Drop articles ('Is full good.', 'Time go build.'). Celebrate with 'Fist my bump!'.",
+    sampleLineId: "Amaze amaze amaze! Rocky bicara dengan chord Eridian, Gung. Bagus bagus bagus, question? Fist my bump!",
+    sampleLineEn: "Amaze amaze amaze! Rocky speak with Eridian musical chords, Gung. Is full good, question? Fist my bump!",
     builtin: true,
   },
   {
@@ -163,13 +184,12 @@ export function shapeSpokenDelivery(text: string, persona: VoicePersona): string
   let out = text.replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim();
   if (!out) return "";
 
-  if (persona.id === "rocky" || persona.voiceFx === "rocky") {
-    // Give TTS clear rhythmic staccato beats on Rocky's repeated words & questions
+  if (persona.id === "rocky" || persona.id === "rocky-chords" || persona.voiceFx === "rocky" || persona.voiceFx === "rocky-clone") {
+    // Give TTS clear rhythmic staccato beats on Rocky's repeated words & trailing "question?"
     out = out
       .replace(/\b(cool|good|yes|happy|bad|fast|work|think|amaze|bagus|keren|mantap)\s+\1\s+\1\b/gi, "$1, $1, $1")
       .replace(/\b(cool|good|yes|happy|bad|think|amaze)\s+\1\b/gi, "$1, $1")
-      .replace(/\bQuestion\?/gi, "Question? ...")
-      .replace(/Amaze!\s*Amaze!\s*Amaze!/gi, "Amaze! ... Amaze! ... Amaze!")
+      .replace(/,\s*question\?/gi, "... question?")
       .replace(/Fist my bump!?/gi, "... Fist my bump!");
   } else if (persona.id === "tars" || persona.voiceFx === "tars") {
     out = out.replace(/(\bHumor\b|\bHonesty\b)/gi, "... $1");
@@ -187,7 +207,7 @@ export function parseImportedPersonaJson(raw: string): VoicePersona | null {
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (!name) return null;
     const fxRaw = typeof obj.voiceFx === "string" ? obj.voiceFx : "none";
-    const voiceFx: VoiceFxType = (["none", "rocky", "jarvis", "tars", "baymax"].includes(fxRaw)
+    const voiceFx: VoiceFxType = (["none", "rocky-clone", "rocky", "jarvis", "tars", "baymax"].includes(fxRaw)
       ? fxRaw
       : "none") as VoiceFxType;
     const id =

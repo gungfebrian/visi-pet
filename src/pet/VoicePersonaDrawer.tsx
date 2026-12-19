@@ -17,7 +17,8 @@ type Props = {
 
 const FX_OPTIONS: { id: VoiceFxType; label: string }[] = [
   { id: "none", label: "Clean" },
-  { id: "rocky", label: "Eridian" },
+  { id: "rocky-clone", label: "Rocky Chime" },
+  { id: "rocky", label: "Eridian Full" },
   { id: "jarvis", label: "Butler" },
   { id: "tars", label: "Comms" },
   { id: "baymax", label: "Soft" },
