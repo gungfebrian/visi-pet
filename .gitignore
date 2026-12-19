@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-pet/
+VisiPet.app/
+.DS_Store
+*.log
+*.wav
+*.tmp
+.env
+.env.*
