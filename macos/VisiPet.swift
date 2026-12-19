@@ -233,8 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func petWindowSize() -> NSSize {
-        // Tight hitbox so invisible transparent padding never blocks nearby window buttons/tabs.
-        NSSize(width: petSize + 8, height: petSize + 28)
+        // Exact 1:1 match with pet.css padding (36px top crown headroom + 10px bottom, 14px left/right) -> ZERO face cropping!
+        NSSize(width: petSize + 28, height: petSize + 46)
     }
 
     private func positionGlassNearPet() {
@@ -246,11 +246,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var x = onRightHalf ? (petFrame.maxX - glassSize.width) : petFrame.minX
         var y: CGFloat
 
-        // Snug, balanced placement right above Visi (accounting for 28pt pill space) without overlapping head
-        if petFrame.maxY - 12 + glassSize.height <= screen.maxY - 8 {
-            y = petFrame.maxY - 12
-        } else if petFrame.minY - 8 - glassSize.height >= screen.minY + 8 {
-            y = petFrame.minY - glassSize.height - 8
+        // Clean 10pt gap above Visi's crown (petFrame.maxY includes 36pt pill headroom, so maxY - 22 leaves room without overlapping face!)
+        let aboveY = petFrame.maxY - 22
+        if aboveY + glassSize.height <= screen.maxY - 8 {
+            y = aboveY
+        } else if petFrame.minY - 10 - glassSize.height >= screen.minY + 8 {
+            y = petFrame.minY - glassSize.height - 10
         } else {
             x = onRightHalf ? (petFrame.minX - glassSize.width - 10) : (petFrame.maxX + 10)
             y = petFrame.midY - glassSize.height * 0.5
@@ -371,6 +372,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let senderWebView = message.webView ?? glassWebView!
 
         switch type {
+        case "petReady":
+            if let px = body["size"] as? Double {
+                userPetSize = CGFloat(max(110, min(300, px)))
+                if behaviorEngine.config.moveMode != "perch" {
+                    resizePet(to: userPetSize, repositionGlass: false)
+                }
+            }
+            if let g = body["gazeMode"] as? String {
+                var next = behaviorEngine.config
+                next.gazeMode = g
+                behaviorEngine.applyConfig(next)
+            }
         case "toggleGlass":
             setGlassOpen(!isGlassOpen)
         case "openGlass":
@@ -418,27 +431,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "voiceCommand":
             let id = (body["id"] as? String) ?? ""
             let text = (body["text"] as? String) ?? ""
-            if let res = VoiceCommandRouter.tryHandle(text) {
-                if let cmd = res.visiCmd {
-                    if let g = cmd["gazeMode"] as? String {
-                        var next = behaviorEngine.config
-                        next.gazeMode = g
-                        behaviorEngine.applyConfig(next)
-                        sendGlassEvent(["type": "gazeModeChanged", "gazeMode": g])
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = VoiceCommandRouter.tryHandle(text)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let res = res {
+                        if let cmd = res.visiCmd {
+                            if let g = cmd["gazeMode"] as? String {
+                                var next = self.behaviorEngine.config
+                                next.gazeMode = g
+                                self.behaviorEngine.applyConfig(next)
+                                self.sendGlassEvent(["type": "gazeModeChanged", "gazeMode": g])
+                            }
+                            self.sendPetCommand(cmd)
+                        }
+                        if let tab = res.openTab { self.sendGlassEvent(["type": "setTab", "tab": tab]) }
+                        if let mins = res.startFocusMinutes { self.startFocusSession(minutes: mins) }
+                        if res.stopFocus { self.stopFocusSession() }
+                        if res.snooze {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                                self?.toggleSnooze()
+                            }
+                        }
+                        self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": res.reply])
+                    } else {
+                        self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
                     }
-                    sendPetCommand(cmd)
                 }
-                if let tab = res.openTab { sendGlassEvent(["type": "setTab", "tab": tab]) }
-                if let mins = res.startFocusMinutes { startFocusSession(minutes: mins) }
-                if res.stopFocus { stopFocusSession() }
-                if res.snooze {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-                        self?.toggleSnooze()
-                    }
-                }
-                resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": res.reply])
-            } else {
-                resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
             }
         case "setBehavior":
             if let cfg = body["config"] as? [String: Any] {
@@ -512,7 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         case "getUsage":
             let id = (body["id"] as? String) ?? ""
-            UsageAndSystemBridge.collectUsage { [weak self] snapshot in
+            let force = (body["force"] as? Bool) ?? false
+            UsageAndSystemBridge.collectUsage(forceRefresh: force) { [weak self] snapshot in
                 self?.resolveProxy(on: senderWebView, id: id, payload: snapshot)
             }
         case "getSystemInfo":
@@ -904,7 +924,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if method == "GET" && path == "/status" {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                let probe = "JSON.stringify({petReady: typeof window.__visiCommand === 'function', canvas: !!document.querySelector('canvas'), canvasW: document.querySelector('canvas')?.width || 0, canvasH: document.querySelector('canvas')?.height || 0, fps: window.__visiFps || 0, gazeMode: window.__visiGazeMode || ''})"
+                let probe = "JSON.stringify({petReady: typeof window.__visiCommand === 'function', canvas: !!document.querySelector('canvas'), clientW: document.querySelector('canvas')?.clientWidth || 0, clientH: document.querySelector('canvas')?.clientHeight || 0, winW: window.innerWidth, winH: window.innerHeight, canvasW: document.querySelector('canvas')?.width || 0, canvasH: document.querySelector('canvas')?.height || 0, fps: window.__visiFps || 0, gazeMode: window.__visiGazeMode || ''})"
                 self.petWebView.evaluateJavaScript(probe) { petRes, _ in
                     self.glassWebView.evaluateJavaScript("typeof window.__glassEvent === 'function'") { glassRes, _ in
                         let petStr = (petRes as? String) ?? "{}"

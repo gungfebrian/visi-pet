@@ -11,10 +11,10 @@ struct BehaviorConfig {
     var alwaysOnTop: Bool = true
 }
 
-// Handles zero-permission spatial & context behaviors:
-// - "page" gaze mode: computes look vector toward active frontmost window (IGNORES mouse cursor!)
-// - Tier-1 Active Window Perching via CGWindowListCopyWindowInfo (bounds & PID only, NO kCGWindowName!)
-// - Gentle screen-edge roaming + optional proximity X-Ray fade & cursor dodge
+// Handles zero-permission spatial & context behaviors with ZERO main-thread stalls:
+// - Background CGWindowListCopyWindowInfo tracking (bounds & PID only, NO kCGWindowName!)
+// - Silky 60Hz damped motion & proximity fade (zero work when pinned & static)
+// - "page" gaze mode: computes look vector toward active frontmost window (IGNORES cursor!)
 // - NSWorkspace active app context classification + screen sleep/wake power pause
 final class WindowBehaviorEngine {
     var config = BehaviorConfig()
@@ -28,10 +28,12 @@ final class WindowBehaviorEngine {
     var onPowerState: ((_ paused: Bool) -> Void)?
     var onDodgeReaction: (() -> Void)?
 
+    private let trackQueue = DispatchQueue(label: "visipet.window.tracker", qos: .utility)
+    private var isTrackingWindow = false
     private var motionTimer: Timer?
     private var windowTimer: Timer?
     private var targetOrigin: NSPoint?
-    private var roamVelocity: CGFloat = 0.72
+    private var roamVelocity: CGFloat = 0.55
     private var roamNextPause: Date = Date().addingTimeInterval(6)
     private var roamResumeAt: Date = .distantPast
     private var hoverStart: Date?
@@ -66,18 +68,20 @@ final class WindowBehaviorEngine {
             handleFrontmostApp(front)
         }
 
-        // Lightweight 20Hz motion & proximity timer (does almost zero work when pinned & idle)
-        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+        // Silky 60Hz motion & proximity timer (near-zero cost when pinned & static)
+        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tickMotion()
         }
+        motionTimer?.tolerance = 0.004
 
-        // Lazy 1.5Hz active-window tracker (powers both "perch" movement and "page" gaze!)
-        windowTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
+        // Background active-window tracker (powers both "perch" movement and "page" gaze!)
+        windowTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             guard let self = self, !self.isPausedByInteraction() else { return }
             if self.config.moveMode == "perch" || self.config.gazeMode == "page" {
-                self.syncActiveWindow()
+                self.syncActiveWindowAsync()
             }
         }
+        windowTimer?.tolerance = 0.15
     }
 
     func stop() {
@@ -93,12 +97,12 @@ final class WindowBehaviorEngine {
         config = next
         if next.moveMode == "perch" || next.gazeMode == "page" {
             lastPageLook = NSPoint(x: 99, y: 99)
-            syncActiveWindow()
+            syncActiveWindowAsync()
         }
         if next.moveMode != "perch" && prevMode == "perch" {
             targetOrigin = nil
         }
-        if !next.proximityFade && currentAlpha < 0.99 {
+        if !next.proximityFade && currentAlpha < 0.995 {
             currentAlpha = 1.0
             setPetAlpha(1.0)
         }
@@ -127,7 +131,7 @@ final class WindowBehaviorEngine {
             onAppContext?(bundleId, name, category)
         }
         if (config.moveMode == "perch" || config.gazeMode == "page") && !isPausedByInteraction() {
-            syncActiveWindow()
+            syncActiveWindowAsync()
         }
     }
 
@@ -154,69 +158,85 @@ final class WindowBehaviorEngine {
         return "other"
     }
 
-    // Zero-permission active window geometry lookup (bounds + PID + layer ONLY, never kCGWindowName!)
-    private func syncActiveWindow() {
+    // Zero-permission active window geometry lookup — runs OFF the main thread so UI never hitches!
+    private func syncActiveWindowAsync() {
+        guard !isTrackingWindow else { return }
         let pid = lastFrontmostPid != 0 ? lastFrontmostPid : (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
         guard pid != 0, pid != ProcessInfo.processInfo.processIdentifier else { return }
 
-        guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements, .optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
-            return
-        }
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let petFrame = getPetFrame()
+        let screens = NSScreen.screens.map { (frame: $0.frame, visible: $0.visibleFrame) }
+        let primaryHeight = screens.first?.frame.height ?? 900
+        let mode = config.moveMode
+        let gaze = config.gazeMode
+        isTrackingWindow = true
 
-        for info in list {
-            guard let ownerPid = info[kCGWindowOwnerPID as String] as? pid_t,
-                  ownerPid == pid,
-                  let layer = info[kCGWindowLayer as String] as? Int,
-                  layer == 0,
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-                  cgRect.width >= 260, cgRect.height >= 180 else { continue }
-
-            // Convert Quartz top-left -> AppKit bottom-left
-            let winMinY = primaryHeight - cgRect.maxY
-            let winMaxY = primaryHeight - cgRect.minY
-            let winCenterX = cgRect.midX
-            let winCenterY = (winMinY + winMaxY) * 0.5
-
-            // 1. Page Gaze Mode: look calmly toward the active window/page center (never chases cursor!)
-            if config.gazeMode == "page" {
-                let dx = winCenterX - petFrame.midX
-                let dy = winCenterY - petFrame.midY
-                let normX = max(-0.68, min(0.68, dx / 520.0))
-                let normY = max(-0.42, min(0.45, dy / 420.0))
-                if abs(normX - lastPageLook.x) > 0.04 || abs(normY - lastPageLook.y) > 0.04 {
-                    lastPageLook = NSPoint(x: normX, y: normY)
-                    onPageTarget?(Double(normX), Double(normY))
-                }
+        trackQueue.async { [weak self] in
+            defer {
+                DispatchQueue.main.async { self?.isTrackingWindow = false }
+            }
+            guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements, .optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+                return
             }
 
-            // 2. Perch Movement Mode: NEVER block top tabs/toolbars!
-            // If space exists above the window's top edge, sit ON TOP of the window border (head above window).
-            // If window is maximized/near the menu bar, tuck neatly into the bottom-right corner instead!
-            if config.moveMode == "perch" {
-                let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: winCenterX, y: winCenterY)) })
-                    ?? NSScreen.main ?? NSScreen.screens.first
-                if let visible = screen?.visibleFrame {
-                    let roomAbove = visible.maxY - winMaxY
-                    let desiredX: CGFloat
-                    let desiredY: CGFloat
-                    if roomAbove >= petFrame.height * 0.58 {
-                        // Plenty of room above window: sit cleanly on top of the window's top edge!
-                        desiredX = cgRect.maxX - petFrame.width - 32
-                        desiredY = winMaxY - 14
-                    } else {
-                        // Maximized / touches Menu Bar: tuck cleanly in bottom-right margin away from tabs & toolbars!
-                        desiredX = cgRect.maxX - petFrame.width - 14
-                        desiredY = winMinY + 12
+            for info in list {
+                guard let ownerPid = info[kCGWindowOwnerPID as String] as? pid_t,
+                      ownerPid == pid,
+                      let layer = info[kCGWindowLayer as String] as? Int,
+                      layer == 0,
+                      let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                      let cgRect = CGRect(dictionaryRepresentation: boundsDict),
+                      cgRect.width >= 260, cgRect.height >= 180 else { continue }
+
+                let winMinY = primaryHeight - cgRect.maxY
+                let winMaxY = primaryHeight - cgRect.minY
+                let winCenterX = cgRect.midX
+                let winCenterY = (winMinY + winMaxY) * 0.5
+
+                var computedLook: NSPoint?
+                if gaze == "page" {
+                    let dx = winCenterX - petFrame.midX
+                    let dy = winCenterY - petFrame.midY
+                    let normX = max(-0.68, min(0.68, dx / 520.0))
+                    let normY = max(-0.42, min(0.45, dy / 420.0))
+                    computedLook = NSPoint(x: normX, y: normY)
+                }
+
+                var computedPerch: NSPoint?
+                if mode == "perch" {
+                    let matchScreen = screens.first(where: { $0.frame.contains(NSPoint(x: winCenterX, y: winCenterY)) }) ?? screens.first
+                    if let visible = matchScreen?.visible {
+                        let roomAbove = visible.maxY - winMaxY
+                        let desiredX: CGFloat
+                        let desiredY: CGFloat
+                        if roomAbove >= petFrame.height * 0.72 {
+                            // Sit cleanly ON TOP of the window titlebar without covering tabs
+                            desiredX = cgRect.maxX - petFrame.width - 28
+                            desiredY = winMaxY - 8
+                        } else {
+                            // Maximized window: tuck into bottom-right margin away from tabs & toolbars
+                            desiredX = cgRect.maxX - petFrame.width - 14
+                            desiredY = winMinY + 12
+                        }
+                        let clampedX = max(visible.minX + 10, min(desiredX, visible.maxX - petFrame.width - 10))
+                        let clampedY = max(visible.minY + 10, min(desiredY, visible.maxY - petFrame.height - 6))
+                        computedPerch = NSPoint(x: clampedX, y: clampedY)
                     }
-                    let clampedX = max(visible.minX + 10, min(desiredX, visible.maxX - petFrame.width - 10))
-                    let clampedY = max(visible.minY + 10, min(desiredY, visible.maxY - petFrame.height - 4))
-                    targetOrigin = NSPoint(x: clampedX, y: clampedY)
                 }
+
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    if let look = computedLook,
+                       abs(look.x - self.lastPageLook.x) > 0.04 || abs(look.y - self.lastPageLook.y) > 0.04 {
+                        self.lastPageLook = look
+                        self.onPageTarget?(Double(look.x), Double(look.y))
+                    }
+                    if let pt = computedPerch, self.config.moveMode == "perch" {
+                        self.targetOrigin = pt
+                    }
+                }
+                return
             }
-            return
         }
     }
 
@@ -227,14 +247,14 @@ final class WindowBehaviorEngine {
         let frame = getPetFrame()
         let mouse = NSEvent.mouseLocation
         let distToCenter = hypot(mouse.x - frame.midX, mouse.y - frame.midY)
-        let hoverRadius = frame.width * 0.48
+        let hoverRadius = min(frame.width, frame.height) * 0.44
 
-        // 1. Proximity Fade (Strong X-Ray so text/buttons behind Visi stay readable!)
+        // 1. Silky 60Hz Proximity X-Ray Fade
         if config.proximityFade && !paused && distToCenter < hoverRadius {
             if hoverStart == nil { hoverStart = Date() }
             let targetAlpha: CGFloat = 0.28
-            if abs(currentAlpha - targetAlpha) > 0.01 {
-                currentAlpha += (targetAlpha - currentAlpha) * 0.25
+            if abs(currentAlpha - targetAlpha) > 0.008 {
+                currentAlpha += (targetAlpha - currentAlpha) * 0.14
                 setPetAlpha(currentAlpha)
             }
             if config.cursorDodge && config.moveMode == "roam",
@@ -251,29 +271,30 @@ final class WindowBehaviorEngine {
         } else {
             hoverStart = nil
             if currentAlpha < 0.995 {
-                currentAlpha += (1.0 - currentAlpha) * 0.26
+                currentAlpha += (1.0 - currentAlpha) * 0.16
+                if currentAlpha > 0.995 { currentAlpha = 1.0 }
                 setPetAlpha(currentAlpha)
             }
         }
 
         if paused { return }
 
-        // 2. Smooth lerp toward targetOrigin (Perch / Dodge)
+        // 2. Silky 60Hz Damped Glide toward targetOrigin (Perch / Dodge)
         if let target = targetOrigin {
             let dx = target.x - frame.origin.x
             let dy = target.y - frame.origin.y
-            if hypot(dx, dy) < 0.9 {
+            if hypot(dx, dy) < 0.6 {
                 setPetOrigin(target)
                 if config.moveMode != "perch" { targetOrigin = nil }
             } else {
-                setPetOrigin(NSPoint(x: frame.origin.x + dx * 0.18, y: frame.origin.y + dy * 0.18))
+                setPetOrigin(NSPoint(x: frame.origin.x + dx * 0.11, y: frame.origin.y + dy * 0.11))
             }
             return
         }
 
-        // 3. Gentle Screen-Edge Roam
+        // 3. Gentle 60Hz Screen-Edge Roam
         if config.moveMode == "roam", let screen = NSScreen.main?.visibleFrame {
-            if distToCenter < frame.width * 0.9 { return }
+            if distToCenter < frame.width * 0.85 { return }
             let now = Date()
             if now < roamResumeAt { return }
             if now >= roamNextPause {
@@ -282,7 +303,7 @@ final class WindowBehaviorEngine {
                 if Bool.random() { roamVelocity = -roamVelocity }
                 return
             }
-            var nextX = frame.origin.x + roamVelocity * 1.4
+            var nextX = frame.origin.x + roamVelocity * 0.55
             let minX = screen.minX + 18
             let maxX = screen.maxX - frame.width - 18
             if nextX <= minX {
@@ -293,7 +314,7 @@ final class WindowBehaviorEngine {
                 roamVelocity = -abs(roamVelocity)
             }
             let homeY = screen.minY + 18
-            let nextY = frame.origin.y + (homeY - frame.origin.y) * 0.05
+            let nextY = frame.origin.y + (homeY - frame.origin.y) * 0.03
             setPetOrigin(NSPoint(x: nextX, y: nextY))
         }
     }

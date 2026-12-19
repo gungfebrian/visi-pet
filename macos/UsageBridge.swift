@@ -1,9 +1,13 @@
 import Foundation
 
-// Reads local read-only usage/session logs (Codex rate limits & tokens, Antigravity sessions, Claude history)
+// Reads local read-only usage/session logs (Codex rate limits & tokens, Antigravity `agy usage` + sessions, Claude history)
 // and manages macOS LaunchAgent for "Open at Login". Zero credential scraping.
 enum UsageAndSystemBridge {
     private static let launchAgentLabel = "local.visi.pet"
+    private static var cachedAgyQuota: [String: Any] = [:]
+    private static var cachedAgyAt: Date = .distantPast
+    private static let cacheLock = NSLock()
+
     private static var launchAgentURL: URL {
         URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
@@ -42,10 +46,10 @@ enum UsageAndSystemBridge {
     }
 
     // Collects safe local usage snapshot asynchronously
-    static func collectUsage(completion: @escaping ([String: Any]) -> Void) {
+    static func collectUsage(forceRefresh: Bool = false, completion: @escaping ([String: Any]) -> Void) {
         DispatchQueue.global(qos: .utility).async {
             let codex = readCodexUsage()
-            let antigravity = readAntigravityUsage()
+            let antigravity = readAntigravityUsage(forceRefresh: forceRefresh)
             let claude = readClaudeUsage()
             completion([
                 "ok": true,
@@ -89,7 +93,6 @@ enum UsageAndSystemBridge {
             sessionsToday += 1
         }
 
-        // Scan most recent 6 files for the latest rate_limits & token_count entry
         for (url, _) in files.prefix(6) {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             for line in text.split(separator: "\n").reversed() {
@@ -137,7 +140,71 @@ enum UsageAndSystemBridge {
         ]
     }
 
-    private static func readAntigravityUsage() -> [String: Any] {
+    private static func fetchAgyQuota(forceRefresh: Bool) -> [String: Any] {
+        cacheLock.lock()
+        if !forceRefresh && !cachedAgyQuota.isEmpty && Date().timeIntervalSince(cachedAgyAt) < 45 {
+            let copy = cachedAgyQuota
+            cacheLock.unlock()
+            return copy
+        }
+        cacheLock.unlock()
+
+        guard let agyPath = CliBridge.findBinary("agy") else { return [:] }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: agyPath)
+        proc.arguments = ["usage"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+        } catch {
+            return [:]
+        }
+        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 7, execute: killer)
+        proc.waitUntilExit()
+        killer.cancel()
+
+        guard proc.terminationStatus == 0 else { return [:] }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        var out: [String: Any] = ["cliConnected": true]
+        let iso = ISO8601DateFormatter()
+
+        for rawLine in text.split(separator: "\n") {
+            let cols = rawLine.split(separator: "\t", omittingEmptySubsequences: false).map { String($0).trimmingCharacters(in: .whitespaces) }
+            guard cols.count >= 3 else { continue }
+            let group = cols[0].lowercased()
+            let kind = cols[1].lowercased()
+            let pctStr = cols[2].replacingOccurrences(of: "%", with: "")
+            let remaining = Double(pctStr) ?? 0
+            let resetEpoch: Int = (cols.count >= 4 && !cols[3].isEmpty)
+                ? Int(iso.date(from: cols[3])?.timeIntervalSince1970 ?? 0)
+                : 0
+
+            if group.contains("gemini") && kind.contains("five hour") {
+                out["gemini5hRemaining"] = remaining
+                if resetEpoch > 0 { out["gemini5hResetAt"] = resetEpoch }
+            } else if group.contains("gemini") && kind.contains("weekly") {
+                out["geminiWeekRemaining"] = remaining
+                if resetEpoch > 0 { out["geminiWeekResetAt"] = resetEpoch }
+            } else if (group.contains("claude") || group.contains("gpt")) && kind.contains("five hour") {
+                out["partner5hRemaining"] = remaining
+                if resetEpoch > 0 { out["partner5hResetAt"] = resetEpoch }
+            } else if (group.contains("claude") || group.contains("gpt")) && kind.contains("weekly") {
+                out["partnerWeekRemaining"] = remaining
+                if resetEpoch > 0 { out["partnerWeekResetAt"] = resetEpoch }
+            }
+        }
+
+        cacheLock.lock()
+        cachedAgyQuota = out
+        cachedAgyAt = Date()
+        cacheLock.unlock()
+        return out
+    }
+
+    private static func readAntigravityUsage(forceRefresh: Bool) -> [String: Any] {
         let brainRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/antigravity/brain")
         let fm = FileManager.default
         let items = (try? fm.contentsOfDirectory(at: brainRoot, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
@@ -152,13 +219,18 @@ enum UsageAndSystemBridge {
                 if mod >= weekAgo { week += 1 }
             }
         }
-        return [
+        var result: [String: Any] = [
             "available": true,
             "today": today,
             "week": week,
             "total": items.count,
-            "hooksActive": CliBridge.antigravityHooksInstalled()
+            "hooksActive": CliBridge.antigravityHooksInstalled(),
+            "cliConnected": CliBridge.findBinary("agy") != nil
         ]
+        for (k, v) in fetchAgyQuota(forceRefresh: forceRefresh) {
+            result[k] = v
+        }
+        return result
     }
 
     private static func readClaudeUsage() -> [String: Any] {

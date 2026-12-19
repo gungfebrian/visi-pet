@@ -41,7 +41,7 @@ type PetSnapshot = {
 };
 
 type SystemInfo = {
-  clis: { codex: boolean; gemini: boolean; claude: boolean };
+  clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
   localVoices: { piper: boolean; omnivoice: boolean };
   hooksInstalled: boolean;
   launchAtLogin: boolean;
@@ -66,6 +66,13 @@ type UsageSnapshot = {
     week?: number;
     total?: number;
     hooksActive?: boolean;
+    cliConnected?: boolean;
+    gemini5hRemaining?: number;
+    gemini5hResetAt?: number;
+    geminiWeekRemaining?: number;
+    geminiWeekResetAt?: number;
+    partner5hRemaining?: number;
+    partnerWeekRemaining?: number;
   };
   claude?: {
     available?: boolean;
@@ -180,7 +187,7 @@ export function GlassPanelApp() {
   const [tab, setTab] = useState<Tab>("chat");
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sysInfo, setSysInfo] = useState<SystemInfo>({
-    clis: { codex: false, gemini: false, claude: false },
+    clis: { antigravity: false, codex: false, gemini: false, claude: false },
     localVoices: { piper: false, omnivoice: false },
     hooksInstalled: false,
     launchAtLogin: false,
@@ -222,6 +229,7 @@ export function GlassPanelApp() {
   const inputRef = useRef<HTMLInputElement>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const submitPromptRef = useRef<(rawText?: string) => Promise<void>>(async () => {});
 
   const sendVisi = (cmd: Record<string, unknown>) => postHost({ type: "visiCmd", cmd });
 
@@ -233,9 +241,9 @@ export function GlassPanelApp() {
     });
   }
 
-  function refreshUsage() {
+  function refreshUsage(force = false) {
     setUsageLoading(true);
-    invokeHost<UsageSnapshot & { ok?: boolean }>({ type: "getUsage" }).then((snap) => {
+    invokeHost<UsageSnapshot & { ok?: boolean }>({ type: "getUsage", force }).then((snap) => {
       setUsageLoading(false);
       if (snap && snap.ok) setUsage(snap);
     });
@@ -273,18 +281,21 @@ export function GlassPanelApp() {
     settings.quality,
   ]);
 
-  // Initial system info + usage load
+  // Initial system info + usage load + auto-connect Antigravity login when available
   useEffect(() => {
     invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }).then((info) => {
       if (info && info.ok) {
         setSysInfo(info);
+        if (settingsRef.current.provider === "local" && info.clis?.antigravity) {
+          updateSettings({ provider: "antigravity-cli", model: "" });
+        }
         // Auto-fallback voice engine cleanly if Piper isn't installed
         if (settingsRef.current.voiceEngine === "piper" && !info.localVoices?.piper) {
           updateSettings({ voiceEngine: "apple" });
         }
       }
     });
-    refreshUsage();
+    refreshUsage(false);
   }, []);
 
   // Listen to Swift events
@@ -320,7 +331,7 @@ export function GlassPanelApp() {
         if (typeof ev.listening === "boolean") setListening(ev.listening);
         if (typeof ev.text === "string" && ev.text.trim()) {
           setInput(ev.text);
-          if (ev.isFinal) void submitPrompt(ev.text);
+          if (ev.isFinal) void submitPromptRef.current(ev.text);
         }
         if (typeof ev.error === "string" && ev.error) {
           setMessages((prev) => [...prev, { id: `stt-${Date.now()}`, role: "assistant", text: ev.error as string }]);
@@ -437,7 +448,10 @@ export function GlassPanelApp() {
     }
   }
 
+  submitPromptRef.current = submitPrompt;
+
   const providerShort: Record<Provider, string> = {
+    "antigravity-cli": "Antigravity",
     "codex-cli": "ChatGPT",
     "gemini-cli": "Gemini",
     "claude-cli": "Claude",
@@ -888,9 +902,9 @@ export function GlassPanelApp() {
             <div className="seg-mini cols-3">
               {(
                 [
-                  ["eco", "Eco 1x"],
-                  ["balanced", "Balanced"],
-                  ["sharp", "Sharp 60"],
+                  ["eco", "Eco 30"],
+                  ["balanced", "Smooth"],
+                  ["sharp", "Retina"],
                 ] as const
               ).map(([q, label]) => (
                 <button
@@ -931,7 +945,7 @@ export function GlassPanelApp() {
               <span className="well-title">
                 Codex {usage.codex?.plan ? `· ${usage.codex.plan}` : ""}
               </span>
-              <button type="button" className="gpill sm" onClick={refreshUsage} disabled={usageLoading}>
+              <button type="button" className="gpill sm" onClick={() => refreshUsage(true)} disabled={usageLoading}>
                 <Icon.Refresh />
               </button>
             </div>
@@ -994,9 +1008,45 @@ export function GlassPanelApp() {
             <div className="well-head">
               <span className="well-title">Antigravity</span>
               <span className="meta-pill">
-                {usage.antigravity?.hooksActive ? "Hooks synced" : "Offline"}
+                {usage.antigravity?.cliConnected ? "Login Connected" : usage.antigravity?.hooksActive ? "Hooks synced" : "Offline"}
               </span>
             </div>
+            {typeof usage.antigravity?.gemini5hRemaining === "number" && (
+              <>
+                <div className="usage-row">
+                  <div className="usage-top">
+                    <span>Gemini 5h left</span>
+                    <strong>
+                      {Math.round(usage.antigravity.gemini5hRemaining)}%
+                      {usage.antigravity.gemini5hResetAt ? ` · ${formatReset(usage.antigravity.gemini5hResetAt)}` : ""}
+                    </strong>
+                  </div>
+                  <div className="usage-track">
+                    <div
+                      className={`usage-fill ${usage.antigravity.gemini5hRemaining <= 15 ? "high" : ""}`}
+                      style={{ width: `${Math.min(100, usage.antigravity.gemini5hRemaining)}%` }}
+                    />
+                  </div>
+                </div>
+                {typeof usage.antigravity?.geminiWeekRemaining === "number" && (
+                  <div className="usage-row">
+                    <div className="usage-top">
+                      <span>Gemini weekly left</span>
+                      <strong>
+                        {Math.round(usage.antigravity.geminiWeekRemaining)}%
+                        {usage.antigravity.geminiWeekResetAt ? ` · ${formatReset(usage.antigravity.geminiWeekResetAt)}` : ""}
+                      </strong>
+                    </div>
+                    <div className="usage-track">
+                      <div
+                        className={`usage-fill ${usage.antigravity.geminiWeekRemaining <= 15 ? "high" : ""}`}
+                        style={{ width: `${Math.min(100, usage.antigravity.geminiWeekRemaining)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
             <div className="stat-grid">
               <div className="stat-cell">
                 <span>Today</span>
@@ -1051,6 +1101,7 @@ export function GlassPanelApp() {
                 }}
               >
                 <optgroup label="Account Login (CLI)">
+                  <option value="antigravity-cli">Antigravity Login{sysInfo.clis.antigravity ? " ✓" : ""}</option>
                   <option value="codex-cli">ChatGPT / OpenAI Login{sysInfo.clis.codex ? " ✓" : ""}</option>
                   <option value="gemini-cli">Google Gemini Login{sysInfo.clis.gemini ? " ✓" : ""}</option>
                   <option value="claude-cli">Claude Login{sysInfo.clis.claude ? " ✓" : ""}</option>

@@ -1,8 +1,10 @@
 import Foundation
 
-// Runs official locally-logged-in AI CLIs (codex, gemini, claude) and opt-in screen capture safely.
+// Runs official locally-logged-in AI CLIs (agy / Antigravity, codex, gemini, claude) and opt-in screen capture safely.
 enum CliBridge {
     private static let searchPaths = [
+        "/Applications/Gemini.app/Contents/Helpers",
+        "/Applications/Antigravity.app/Contents/Resources/bin",
         "/opt/homebrew/bin",
         "/usr/local/bin",
         NSHomeDirectory() + "/.local/bin",
@@ -24,6 +26,7 @@ enum CliBridge {
 
     static func installedClis() -> [String: Bool] {
         [
+            "antigravity": findBinary("agy") != nil,
             "codex": findBinary("codex") != nil,
             "gemini": findBinary("gemini") != nil,
             "claude": findBinary("claude") != nil
@@ -75,7 +78,7 @@ enum CliBridge {
         }
     }
 
-    // Execute an official logged-in CLI (codex / gemini / claude) non-interactively
+    // Execute an official logged-in CLI (antigravity/agy, codex, gemini, claude) non-interactively
     static func runCli(
         cli: String,
         prompt: String,
@@ -83,8 +86,9 @@ enum CliBridge {
         includeScreen: Bool,
         completion: @escaping (_ ok: Bool, _ output: String, _ error: String?) -> Void
     ) {
-        guard let binPath = findBinary(cli) else {
-            completion(false, "", "CLI '\(cli)' tidak ditemukan di Mac ini.")
+        let binName = (cli == "antigravity") ? "agy" : cli
+        guard let binPath = findBinary(binName) else {
+            completion(false, "", "CLI '\(binName)' tidak ditemukan di Mac ini.")
             return
         }
 
@@ -108,6 +112,24 @@ enum CliBridge {
                 }
 
                 switch cli {
+                case "antigravity":
+                    // Run in temp dir so agy responds quickly without scanning a repo
+                    proc.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
+                    var args = [
+                        "--disable-slash-commands",
+                        "--effort", "low",
+                        "--print-timeout", "45s",
+                        "--output-format", "text"
+                    ]
+                    if let m = model, !m.isEmpty {
+                        args.append(contentsOf: ["--model", m])
+                    }
+                    let finalPrompt = imagePath != nil
+                        ? "Lihat gambar layar ini (\(imagePath!)) lalu jawab: \(prompt)"
+                        : prompt
+                    args.append("--print=\(finalPrompt)")
+                    proc.arguments = args
+
                 case "codex":
                     let tmpOut = NSTemporaryDirectory() + "visipet-codex-out-\(UUID().uuidString).txt"
                     let tmpSchema = NSTemporaryDirectory() + "visipet-codex-schema-\(UUID().uuidString).json"
@@ -202,7 +224,7 @@ enum CliBridge {
             }
         }
 
-        if includeScreen && cli == "codex" {
+        if includeScreen && (cli == "codex" || cli == "antigravity") {
             captureScreenBase64 { ok, _, filePath, _ in
                 execute(ok ? filePath : nil)
             }

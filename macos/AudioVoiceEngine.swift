@@ -45,6 +45,9 @@ final class AudioVoiceEngine: NSObject {
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var sttSilenceTimer: Timer?
+    private var lastSttTranscript: String = ""
+    private var sttSubmitted = false
     private var isListening = false
     private var configObserver: NSObjectProtocol?
 
@@ -529,26 +532,48 @@ final class AudioVoiceEngine: NSObject {
         }
 
         isListening = true
+        lastSttTranscript = ""
+        sttSubmitted = false
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
         onSttEvent?(["listening": true, "text": "", "isFinal": false])
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self = self else { return }
             if let result = result {
-                let text = result.bestTranscription.formattedString
+                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isFinal = result.isFinal
                 DispatchQueue.main.async {
-                    self.onSttEvent?(["listening": !isFinal, "text": text, "isFinal": isFinal])
-                    if isFinal { self.stopListening() }
+                    guard !self.sttSubmitted else { return }
+                    if !text.isEmpty {
+                        self.lastSttTranscript = text
+                        // Auto-submit cleanly 1.5s after user stops speaking!
+                        self.sttSilenceTimer?.invalidate()
+                        self.sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+                            self?.finalizeAndStopListening()
+                        }
+                    }
+                    if isFinal {
+                        self.finalizeAndStopListening()
+                    } else {
+                        self.onSttEvent?(["listening": true, "text": text, "isFinal": false])
+                    }
                 }
             }
             if error != nil && self.isListening {
-                DispatchQueue.main.async { self.stopListening() }
+                DispatchQueue.main.async { self.finalizeAndStopListening() }
             }
         }
     }
 
-    func stopListening() {
-        if !isListening && recognitionTask == nil && micEngine == nil { return }
+    private func finalizeAndStopListening() {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+        let pendingText = lastSttTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldSubmit = !sttSubmitted && !pendingText.isEmpty
+        sttSubmitted = true
+        lastSttTranscript = ""
+
         isListening = false
         if let eng = micEngine {
             eng.inputNode.removeTap(onBus: 0)
@@ -559,6 +584,16 @@ final class AudioVoiceEngine: NSObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-        onSttEvent?(["listening": false])
+
+        if shouldSubmit {
+            onSttEvent?(["listening": false, "text": pendingText, "isFinal": true])
+        } else {
+            onSttEvent?(["listening": false])
+        }
+    }
+
+    func stopListening() {
+        if !isListening && recognitionTask == nil && micEngine == nil { return }
+        finalizeAndStopListening()
     }
 }

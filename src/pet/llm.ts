@@ -1,6 +1,7 @@
 import { ACCENT_NAMES, type AccentName, type Pad } from "visi-react";
 
 export type Provider =
+  | "antigravity-cli"
   | "codex-cli"
   | "gemini-cli"
   | "claude-cli"
@@ -64,6 +65,7 @@ export type ExpressionCommand = {
 };
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
+  "antigravity-cli": "",
   "codex-cli": "",
   "gemini-cli": "",
   "claude-cli": "",
@@ -86,7 +88,7 @@ export const OPENAI_VOICES = [
 ] as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  provider: "local",
+  provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",
   model: "",
@@ -329,8 +331,20 @@ export async function runBrainTurn(opts: {
 
   const contextPrefix = appContext ? `[Active app: ${appContext}] ` : "";
 
-  if (settings.provider === "codex-cli" || settings.provider === "gemini-cli" || settings.provider === "claude-cli") {
-    const cli = settings.provider === "codex-cli" ? "codex" : settings.provider === "gemini-cli" ? "gemini" : "claude";
+  if (
+    settings.provider === "antigravity-cli" ||
+    settings.provider === "codex-cli" ||
+    settings.provider === "gemini-cli" ||
+    settings.provider === "claude-cli"
+  ) {
+    const cli =
+      settings.provider === "antigravity-cli"
+        ? "antigravity"
+        : settings.provider === "codex-cli"
+          ? "codex"
+          : settings.provider === "gemini-cli"
+            ? "gemini"
+            : "claude";
     const recent = history.slice(-6).map((m) => `${m.role === "user" ? "User" : "Visi"}: ${m.text}`).join("\n");
     const fullPrompt = `${CLI_JSON_PROMPT}\n\n${recent}\n${contextPrefix}User: ${userText}`;
     const res = await invokeHost<{ ok: boolean; stdout?: string; error?: string }>({

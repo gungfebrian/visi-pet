@@ -3,7 +3,6 @@ import {
   Visi,
   createVisi,
   expressTool,
-  useVisi,
   type AccentName,
   type Activity,
   type BodyName,
@@ -11,7 +10,6 @@ import {
   type FeelingName,
   type FigureName,
   type HeadName,
-  type Vec,
   type VisiStore,
 } from "visi-react";
 import {
@@ -64,7 +62,7 @@ function readSavedBootPrefs(): {
         aliveEnabled: s.aliveEnabled ?? true,
         appAdaptive: s.appAdaptive ?? true,
         quality: (["eco", "balanced", "sharp"].includes(s.quality) ? s.quality : "balanced") as QualityTier,
-        petSize: typeof s.petSize === "number" ? s.petSize : 180,
+        petSize: typeof s.petSize === "number" ? Math.max(110, Math.min(300, s.petSize)) : 180,
         ballWhileWorking: s.ballWhileWorking ?? true,
         hueTurn: typeof s.hueTurn === "number" ? s.hueTurn : 0,
         tint: typeof s.tint === "string" ? s.tint : "",
@@ -146,31 +144,30 @@ export function PetStage() {
   });
 
   const express = useMemo(() => expressTool(visi), [visi]);
-  const state = useVisi(visi);
 
-  const [petSize, setPetSize] = useState(boot.petSize);
   const [framing, setFraming] = useState<"bust" | "face">("bust");
   const [still, setStill] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [aliveEnabled, setAliveEnabled] = useState(boot.aliveEnabled);
-  const [appAdaptive, setAppAdaptive] = useState(boot.appAdaptive);
   const [gazeMode, setGazeMode] = useState<GazeMode>(boot.gazeMode);
-  const [pageTarget, setPageTarget] = useState<Vec>({ x: -0.22, y: 0.06 });
-  const [pageMicro, setPageMicro] = useState<Vec>({ x: 0, y: 0 });
-  const [wanderTarget, setWanderTarget] = useState<Vec>({ x: 0, y: 0 });
-  const [sleeping, setSleeping] = useState(false);
   const [pill, setPill] = useState<string | null>(null);
   const [glassOpen, setGlassOpen] = useState(false);
 
+  // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
+  const gazeAnchorRef = useRef<HTMLDivElement>(null);
   const visiRef = useRef(visi);
   const expressRef = useRef(express);
   const storeConfigRef = useRef(storeConfig);
+  const petSizeRef = useRef(boot.petSize);
+  const framingRef = useRef(framing);
+  const pillRef = useRef(pill);
   const lastActivityAtRef = useRef(Date.now());
   const sleepingRef = useRef(false);
-  const aliveRef = useRef(aliveEnabled);
-  const appAdaptiveRef = useRef(appAdaptive);
+  const appAdaptiveRef = useRef(boot.appAdaptive);
   const gazeModeRef = useRef(gazeMode);
-  const glassOpenRef = useRef(glassOpen);
+  const pageTargetRef = useRef({ x: -0.22, y: 0.06 });
+  const pageMicroRef = useRef({ x: 0, y: 0 });
+  const wanderTargetRef = useRef({ x: 0, y: 0 });
   const pillTimerRef = useRef<number | null>(null);
   const speakEndTimerRef = useRef<number | null>(null);
   const dragRef = useRef({ active: false, moved: false, startX: 0, startY: 0 });
@@ -179,12 +176,34 @@ export function PetStage() {
   visiRef.current = visi;
   expressRef.current = express;
   storeConfigRef.current = storeConfig;
-  sleepingRef.current = sleeping;
-  aliveRef.current = aliveEnabled;
-  appAdaptiveRef.current = appAdaptive;
+  framingRef.current = framing;
+  pillRef.current = pill;
   gazeModeRef.current = gazeMode;
-  glassOpenRef.current = glassOpen;
   (window as HostWindow).__visiGazeMode = gazeMode;
+
+  // Directly moves the invisible DOM gaze anchor -> ZERO React re-renders,
+  // while unlocking visi-react's full 120Hz damped spring physics + natural blinking!
+  function syncGazeAnchor() {
+    const el = gazeAnchorRef.current;
+    if (!el) return;
+    let nx = 0;
+    let ny = 0;
+    if (gazeModeRef.current === "page") {
+      nx = Math.max(-0.85, Math.min(0.85, pageTargetRef.current.x + pageMicroRef.current.x));
+      ny = Math.max(-0.6, Math.min(0.6, pageTargetRef.current.y + pageMicroRef.current.y));
+    } else if (gazeModeRef.current === "wander") {
+      nx = wanderTargetRef.current.x;
+      ny = wanderTargetRef.current.y;
+    }
+    const leftPct = 50 + nx * 46;
+    const topPct = 44 - ny * 42;
+    el.style.left = `${leftPct.toFixed(1)}%`;
+    el.style.top = `${topPct.toFixed(1)}%`;
+  }
+
+  useEffect(() => {
+    syncGazeAnchor();
+  }, [gazeMode]);
 
   function showPill(text: string | null, durationMs = 3000) {
     if (pillTimerRef.current) {
@@ -197,11 +216,11 @@ export function PetStage() {
     }
   }
 
-  function markAliveWake(boostMs = 2400) {
+  function markAliveWake(boostMs = 2000) {
     lastActivityAtRef.current = Date.now();
     boostFps(boostMs);
     if (sleepingRef.current) {
-      setSleeping(false);
+      sleepingRef.current = false;
       setSleepThrottle(false);
       const v = visiRef.current;
       if (v.state.activity === "idle") {
@@ -234,10 +253,9 @@ export function PetStage() {
         prev,
       ),
     );
-    boostFps(2600);
   }
 
-  // Only push state snapshots while GlassPanel is open (saves idle CPU/IPC!)
+  // Publish pet snapshot to GlassPanel ONLY while GlassPanel is open (stable interval, zero churn)
   useEffect(() => {
     if (!glassOpen) return;
     const publish = () => {
@@ -247,54 +265,52 @@ export function PetStage() {
           ...visiRef.current.state,
           fps: getMeasuredFps(),
           sleeping: sleepingRef.current,
-          framing,
-          petSize,
-          pill,
+          framing: framingRef.current,
+          petSize: petSizeRef.current,
+          pill: pillRef.current,
         },
       });
     };
     publish();
-    const timer = window.setInterval(publish, 750);
+    const timer = window.setInterval(publish, 500);
     return () => window.clearInterval(timer);
-  }, [glassOpen, state, framing, petSize, sleeping, pill]);
+  }, [glassOpen]);
 
-  // 3-Tier Organic Alive Engine (never chases cursor in page/wander/still modes!)
+  // 3-Tier Organic Alive Engine (ZERO React re-renders on gaze ticks!)
   useEffect(() => {
     if (!aliveEnabled) {
-      setPageMicro({ x: 0, y: 0 });
+      pageMicroRef.current = { x: 0, y: 0 };
+      syncGazeAnchor();
       if (sleepingRef.current) {
-        setSleeping(false);
+        sleepingRef.current = false;
         setSleepThrottle(false);
       }
       return;
     }
 
-    // Tier 1: Gentle reading micro-saccades for "page" mode & organic glances for "wander" mode
     const gazeTick = window.setInterval(() => {
       if (sleepingRef.current) return;
       if (gazeModeRef.current === "page") {
-        // Subtle reading drift across the active page (never chasing mouse!)
-        setPageMicro({
+        pageMicroRef.current = {
           x: (Math.random() * 2 - 1) * 0.14,
           y: (Math.random() * 2 - 1) * 0.08,
-        });
-        boostFps(900);
+        };
+        syncGazeAnchor();
       } else if (gazeModeRef.current === "wander") {
-        setWanderTarget({
-          x: (Math.random() * 2 - 1) * 0.6,
-          y: (Math.random() * 2 - 1) * 0.3,
-        });
-        boostFps(1200);
+        wanderTargetRef.current = {
+          x: (Math.random() * 2 - 1) * 0.65,
+          y: (Math.random() * 2 - 1) * 0.32,
+        };
+        syncGazeAnchor();
       }
-    }, 3800);
+    }, 3600);
 
-    // Tier 2 & Tier 3: Spontaneous micro-mood + inactivity sleep
     const lifeTick = window.setInterval(() => {
       const v = visiRef.current;
       const idleSec = (Date.now() - lastActivityAtRef.current) / 1000;
 
-      if (idleSec > 210 && v.state.activity === "idle" && !sleepingRef.current) {
-        setSleeping(true);
+      if (idleSec > 240 && v.state.activity === "idle" && !sleepingRef.current) {
+        sleepingRef.current = true;
         setSleepThrottle(true);
         v.feel("deflated", { over: 1.8 });
         showPill("Resting...", 0);
@@ -304,7 +320,6 @@ export function PetStage() {
       if (!sleepingRef.current && v.state.activity === "idle" && v.state.form === "figure") {
         const roll = Math.random();
         if (roll < 0.35) {
-          boostFps(2600);
           v.feel(roll < 0.18 ? "curious" : "warm", { hold: 2.6, over: 0.9, settleMotion: true });
         }
       }
@@ -352,7 +367,6 @@ export function PetStage() {
       } else if (category === "media" || category === "browser") {
         v.setRestingMood("calm");
       }
-      boostFps(1800);
     };
 
     win.__visiCommand = (cmd) => {
@@ -360,30 +374,31 @@ export function PetStage() {
 
       if (typeof cmd.glassOpen === "boolean") {
         setGlassOpen(cmd.glassOpen);
-        if (cmd.glassOpen) boostFps(2600);
         return;
       }
 
       if (cmd.pageTarget && typeof cmd.pageTarget === "object") {
         const pt = cmd.pageTarget as { x?: number; y?: number };
         if (typeof pt.x === "number" && typeof pt.y === "number") {
-          setPageTarget({ x: pt.x, y: pt.y });
-          boostFps(1400);
+          pageTargetRef.current = { x: pt.x, y: pt.y };
+          syncGazeAnchor();
         }
         return;
       }
 
-      markAliveWake(2600);
+      markAliveWake(2400);
 
       try {
-        if (typeof cmd.size === "number") setPetSize(cmd.size);
+        if (typeof cmd.size === "number") petSizeRef.current = cmd.size;
         if (cmd.framing === "bust" || cmd.framing === "face") setFraming(cmd.framing);
         if (typeof cmd.still === "boolean") setStill(cmd.still);
         if (typeof cmd.aliveEnabled === "boolean") setAliveEnabled(cmd.aliveEnabled);
-        if (typeof cmd.appAdaptive === "boolean") setAppAdaptive(cmd.appAdaptive);
+        if (typeof cmd.appAdaptive === "boolean") appAdaptiveRef.current = cmd.appAdaptive;
 
         if (cmd.gazeMode === "page" || cmd.gazeMode === "mouse" || cmd.gazeMode === "wander" || cmd.gazeMode === "still") {
+          gazeModeRef.current = cmd.gazeMode;
           setGazeMode(cmd.gazeMode);
+          syncGazeAnchor();
           const wantFollow = cmd.gazeMode === "mouse";
           if (storeConfigRef.current.followPointer !== wantFollow) {
             rebuildVisi({ followPointer: wantFollow });
@@ -406,13 +421,11 @@ export function PetStage() {
               ? { ballWhileWorking: cmd.ballWhileWorking }
               : {}),
           });
-          return;
         }
 
         if (typeof cmd.speechActive === "boolean") {
           if (cmd.speechActive) {
             v.speak();
-            boostFps(5000);
           } else {
             v.voice(null);
             if (v.state.activity === "speaking") v.idle();
@@ -422,7 +435,6 @@ export function PetStage() {
           if (cmd.sttListening) {
             v.listen();
             showPill("Listening...", 0);
-            boostFps(4000);
           } else {
             if (v.state.activity === "listening") v.idle();
             showPill(null);
@@ -490,7 +502,8 @@ export function PetStage() {
       }
     };
 
-    postHost({ type: "petReady" });
+    // Sync saved boot size to Swift immediately so window & canvas NEVER desync or crop!
+    postHost({ type: "petReady", size: boot.petSize, gazeMode: boot.gazeMode });
     return () => {
       delete win.__visiCommand;
       delete win.__visiVoiceLevel;
@@ -501,7 +514,7 @@ export function PetStage() {
   }, []);
 
   function onAvatarPointerDown(e: React.PointerEvent) {
-    markAliveWake(2600);
+    markAliveWake(2400);
     if (e.button === 2) {
       e.preventDefault();
       postHost({ type: "openContextMenu" });
@@ -553,25 +566,15 @@ export function PetStage() {
     }
   }
 
-  // Strictly enforces cursor-free gaze unless gazeMode === "mouse"
-  const gazeTarget: Vec | null =
-    gazeMode === "mouse"
-      ? null
-      : gazeMode === "still"
-        ? { x: 0, y: 0 }
-        : gazeMode === "wander"
-          ? wanderTarget
-          : {
-              x: Math.max(-0.85, Math.min(0.85, pageTarget.x + pageMicro.x)),
-              y: Math.max(-0.6, Math.min(0.6, pageTarget.y + pageMicro.y)),
-            };
+  // In page/wander mode: pass DOM RefObject (unlocks 120Hz spring smoothing + natural blinking, 100% cursor-free!)
+  // In mouse/still mode: pass null (mouse uses followPointer; still looks calmly ahead while still blinking!)
+  const visiTarget = gazeMode === "page" || gazeMode === "wander" ? gazeAnchorRef : null;
 
   return (
     <div className="stage-shell">
       {pill && <div className="micro-pill">{pill}</div>}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""}`}
-        style={{ width: petSize, height: petSize }}
         onPointerDown={onAvatarPointerDown}
         onPointerMove={onAvatarPointerMove}
         onPointerUp={onAvatarPointerUp}
@@ -580,7 +583,8 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
-        <Visi visi={visi} framing={framing} still={still} target={gazeTarget} />
+        <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
+        <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
     </div>
   );

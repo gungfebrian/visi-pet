@@ -1,13 +1,14 @@
-// Smooth WebGL FPS & DPR Performance Governor for visi-react.
-// - Caps 120Hz ProMotion cleanly to 60 FPS active -> 30 FPS calm idle -> 0 FPS paused
-// - Never snaps down to choppy 20 FPS!
+// Butter-smooth WebGL VSync & Power Governor for visi-react.
+// - Never introduces uneven 32fps judder: runs natively at display VSync (60/120Hz ProMotion)
+// - Clean exact 30fps half-rate ONLY in explicit "eco" mode
+// - True 0% CPU hard-pause when screen sleeps, snoozed, or hidden
 
 export type QualityTier = "eco" | "balanced" | "sharp";
 
-const QUALITY_PRESETS: Record<QualityTier, { dpr: number; idleFps: number }> = {
-  eco: { dpr: 1.0, idleFps: 30 },
-  balanced: { dpr: 1.5, idleFps: 32 },
-  sharp: { dpr: 2.0, idleFps: 60 },
+const QUALITY_PRESETS: Record<QualityTier, { dpr: number; capFps: number }> = {
+  eco: { dpr: 1.25, capFps: 30 },
+  balanced: { dpr: 1.75, capFps: 0 }, // 0 = native VSync (60/120Hz butter smooth!)
+  sharp: { dpr: 2.0, capFps: 0 },     // 0 = native VSync + full 2x Retina
 };
 
 const nativeRaf = window.requestAnimationFrame.bind(window);
@@ -15,9 +16,9 @@ const nativeCancelRaf = window.cancelAnimationFrame.bind(window);
 
 let installed = false;
 let currentDprCap = QUALITY_PRESETS.balanced.dpr;
-let idleTargetFps = QUALITY_PRESETS.balanced.idleFps;
+let capFps = QUALITY_PRESETS.balanced.capFps;
 let hardPaused = false;
-let activeUntil = performance.now() + 2600;
+let sleeping = false;
 
 let lastFrameAt = 0;
 let frameCount = 0;
@@ -28,22 +29,24 @@ let seq = 1;
 const pending = new Map<number, FrameRequestCallback>();
 let masterHandle = 0;
 
+function scheduleMaster() {
+  if (!masterHandle && !hardPaused && pending.size > 0) {
+    masterHandle = nativeRaf(tickMaster);
+  }
+}
+
 function tickMaster(now: number) {
   masterHandle = 0;
-  if (pending.size === 0) return;
+  if (pending.size === 0 || hardPaused) return;
 
-  if (hardPaused) {
-    measuredFps = 0;
-    (window as unknown as { __visiFps?: number }).__visiFps = 0;
-    masterHandle = nativeRaf(tickMaster);
-    return;
+  const effectiveCap = sleeping ? 20 : capFps;
+  let shouldRun = true;
+  if (effectiveCap > 0) {
+    const minInterval = 1000 / effectiveCap - 2.0;
+    shouldRun = now - lastFrameAt >= minInterval;
   }
 
-  const effectiveFps = now < activeUntil ? 60 : idleTargetFps;
-  // Slightly generous threshold (-2.5ms) prevents skipping from 30 -> 20fps on 60Hz clocks.
-  const minInterval = effectiveFps >= 58 ? 14.5 : 1000 / effectiveFps - 2.5;
-
-  if (now - lastFrameAt >= minInterval) {
+  if (shouldRun) {
     lastFrameAt = now;
     const batch = Array.from(pending.entries());
     pending.clear();
@@ -58,9 +61,7 @@ function tickMaster(now: number) {
     }
   }
 
-  if (pending.size > 0) {
-    masterHandle = nativeRaf(tickMaster);
-  }
+  scheduleMaster();
 }
 
 export function installPerformanceGovernor() {
@@ -77,7 +78,7 @@ export function installPerformanceGovernor() {
   window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
     const id = seq++;
     pending.set(id, cb);
-    if (!masterHandle) masterHandle = nativeRaf(tickMaster);
+    scheduleMaster();
     return id;
   };
 
@@ -90,29 +91,38 @@ export function installPerformanceGovernor() {
   };
 }
 
-export function boostFps(durationMs = 2600) {
-  activeUntil = Math.max(activeUntil, performance.now() + durationMs);
+export function boostFps(_durationMs = 2000) {
+  if (sleeping) {
+    sleeping = false;
+    scheduleMaster();
+  }
 }
 
-export function setSleepThrottle(sleeping: boolean) {
-  if (sleeping) {
-    idleTargetFps = 15;
-  } else {
-    idleTargetFps = currentDprCap >= 2 ? 60 : 32;
-    boostFps(1800);
-  }
+export function setSleepThrottle(isSleeping: boolean) {
+  sleeping = isSleeping;
 }
 
 export function setQualityTier(tier: QualityTier) {
   const preset = QUALITY_PRESETS[tier] ?? QUALITY_PRESETS.balanced;
   currentDprCap = preset.dpr;
-  idleTargetFps = preset.idleFps;
-  boostFps(1200);
+  capFps = preset.capFps;
 }
 
 export function setHardPaused(paused: boolean) {
   hardPaused = paused;
-  if (!paused) boostFps(1400);
+  if (paused) {
+    if (masterHandle) {
+      nativeCancelRaf(masterHandle);
+      masterHandle = 0;
+    }
+    measuredFps = 0;
+    (window as unknown as { __visiFps?: number }).__visiFps = 0;
+  } else {
+    lastFrameAt = 0;
+    frameCount = 0;
+    fpsWindowStart = performance.now();
+    scheduleMaster();
+  }
 }
 
 export function getMeasuredFps() {
