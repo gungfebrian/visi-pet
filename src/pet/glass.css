@@ -326,6 +326,7 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 /* ============================================================
@@ -786,4 +787,396 @@ input[type="range"] {
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
+}
+
+/* ============================================================
+   Quiet Focus Trigger, Live Countdown Pill & Focus Studio
+   ============================================================ */
+.quiet-trigger {
+  opacity: 0.62;
+  transition:
+    opacity 0.22s var(--ease-glass),
+    --glass-angle-1 0.5s var(--ease-glass),
+    --glass-angle-2 0.45s var(--ease-glass),
+    transform 0.35s var(--ease-glass),
+    box-shadow 0.4s var(--ease-glass),
+    background 0.35s var(--ease-glass);
+}
+
+.quiet-trigger:hover,
+.quiet-trigger.active {
+  opacity: 1;
+}
+
+.timer-live {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  gap: 4px;
+  padding: 5px 9px;
+}
+
+.header-actions .timer-live {
+  height: 34px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.focus-stats .stat-cell {
+  padding: 7px 6px;
+}
+
+.focus-input,
+.alarm-time-input {
+  width: 100%;
+  height: 34px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 0 11px;
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.focus-input:focus,
+.alarm-time-input:focus {
+  border-color: rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.focus-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.alarm-time-input {
+  width: 106px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+
+.focus-cta {
+  width: 100%;
+  height: 38px;
+  font-size: 13px;
+  margin-top: 2px;
+}
+
+.focus-active-well {
+  gap: 11px;
+}
+
+.focus-clock {
+  font-size: 46px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  padding: 6px 0 2px;
+}
+
+.focus-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.focus-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: #ffffff;
+  transition: width 0.45s var(--ease-glass);
+}
+
+.focus-session-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.focus-session-meta strong {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.focus-session-meta span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-actions {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 6px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.gpill.danger-hover:hover:not(:disabled) {
+  background: rgba(255, 86, 102, 0.28);
+  color: #ffd6db;
+}
+
+/* Weekly Pillars */
+.pillar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pillar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pillar-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.pillar-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pillar-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+  margin-right: 2px;
+}
+
+.usage-track.thin {
+  height: 4px;
+}
+
+.micro-btn {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease, color 0.16s ease;
+}
+
+.micro-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.micro-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.micro-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.micro-btn.danger-hover:hover:not(:disabled) {
+  background: rgba(255, 86, 102, 0.28);
+  border-color: rgba(255, 118, 132, 0.5);
+  color: #ffd6db;
+}
+
+/* Logged Study Block Cards */
+.block-card {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+  border-radius: 13px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.block-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.block-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.block-title-wrap strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.block-copy {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+  gap: 4px;
+}
+
+.block-obj {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.block-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Alarms */
+.alarm-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.alarm-add-row .focus-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.alarm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+  transition: opacity 0.2s ease;
+}
+
+.alarm-row.off {
+  opacity: 0.56;
+}
+
+.alarm-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.alarm-time {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.alarm-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alarm-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* GitHub 14-Day Monochrome Liquid Glass Heatmap */
+.gh-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gh-heatmap {
+  display: grid;
+  grid-template-columns: repeat(14, 1fr);
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.gh-cell {
+  aspect-ratio: 1;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.16s var(--ease-glass), background 0.2s ease, border-color 0.2s ease;
+}
+
+.gh-cell:hover {
+  transform: scale(1.16);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.gh-cell.lv-0 {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.gh-cell.lv-1 {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.gh-cell.lv-2 {
+  background: rgba(255, 255, 255, 0.44);
+  border-color: rgba(255, 255, 255, 0.38);
+}
+
+.gh-cell.lv-3 {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(255, 255, 255, 0.62);
+}
+
+.gh-cell.lv-4 {
+  background: #ffffff;
+  border-color: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.28);
+}
+
+.gh-caption {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--ink-muted);
 }

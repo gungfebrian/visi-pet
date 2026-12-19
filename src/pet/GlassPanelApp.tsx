@@ -25,8 +25,14 @@ import {
   type Provider,
   type VoiceEngineType,
 } from "./llm";
+import {
+  DEFAULT_STUDY_SNAPSHOT,
+  FocusStudio,
+  formatClock,
+  type StudySnapshot,
+} from "./FocusStudio";
 
-type Tab = "chat" | "look" | "life" | "usage" | "settings";
+type Tab = "chat" | "look" | "life" | "usage" | "settings" | "focus";
 
 type PetSnapshot = {
   head: HeadName;
@@ -78,6 +84,15 @@ type UsageSnapshot = {
     available?: boolean;
     today?: number;
     week?: number;
+  };
+  github?: {
+    available?: boolean;
+    username?: string;
+    todayCommits?: number;
+    weekCommits?: number;
+    streakDays?: number;
+    totalYear?: number;
+    last14?: { date: string; count: number }[];
   };
 };
 
@@ -169,7 +184,24 @@ const Icon = {
       <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5" />
     </svg>
   ),
+  Timer: () => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 2h4" />
+      <path d="M12 14l3-3" />
+      <circle cx="12" cy="14" r="7.5" />
+    </svg>
+  ),
 };
+
+function ghLevel(count: number, maxCount: number): number {
+  if (count <= 0) return 0;
+  const scale = Math.max(4, maxCount);
+  const ratio = count / scale;
+  if (ratio >= 0.75) return 4;
+  if (ratio >= 0.45) return 3;
+  if (ratio >= 0.2) return 2;
+  return 1;
+}
 
 function formatReset(epochSec?: number): string {
   if (!epochSec) return "";
@@ -215,13 +247,13 @@ export function GlassPanelApp() {
   });
   const [pad, setPad] = useState<Pad>({ pleasure: 0.7, arousal: -1, dominance: 0.4 });
   const [activeApp, setActiveApp] = useState("macOS");
-  const [focusActive, setFocusActive] = useState(false);
+  const [study, setStudy] = useState<StudySnapshot>(DEFAULT_STUDY_SNAPSHOT);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
       role: "assistant",
-      text: "Halo Gung. Tekan ⌃⌥M untuk voice command (buka app, cek usage, fokus) atau langsung ngobrol di sini.",
+      text: "Halo Gung. Tekan ⌃⌥M untuk voice command, ⌃⌥F untuk Focus Studio, atau langsung ngobrol di sini.",
     },
   ]);
   const [input, setInput] = useState("");
@@ -254,6 +286,12 @@ export function GlassPanelApp() {
     invokeHost<UsageSnapshot & { ok?: boolean }>({ type: "getUsage", force }).then((snap) => {
       setUsageLoading(false);
       if (snap && snap.ok) setUsage(snap);
+    });
+  }
+
+  function refreshStudy() {
+    invokeHost<StudySnapshot>({ type: "getStudyState" }).then((snap) => {
+      if (snap && snap.ok !== false && snap.pillars) setStudy(snap);
     });
   }
 
@@ -306,6 +344,7 @@ export function GlassPanelApp() {
       }
     });
     refreshUsage(false);
+    refreshStudy();
   }, []);
 
   // Listen to Swift events
@@ -315,11 +354,16 @@ export function GlassPanelApp() {
       const t = ev.type as string;
       if (t === "petState" && ev.state) setPet(ev.state as PetSnapshot);
       else if (t === "setTab" && typeof ev.tab === "string") setTab(ev.tab as Tab);
-      else if (t === "opened") {
+      else if (t === "studyState" && ev.snapshot) setStudy(ev.snapshot as StudySnapshot);
+      else if (t === "openFocus") {
+        setTab("focus");
+        refreshStudy();
+      } else if (t === "opened") {
         setTimeout(() => inputRef.current?.focus(), 60);
         refreshUsage();
+        refreshStudy();
       } else if (t === "speechState") setSpeaking(Boolean(ev.speaking));
-      else if (t === "focusState") setFocusActive(Boolean(ev.active));
+      else if (t === "focusState") refreshStudy();
       else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
@@ -527,6 +571,38 @@ export function GlassPanelApp() {
         </div>
 
         <div className="header-actions">
+          {study.active ? (
+            <button
+              type="button"
+              className={`gpill sm timer-live ${tab === "focus" ? "active" : ""}`}
+              onClick={() => {
+                setTab((t) => (t === "focus" ? "chat" : "focus"));
+                refreshStudy();
+              }}
+              title={`${study.active.track} — Focus Studio (⌃⌥F)`}
+            >
+              <Icon.Timer />
+              <span>
+                {study.active.paused
+                  ? "PAUSED"
+                  : study.active.phase === "break"
+                    ? `BRK ${formatClock(study.active.remainingSec)}`
+                    : formatClock(study.active.remainingSec)}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`gpill icon-only quiet-trigger ${tab === "focus" ? "active" : ""}`}
+              onClick={() => {
+                setTab((t) => (t === "focus" ? "chat" : "focus"));
+                refreshStudy();
+              }}
+              title="Focus Studio (⌃⌥F)"
+            >
+              <Icon.Timer />
+            </button>
+          )}
           <button
             type="button"
             className={`gpill icon-only ${tab === "settings" ? "active" : ""}`}
@@ -875,10 +951,23 @@ export function GlassPanelApp() {
               <span className="well-title">Movement</span>
               <button
                 type="button"
-                className={`gpill sm ${focusActive ? "emerald" : ""}`}
-                onClick={() => postHost({ type: focusActive ? "stopFocus" : "startFocus", minutes: 25 })}
+                className={`gpill sm ${study.active ? "timer-live" : "quiet-trigger"}`}
+                onClick={() => {
+                  setTab("focus");
+                  refreshStudy();
+                }}
+                title="Open Focus Studio (⌃⌥F)"
               >
-                {focusActive ? "Stop Focus" : "Focus 25m"}
+                <Icon.Timer />
+                <span>
+                  {study.active
+                    ? study.active.paused
+                      ? "Paused"
+                      : study.active.phase === "break"
+                        ? `Brk ${formatClock(study.active.remainingSec)}`
+                        : formatClock(study.active.remainingSec)
+                    : "Studio"}
+                </span>
               </button>
             </div>
             <div className="seg-mini cols-4">
@@ -1144,6 +1233,59 @@ export function GlassPanelApp() {
 
           <div className="well">
             <div className="well-head">
+              <span className="well-title">
+                GitHub · {usage.github?.username || "gungfebrian"}
+              </span>
+              <span className="well-meta">
+                {usage.github?.available ? `${usage.github.weekCommits ?? 0} this wk` : "Offline"}
+              </span>
+            </div>
+            {usage.github?.available ? (
+              <>
+                <div className="stat-grid">
+                  <div className="stat-cell">
+                    <span>Today</span>
+                    <strong>{usage.github.todayCommits ?? 0}</strong>
+                  </div>
+                  <div className="stat-cell">
+                    <span>Streak</span>
+                    <strong>{usage.github.streakDays ?? 0}d</strong>
+                  </div>
+                  <div className="stat-cell">
+                    <span>Year</span>
+                    <strong>{usage.github.totalYear ?? 0}</strong>
+                  </div>
+                </div>
+                {usage.github.last14 && usage.github.last14.length > 0 && (() => {
+                  const days = usage.github!.last14!.slice(-14);
+                  const maxCount = days.reduce((m, d) => Math.max(m, d.count), 0);
+                  return (
+                    <div className="gh-wrap">
+                      <div className="gh-heatmap" role="list" aria-label="14-day GitHub commit heatmap">
+                        {days.map((d) => (
+                          <div
+                            key={d.date}
+                            role="listitem"
+                            className={`gh-cell lv-${ghLevel(d.count, maxCount)}`}
+                            title={`${d.date}: ${d.count} commit${d.count === 1 ? "" : "s"}`}
+                          />
+                        ))}
+                      </div>
+                      <div className="gh-caption">
+                        <span>14-day cadence</span>
+                        <span>Today</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
+            ) : (
+              <span className="well-meta">GitHub activity unavailable.</span>
+            )}
+          </div>
+
+          <div className="well">
+            <div className="well-head">
               <span className="well-title">Claude Code</span>
               <span className="well-meta">Local log</span>
             </div>
@@ -1164,6 +1306,9 @@ export function GlassPanelApp() {
           </div>
         </div>
       )}
+
+      {/* FOCUS STUDIO (Study Block, Pomodoro, Weekly Pillars, Alarms) */}
+      {tab === "focus" && <FocusStudio snapshot={study} />}
 
       {/* SETTINGS (AI Brain + OmniVoice / Piper / Apple / OpenAI Voice) */}
       {tab === "settings" && (
