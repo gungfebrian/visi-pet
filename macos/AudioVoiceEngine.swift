@@ -1,7 +1,9 @@
 import Foundation
+import Cocoa
 import AVFoundation
 import Accelerate
 import Speech
+import UniformTypeIdentifiers
 
 // Bulletproof native macOS Voice Engine:
 // - STRICTLY SEPARATE playback AVAudioEngine (never touches inputNode -> zero HAL conflicts!)
@@ -188,44 +190,244 @@ final class AudioVoiceEngine: NSObject {
         }
     }
 
-    private func playWavFile(_ url: URL, token: UUID) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.activeSpeakToken == token else {
+    private func playWavFile(_ url: URL, token: UUID, fx: String = "none", text: String = "") {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let finalURL = self.applyVoiceFxIfNeeded(inputURL: url, fx: fx, text: text)
+            if finalURL != url {
                 try? FileManager.default.removeItem(at: url)
-                return
             }
-            guard let audioFile = try? AVAudioFile(forReading: url) else {
-                try? FileManager.default.removeItem(at: url)
-                self.finishPlayback(token: token)
-                return
-            }
-            self.activeTempFile = url
-            self.setupPlayEngine()
-
-            // Reconnect playerNode with the exact audioFile processing format so mainMixerNode upmixes mono->stereo natively!
-            self.playerNode.stop()
-            self.playEngine.disconnectNodeOutput(self.playerNode)
-            self.playEngine.connect(self.playerNode, to: self.playEngine.mainMixerNode, format: audioFile.processingFormat)
-            if !self.playEngine.isRunning {
-                self.playEngine.prepare()
-                do {
-                    try self.playEngine.start()
-                } catch {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.activeSpeakToken == token else {
+                    try? FileManager.default.removeItem(at: finalURL)
+                    return
+                }
+                guard let audioFile = try? AVAudioFile(forReading: finalURL) else {
+                    try? FileManager.default.removeItem(at: finalURL)
                     self.finishPlayback(token: token)
                     return
                 }
-            }
+                self.activeTempFile = finalURL
+                self.setupPlayEngine()
 
-            self.isSpeakingFlag = true
-            self.onSpeechState?(true)
-            self.startRmsPump()
-
-            self.playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.finishPlayback(token: token)
+                // Reconnect playerNode with the exact audioFile processing format so mainMixerNode upmixes mono->stereo natively!
+                self.playerNode.stop()
+                self.playEngine.disconnectNodeOutput(self.playerNode)
+                self.playEngine.connect(self.playerNode, to: self.playEngine.mainMixerNode, format: audioFile.processingFormat)
+                if !self.playEngine.isRunning {
+                    self.playEngine.prepare()
+                    do {
+                        try self.playEngine.start()
+                    } catch {
+                        self.finishPlayback(token: token)
+                        return
+                    }
                 }
+
+                self.isSpeakingFlag = true
+                self.onSpeechState?(true)
+                self.startRmsPump()
+
+                self.playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        self?.finishPlayback(token: token)
+                    }
+                }
+                self.playerNode.play()
             }
-            self.playerNode.play()
+        }
+    }
+
+    // Native real-time-fast DSP voice personality renderer (Project Hail Mary Rocky Eridian chords, JARVIS, TARS, Baymax)
+    private func applyVoiceFxIfNeeded(inputURL: URL, fx: String, text: String) -> URL {
+        let mode = fx.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mode == "rocky" || mode == "jarvis" || mode == "tars" || mode == "baymax" else {
+            return inputURL
+        }
+        guard let inFile = try? AVAudioFile(forReading: inputURL) else { return inputURL }
+        let sr = inFile.processingFormat.sampleRate
+        let frameCount = AVAudioFrameCount(inFile.length)
+        guard sr > 0, frameCount > 0,
+              let monoFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false),
+              let inBuf = AVAudioPCMBuffer(pcmFormat: inFile.processingFormat, frameCapacity: frameCount) else {
+            return inputURL
+        }
+        do {
+            try inFile.read(into: inBuf)
+        } catch {
+            return inputURL
+        }
+        guard let ch0 = inBuf.floatChannelData?[0] else { return inputURL }
+        let n = Int(inBuf.frameLength)
+        var samples = [Float](repeating: 0, count: n)
+        for i in 0..<n { samples[i] = ch0[i] }
+
+        var output: [Float]
+        let twoPi = Float.pi * 2.0
+
+        switch mode {
+        case "rocky":
+            // 1. Warm Eridian musical intro chord (marimba/celesta pentatonic triad: D4 + A4 + F#5)
+            let introLen = Int(sr * 0.25)
+            var intro = [Float](repeating: 0, count: introLen)
+            let introFreqs: [Float] = [293.66, 440.0, 587.33, 739.99]
+            for i in 0..<introLen {
+                let t = Float(i) / Float(sr)
+                let attack = min(1.0, t / 0.014)
+                let decay = expf(-t * 9.5)
+                var sum: Float = 0
+                for (k, f) in introFreqs.enumerated() {
+                    let w: Float = (k == 0) ? 0.36 : (k == 1 ? 0.30 : (k == 2 ? 0.20 : 0.14))
+                    // Fundamental + soft woody 2nd harmonic
+                    sum += w * (sinf(twoPi * f * t) + 0.25 * sinf(twoPi * f * 2.0 * t) * expf(-t * 14.0))
+                }
+                intro[i] = sum * attack * decay * 0.34
+            }
+
+            // 2. Subtle musical Eridian resonance blended with speech (keeps every word crystal clear!)
+            var voiced = [Float](repeating: 0, count: n)
+            var env: Float = 0
+            for i in 0..<n {
+                let x = samples[i]
+                let ax = abs(x)
+                env = ax > env ? (env * 0.82 + ax * 0.18) : (env * 0.992 + ax * 0.008)
+                let t = Float(i) / Float(sr)
+                // Gentle musical harmonic shimmer shifting across D-major pentatonic tones every ~0.35s
+                let step = Int(t / 0.32) % 4
+                let f1: Float = [293.66, 329.63, 369.99, 440.0][step]
+                let f2: Float = f1 * 1.498 // musical fifth
+                let chord = 0.55 * sinf(twoPi * f1 * t) + 0.45 * sinf(twoPi * f2 * t)
+                let ring = x * (0.86 + 0.14 * chord)
+                let harmonicBed = chord * env * 0.16
+                voiced[i] = max(-0.98, min(0.98, ring + harmonicBed))
+            }
+
+            // 3. Expressive Eridian ending cadence ("Question?" -> rising fifth, "!" -> bright triad)
+            let isQuestion = text.contains("?")
+            let outroLen = Int(sr * 0.20)
+            var outro = [Float](repeating: 0, count: outroLen)
+            let outroFreqs: [Float] = isQuestion ? [440.0, 659.25, 880.0] : [293.66, 369.99, 440.0, 587.33]
+            for i in 0..<outroLen {
+                let t = Float(i) / Float(sr)
+                let attack = min(1.0, t / 0.012)
+                let decay = expf(-t * 11.0)
+                let pitchLift: Float = isQuestion ? (1.0 + 0.08 * min(1.0, t / 0.15)) : 1.0
+                var sum: Float = 0
+                for f in outroFreqs {
+                    sum += sinf(twoPi * f * pitchLift * t)
+                }
+                outro[i] = (sum / Float(outroFreqs.count)) * attack * decay * 0.28
+            }
+
+            output = intro + voiced + outro
+
+        case "jarvis":
+            // Crisp studio AI presence + tight 14ms subtle glass acoustic sheen
+            let delaySamples = max(1, Int(sr * 0.014))
+            output = [Float](repeating: 0, count: n)
+            var prev: Float = 0
+            for i in 0..<n {
+                let x = samples[i]
+                let air = x - prev * 0.85
+                prev = x
+                let echo = i >= delaySamples ? samples[i - delaySamples] * 0.14 : 0
+                output[i] = max(-0.98, min(0.98, x * 0.90 + air * 0.16 + echo))
+            }
+
+        case "tars":
+            // Dry pragmatic spacecraft intercom warmth (gentle bandpass + soft warmth)
+            output = [Float](repeating: 0, count: n)
+            var lp: Float = 0
+            var hp: Float = 0
+            var prevX: Float = 0
+            for i in 0..<n {
+                let x = samples[i]
+                hp = 0.96 * (hp + x - prevX)
+                prevX = x
+                lp = lp + 0.38 * (hp - lp)
+                output[i] = tanhf(lp * 1.25) * 0.92
+            }
+
+        case "baymax":
+            // Soft velvety gentle low-pass soothing contour
+            output = [Float](repeating: 0, count: n)
+            var lp: Float = 0
+            for i in 0..<n {
+                lp = lp + 0.24 * (samples[i] - lp)
+                output[i] = max(-0.96, min(0.96, lp * 1.05))
+            }
+
+        default:
+            return inputURL
+        }
+
+        let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-fx-\(UUID().uuidString).wav")
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: AVAudioFrameCount(output.count)),
+              let outCh = outBuf.floatChannelData?[0] else {
+            return inputURL
+        }
+        outBuf.frameLength = AVAudioFrameCount(output.count)
+        for i in 0..<output.count { outCh[i] = output[i] }
+        do {
+            let outFile = try AVAudioFile(forWriting: outURL, settings: monoFmt.settings)
+            try outFile.write(from: outBuf)
+            return outURL
+        } catch {
+            return inputURL
+        }
+    }
+
+    // Native Finder file picker for importing a custom voice audio sample (.wav/.mp3/.m4a/.aiff) for OmniVoice cloning
+    static func pickAndImportVoiceSample(completion: @escaping (_ ok: Bool, _ path: String?, _ name: String?, _ error: String?) -> Void) {
+        DispatchQueue.main.async {
+            let panel = NSOpenPanel()
+            panel.title = "Import Voice Sample (3–10s clean speech for OmniVoice)"
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            if #available(macOS 12.0, *) {
+                panel.allowedContentTypes = [.wav, .mp3, .mpeg4Audio, .aiff, .audio]
+            } else {
+                panel.allowedFileTypes = ["wav", "mp3", "m4a", "aiff", "flac"]
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            let resp = panel.runModal()
+            guard resp == .OK, let srcURL = panel.url else {
+                completion(false, nil, nil, nil)
+                return
+            }
+            let displayName = srcURL.deletingPathExtension().lastPathComponent
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fm = FileManager.default
+                let dir = URL(fileURLWithPath: NSHomeDirectory())
+                    .appendingPathComponent("Library/Application Support/VisiPet/voices")
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let destURL = dir.appendingPathComponent("voice-\(UUID().uuidString.prefix(8)).wav")
+
+                let conv = Process()
+                conv.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+                conv.arguments = ["-f", "WAVE", "-d", "LEI16@24000", "-c", "1", srcURL.path, destURL.path]
+                conv.standardOutput = Pipe()
+                conv.standardError = Pipe()
+                do {
+                    try conv.run()
+                    conv.waitUntilExit()
+                    if conv.terminationStatus == 0 && fm.fileExists(atPath: destURL.path) {
+                        completion(true, destURL.path, displayName, nil)
+                        return
+                    }
+                } catch {}
+
+                // Fallback: direct copy if already WAV
+                if srcURL.pathExtension.lowercased() == "wav" {
+                    do {
+                        try fm.copyItem(at: srcURL, to: destURL)
+                        completion(true, destURL.path, displayName, nil)
+                        return
+                    } catch {}
+                }
+                completion(false, nil, nil, "Gagal mengimpor file audio.")
+            }
         }
     }
 
@@ -244,7 +446,7 @@ final class AudioVoiceEngine: NSObject {
     }
 
     // MARK: - Engine 1: Fixed Apple Native (`say` -> Float32 WAV -> AVAudioPlayerNode)
-    func speakApple(text: String, voiceName: String?, rateWpm: Int?) {
+    func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -279,7 +481,7 @@ final class AudioVoiceEngine: NSObject {
                 return
             }
             if proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path) {
-                self?.playWavFile(outURL, token: token)
+                self?.playWavFile(outURL, token: token, fx: fx, text: trimmed)
             } else {
                 // Retry with system default voice if named voice failed
                 let fallback = Process()
@@ -288,7 +490,7 @@ final class AudioVoiceEngine: NSObject {
                 try? fallback.run()
                 fallback.waitUntilExit()
                 if FileManager.default.fileExists(atPath: outURL.path) {
-                    self?.playWavFile(outURL, token: token)
+                    self?.playWavFile(outURL, token: token, fx: fx, text: trimmed)
                 } else {
                     DispatchQueue.main.async { self?.finishPlayback(token: token) }
                 }
@@ -361,7 +563,7 @@ final class AudioVoiceEngine: NSObject {
         }
     }
 
-    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String) {
+    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -374,7 +576,7 @@ final class AudioVoiceEngine: NSObject {
         workerQueue.async { [weak self] in
             guard let self = self else { return }
             guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
-                DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil) }
+                DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx) }
                 return
             }
 
@@ -382,11 +584,11 @@ final class AudioVoiceEngine: NSObject {
             self.workerPending[reqId] = { [weak self] ok, path, _ in
                 guard let self = self else { return }
                 if ok, let p = path, FileManager.default.fileExists(atPath: p) {
-                    self.playWavFile(URL(fileURLWithPath: p), token: token)
+                    self.playWavFile(URL(fileURLWithPath: p), token: token, fx: fx, text: trimmed)
                 } else {
                     DispatchQueue.main.async {
                         if self.activeSpeakToken == token {
-                            self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil)
+                            self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx)
                         }
                     }
                 }
@@ -398,7 +600,9 @@ final class AudioVoiceEngine: NSObject {
                 "text": trimmed,
                 "out": outURL.path,
                 "language": language,
-                "instruct": instruct
+                "instruct": instruct,
+                "refAudio": refAudio,
+                "refText": refText
             ]
             if let data = try? JSONSerialization.data(withJSONObject: req),
                var str = String(data: data, encoding: .utf8) {
@@ -409,10 +613,10 @@ final class AudioVoiceEngine: NSObject {
     }
 
     // MARK: - Engine 4: OpenAI Neural TTS (WAV 24kHz -> AVAudioPlayerNode)
-    func speakOpenAI(text: String, apiKey: String, voice: String, model: String) {
+    func speakOpenAI(text: String, apiKey: String, voice: String, model: String, fx: String = "none") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !apiKey.isEmpty else {
-            speakApple(text: text, voiceName: "Damayanti", rateWpm: nil)
+            speakApple(text: text, voiceName: "Damayanti", rateWpm: nil, fx: fx)
             return
         }
         if isListening { stopListening() }
@@ -440,14 +644,14 @@ final class AudioVoiceEngine: NSObject {
             guard error == nil, (200..<300).contains(code), let data = data, data.count > 44 else {
                 DispatchQueue.main.async {
                     if self.activeSpeakToken == token {
-                        self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil)
+                        self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx)
                     }
                 }
                 return
             }
             let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-oai-\(token.uuidString).wav")
             if (try? data.write(to: outURL)) != nil {
-                self.playWavFile(outURL, token: token)
+                self.playWavFile(outURL, token: token, fx: fx, text: trimmed)
             } else {
                 DispatchQueue.main.async { self.finishPlayback(token: token) }
             }

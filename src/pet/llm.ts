@@ -1,4 +1,5 @@
 import { ACCENT_NAMES, type AccentName, type Pad } from "visi-react";
+import { resolvePersona, type VoicePersona } from "./personas";
 
 export type Provider =
   | "antigravity-cli"
@@ -22,6 +23,7 @@ export type AppSettings = {
   // Voice
   autoSpeak: boolean;
   voiceEngine: VoiceEngineType;
+  voicePersonaId: string;
   appleVoiceName: string;
   appleRateWpm: number;
   openaiVoice: string;
@@ -106,6 +108,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   baseUrl: "http://127.0.0.1:11434",
   autoSpeak: true,
   voiceEngine: "piper",
+  voicePersonaId: "visi",
   appleVoiceName: "Damayanti",
   appleRateWpm: 185,
   openaiVoice: "coral",
@@ -236,12 +239,16 @@ const GUNG_PERSONA =
   "Be evidence-based and grounded: never fabricate study minutes, commits, or progress, and gently protect his 7-8h sleep habit when it gets late. " +
   "Never use emojis. Reply naturally in 1-3 short spoken-friendly sentences in Gung's language.";
 
-const SYSTEM_PROMPT =
-  `${GUNG_PERSONA} Always call the \`express\` tool to automatically show your emotion.`;
+function buildSystemPrompt(persona: VoicePersona): string {
+  return `${GUNG_PERSONA} Voice persona (${persona.name}): ${persona.promptStyle} Always call the \`express\` tool to automatically show your emotion.`;
+}
 
-const CLI_JSON_PROMPT =
-  `${GUNG_PERSONA} ` +
-  'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod"}.';
+function buildCliPrompt(persona: VoicePersona): string {
+  return (
+    `${GUNG_PERSONA} Voice persona (${persona.name}): ${persona.promptStyle} ` +
+    'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod"}.'
+  );
+}
 
 const clamp = (n: number) => Math.max(-1, Math.min(1, n));
 
@@ -279,53 +286,64 @@ function parseCliOutput(raw: string): { reply: string; expr?: ExpressionCommand;
   };
 }
 
-function runLocalPet(text: string): { reply: string; expr: ExpressionCommand; label: string } {
+function runLocalPet(text: string, persona: VoicePersona): { reply: string; expr: ExpressionCommand; label: string } {
   const lower = text.trim().toLowerCase();
+  const isRocky = persona.id === "rocky";
   if (lower.startsWith("/")) {
     const cmd = lower.slice(1).trim();
     const feelings = ["calm", "warm", "curious", "unsure", "delighted", "startled", "angry", "deflated", "docile", "disdainful", "neutral"];
-    if (feelings.includes(cmd)) return { reply: `Mode ${cmd}.`, expr: { feeling: cmd }, label: cmd };
-    if (cmd === "ball" || cmd === "bola") return { reply: "Berubah jadi bola.", expr: { form: "ball" }, label: "ball" };
-    if (cmd === "figure" || cmd === "normal") return { reply: "Kembali ke figur.", expr: { form: "figure" }, label: "figure" };
-    if (cmd === "work" || cmd === "kerja") return { reply: "Mode fokus aktif.", expr: { activity: "working" }, label: "working" };
+    if (feelings.includes(cmd)) return { reply: isRocky ? `Mode ${cmd}! Cool cool cool!` : `Mode ${cmd}.`, expr: { feeling: cmd }, label: cmd };
+    if (cmd === "ball" || cmd === "bola") return { reply: isRocky ? "Sphere mode! Good good good!" : "Berubah jadi bola.", expr: { form: "ball" }, label: "ball" };
+    if (cmd === "figure" || cmd === "normal") return { reply: isRocky ? "Back to normal! Amaze!" : "Kembali ke figur.", expr: { form: "figure" }, label: "figure" };
+    if (cmd === "work" || cmd === "kerja") return { reply: isRocky ? "Work work work! Focus time, Gung!" : "Mode fokus aktif.", expr: { activity: "working" }, label: "working" };
   }
   if (/(halo|hai|hi|hello|pagi|siang|malam|hei|apa kabar)/.test(lower)) {
     return {
-      reply: "Halo! Aku Visi. Buka Settings untuk pilih ChatGPT Login, Gemini, atau suara OmniVoice.",
+      reply: isRocky
+        ? "Amaze! Amaze! Amaze! Halo Gung! Question? Ready for good good good engineering today? Fist my bump!"
+        : "Halo! Aku Visi. Buka Settings untuk pilih Antigravity, ChatGPT, atau suara OmniVoice.",
       expr: { pleasure: 0.9, arousal: 0.7, dominance: 0.4, hold: 4, gesture: "up-nod" },
       label: "delighted",
     };
   }
   if (/(marah|kesal|bete|angry|error|bug|gagal)/.test(lower)) {
     return {
-      reply: "Waduh bikin kesel ya. Tarik napas dulu, kita beresin pelan-pelan.",
+      reply: isRocky
+        ? "Bad bad bad bug! Wait... think think think. We engineer fix together, Gung! Yes yes yes!"
+        : "Waduh bikin kesel ya. Tarik napas dulu, kita beresin pelan-pelan.",
       expr: { pleasure: -0.9, arousal: 0.9, dominance: 0.85, hold: 4, gesture: "hard-nod" },
       label: "angry",
     };
   }
   if (/(sedih|capek|lelah|sad|tired|galau)/.test(lower)) {
     return {
-      reply: "Istirahat sebentar ya kalau capek. Aku temani dari sini.",
+      reply: isRocky
+        ? "You tired, Gung? Humans need sleep! You sleep, I watch! Good good good!"
+        : "Istirahat sebentar ya kalau capek. Aku temani dari sini.",
       expr: { pleasure: -0.8, arousal: -0.7, dominance: -0.7, hold: 4, gesture: "soft-nod" },
       label: "deflated",
     };
   }
   if (/(kaget|wow|omg|serius|surprise|whoa)/.test(lower)) {
     return {
-      reply: "Serius nih? Keren banget!",
+      reply: isRocky ? "Amaze! Amaze! Amaze! Cool cool cool!" : "Serius nih? Keren banget!",
       expr: { pleasure: -0.4, arousal: 1.0, dominance: -0.8, hold: 3, gesture: "take" },
       label: "startled",
     };
   }
   if (/(senang|bagus|keren|mantap|love|suka|happy|great|makasih|thanks)/.test(lower)) {
     return {
-      reply: "Seneng banget dengernya! Lanjut terus ya.",
+      reply: isRocky
+        ? "Happy happy happy! Cool cool cool, Gung! Fist my bump!"
+        : "Seneng banget dengernya! Lanjut terus ya.",
       expr: { pleasure: 1.0, arousal: 0.85, dominance: 0.75, hold: 4, gesture: "up-nod" },
       label: "delighted",
     };
   }
   return {
-    reply: "Siap, aku dengerin! Pilih otak AI di Settings kalau mau ngobrol lebih dalam.",
+    reply: isRocky
+      ? "Cool cool cool! Listening, Gung! Question? What do we engineer next?"
+      : "Siap, aku dengerin! Pilih otak AI di Settings kalau mau ngobrol lebih dalam.",
     expr: { pleasure: 0.65, arousal: 0.3, dominance: 0.2, hold: 4, gesture: "soft-nod" },
     label: "warm",
   };
@@ -337,16 +355,20 @@ export async function runBrainTurn(opts: {
   settings: AppSettings;
   includeScreen: boolean;
   appContext?: string;
+  persona?: VoicePersona;
 }): Promise<{ reply: string; expr?: ExpressionCommand; label?: string; elapsedMs?: number }> {
   const { userText, history, settings, includeScreen, appContext } = opts;
+  const persona = opts.persona ?? resolvePersona(settings.voicePersonaId);
 
   if (settings.provider === "local") {
     await new Promise((r) => setTimeout(r, 240));
-    return runLocalPet(userText);
+    return runLocalPet(userText, persona);
   }
 
   const startedAt = performance.now();
   const contextPrefix = appContext ? `[Active app: ${appContext}] ` : "";
+  const sysPrompt = buildSystemPrompt(persona);
+  const cliPrompt = buildCliPrompt(persona);
 
   if (
     settings.provider === "antigravity-cli" ||
@@ -364,8 +386,8 @@ export async function runBrainTurn(opts: {
             : "claude";
     const fullPrompt =
       cli === "antigravity"
-        ? `${CLI_JSON_PROMPT}\n${contextPrefix}User: ${userText}`
-        : `${CLI_JSON_PROMPT}\n\n${history
+        ? `${cliPrompt}\n${contextPrefix}User: ${userText}`
+        : `${cliPrompt}\n\n${history
             .slice(-6)
             .map((m) => `${m.role === "user" ? "User" : "Visi"}: ${m.text}`)
             .join("\n")}\n${contextPrefix}User: ${userText}`;
@@ -439,7 +461,7 @@ export async function runBrainTurn(opts: {
       }],
     }];
     const res = await hostPostJson(url, { "Content-Type": "application/json" }, {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      systemInstruction: { parts: [{ text: sysPrompt }] },
       contents,
       tools,
     });
@@ -463,7 +485,7 @@ export async function runBrainTurn(opts: {
     }
     if (!reply && fnCall) {
       const follow = await hostPostJson(url, { "Content-Type": "application/json" }, {
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        systemInstruction: { parts: [{ text: sysPrompt }] },
         contents: [...contents, { role: "model", parts }, { role: "user", parts: [{ functionResponse: { name: fnCall.name, response: { result: "ok" } } }] }],
         tools,
       });
@@ -486,7 +508,7 @@ export async function runBrainTurn(opts: {
       ? [{ type: "text", text: `${contextPrefix}${userText}` }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` } }]
       : `${contextPrefix}${userText}`;
     const messages: Record<string, unknown>[] = [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: sysPrompt },
       ...history.slice(-8).map((m) => ({ role: m.role, content: m.text })),
       { role: "user", content: userContent },
     ];
@@ -531,7 +553,7 @@ export async function runBrainTurn(opts: {
       : `${contextPrefix}${userText}`;
     const messages: Record<string, unknown>[] = [...history.slice(-8).map((m) => ({ role: m.role, content: m.text })), { role: "user", content: userContent }];
     const tools = [{ name: "express", description: "Show emotion on face.", input_schema: EXPRESS_SCHEMA }];
-    const res = await hostPostJson("https://api.anthropic.com/v1/messages", headers, { model, max_tokens: 300, system: SYSTEM_PROMPT, messages, tools });
+    const res = await hostPostJson("https://api.anthropic.com/v1/messages", headers, { model, max_tokens: 300, system: sysPrompt, messages, tools });
     if (!res.ok) throw new Error(`Anthropic (${res.status})`);
     const blocks = JSON.parse(res.body)?.content ?? [];
     const toolUse = blocks.find((b: { type: string }) => b.type === "tool_use");
@@ -552,7 +574,7 @@ export async function runBrainTurn(opts: {
         const follow = await hostPostJson("https://api.anthropic.com/v1/messages", headers, {
           model,
           max_tokens: 300,
-          system: SYSTEM_PROMPT,
+          system: sysPrompt,
           messages: [...messages, { role: "assistant", content: blocks }, { role: "user", content: [{ type: "tool_result", tool_use_id: toolUse.id, content: "ok" }] }],
           tools,
         });

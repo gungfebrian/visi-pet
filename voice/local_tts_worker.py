@@ -3,7 +3,7 @@
 
 Engines from user's TA voice-lab:
   - piper     : Ultra-fast offline Indonesian neural voice (id_ID-news_tts-medium.onnx)
-  - omnivoice : Expressive Apple Silicon MLX OmniVoice-bfloat16 with emotion instruct
+  - omnivoice : Expressive Apple Silicon MLX OmniVoice-bfloat16 with emotion instruct + zero-shot ref_audio voice cloning
 """
 import json
 import os
@@ -59,7 +59,14 @@ def synthesize_piper(text: str, out_path: str) -> None:
         wf.writeframes(pcm)
 
 
-def synthesize_omnivoice(text: str, out_path: str, language: str = "id", instruct: str = "") -> None:
+def synthesize_omnivoice(
+    text: str,
+    out_path: str,
+    language: str = "id",
+    instruct: str = "",
+    ref_audio: str = "",
+    ref_text: str = "",
+) -> None:
     global _omni_model
     import numpy as np
     if _omni_model is None:
@@ -71,12 +78,19 @@ def synthesize_omnivoice(text: str, out_path: str, language: str = "id", instruc
     audio_parts = []
     sr = getattr(_omni_model, "sample_rate", 24000)
 
-    for result in _omni_model.generate(
-        text=text,
-        language=lang,
-        instruct=style,
-        num_steps=16,
-    ):
+    gen_kwargs = {
+        "text": text,
+        "language": lang,
+        "num_steps": 16,
+    }
+    if ref_audio and Path(ref_audio).is_file():
+        gen_kwargs["ref_audio"] = ref_audio
+        if ref_text and ref_text.strip():
+            gen_kwargs["ref_text"] = ref_text.strip()
+    else:
+        gen_kwargs["instruct"] = style
+
+    for result in _omni_model.generate(**gen_kwargs):
         arr = np.asarray(result.audio, dtype=np.float32).reshape(-1)
         if arr.size > 0:
             audio_parts.append(arr)
@@ -111,12 +125,21 @@ def main() -> None:
             out_path = req.get("out", "")
             language = req.get("language", "id")
             instruct = req.get("instruct", "")
+            ref_audio = req.get("refAudio", "") or ""
+            ref_text = req.get("refText", "") or ""
             if not text or not out_path:
                 raise ValueError("Missing text or out path")
 
             t0 = time.perf_counter()
             if engine == "omnivoice":
-                synthesize_omnivoice(text, out_path, language=language, instruct=instruct)
+                synthesize_omnivoice(
+                    text,
+                    out_path,
+                    language=language,
+                    instruct=instruct,
+                    ref_audio=ref_audio,
+                    ref_text=ref_text,
+                )
             else:
                 synthesize_piper(text, out_path)
             ms = round((time.perf_counter() - t0) * 1000)

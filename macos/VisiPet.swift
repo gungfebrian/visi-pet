@@ -630,12 +630,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                                 self.sendGlassEvent(["type": "setTab", "tab": tab])
                             }
                         }
+                        if let personaId = res.setPersonaId {
+                            self.sendGlassEvent(["type": "personaChanged", "personaId": personaId])
+                        }
                         if res.snooze {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
                                 self?.toggleSnooze()
                             }
                         }
-                        self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": finalReply])
+                        self.resolveProxy(on: senderWebView, id: id, payload: [
+                            "ok": true,
+                            "handled": true,
+                            "reply": finalReply,
+                            "personaId": res.setPersonaId ?? NSNull()
+                        ])
                     } else {
                         self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
                     }
@@ -785,15 +793,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let voice = (body["voice"] as? String) ?? ""
             let language = (body["language"] as? String) ?? "id"
             let instruct = (body["instruct"] as? String) ?? ""
+            let fx = (body["fx"] as? String) ?? "none"
+            let refAudio = (body["refAudio"] as? String) ?? ""
+            let refText = (body["refText"] as? String) ?? ""
             if engineName == "openai" {
                 let apiKey = (body["apiKey"] as? String) ?? ""
                 let model = (body["model"] as? String) ?? "gpt-4o-mini-tts"
-                voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model)
+                voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model, fx: fx)
             } else if engineName == "piper" || engineName == "omnivoice" {
-                voiceEngine.speakLocalNeural(engineName: engineName, text: text, language: language, instruct: instruct)
+                voiceEngine.speakLocalNeural(
+                    engineName: engineName,
+                    text: text,
+                    language: language,
+                    instruct: instruct,
+                    fx: fx,
+                    refAudio: refAudio,
+                    refText: refText
+                )
             } else {
                 let wpm = (body["rateWpm"] as? Int)
-                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm)
+                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm, fx: fx)
+            }
+        case "pickVoiceAudio":
+            let id = (body["id"] as? String) ?? ""
+            AudioVoiceEngine.pickAndImportVoiceSample { [weak self] ok, path, name, err in
+                self?.resolveProxy(
+                    on: senderWebView,
+                    id: id,
+                    payload: [
+                        "ok": ok,
+                        "path": path ?? "",
+                        "name": name ?? "",
+                        "error": err ?? NSNull()
+                    ]
+                )
             }
         case "stopSpeak":
             voiceEngine.stopSpeaking()
@@ -1318,11 +1351,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 sendGlassEvent(ev)
                 if let speakText = obj["speak"] as? String, !speakText.isEmpty {
                     let eng = (obj["voiceEngine"] as? String) ?? "piper"
+                    let fx = (obj["fx"] as? String) ?? "none"
+                    let lang = (obj["language"] as? String) ?? "id"
+                    let voiceName = (obj["voice"] as? String) ?? "Damayanti"
                     DispatchQueue.main.async { [weak self] in
                         if eng == "piper" || eng == "omnivoice" {
-                            self?.voiceEngine.speakLocalNeural(engineName: eng, text: speakText, language: "id", instruct: (obj["instruct"] as? String) ?? "")
+                            self?.voiceEngine.speakLocalNeural(engineName: eng, text: speakText, language: lang, instruct: (obj["instruct"] as? String) ?? "", fx: fx)
                         } else {
-                            self?.voiceEngine.speakApple(text: speakText, voiceName: "Damayanti", rateWpm: nil)
+                            self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx)
                         }
                     }
                 }

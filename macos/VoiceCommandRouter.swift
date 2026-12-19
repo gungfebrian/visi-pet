@@ -13,6 +13,7 @@ struct VoiceCommandResult {
     let studyAction: String?
     let alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)?
     let openFocus: Bool
+    let setPersonaId: String?
 
     init(
         handled: Bool,
@@ -25,7 +26,8 @@ struct VoiceCommandResult {
         studyStart: (track: String, objective: String, minutes: Int, breakMin: Int)? = nil,
         studyAction: String? = nil,
         alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)? = nil,
-        openFocus: Bool = false
+        openFocus: Bool = false,
+        setPersonaId: String? = nil
     ) {
         self.handled = handled
         self.reply = reply
@@ -38,6 +40,7 @@ struct VoiceCommandResult {
         self.studyAction = studyAction
         self.alarmAdd = alarmAdd
         self.openFocus = openFocus
+        self.setPersonaId = setPersonaId
     }
 }
 
@@ -146,7 +149,29 @@ enum VoiceCommandRouter {
             }
         }
 
-        // 2. GitHub Activity & Usage
+        // 2. Voice Persona Switcher (Rocky, JARVIS, TARS, Baymax, Coach, Visi)
+        if lower.contains("suara ") || lower.contains("mode ") || lower.contains("persona ") || lower.contains("voice ") || lower.contains("jadi ") {
+            let personaMatches: [(keys: [String], id: String, reply: String)] = [
+                (["rocky", "eridian", "hail mary"], "rocky", "Amaze! Amaze! Amaze! Rocky is here, Gung! Cool cool cool! Fist my bump!"),
+                (["jarvis"], "jarvis", "All systems nominal, Gung. Ready when you are."),
+                (["tars"], "tars", "Humor setting seventy-five percent. Ready to work, Gung."),
+                (["baymax"], "baymax", "Hello Gung. I am here to care for your focus and sleep."),
+                (["coach", "mentor"], "coach", "Coach mode active. Notes closed. Let us sharpen your recall."),
+                (["visi", "default", "normal"], "visi", "Kembali ke suara Visi default.")
+            ]
+            for pm in personaMatches {
+                if pm.keys.contains(where: { lower.contains($0) }) {
+                    return VoiceCommandResult(
+                        handled: true,
+                        reply: pm.reply,
+                        visiCmd: ["feeling": "delighted", "hold": 3.0, "accent": "up-nod", "pill": pm.id.capitalized, "pillDuration": 2600],
+                        setPersonaId: pm.id
+                    )
+                }
+            }
+        }
+
+        // 2b. GitHub Activity & Usage
         if lower.contains("cek github") || lower.contains("check github") || lower.contains("commit hari ini") || lower.contains("kontribusi github") || lower.contains("streak github") {
             let summary = UsageAndSystemBridge.quickGitHubSummary()
             return VoiceCommandResult(

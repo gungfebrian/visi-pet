@@ -33,6 +33,13 @@ import {
   formatClock,
   type StudySnapshot,
 } from "./FocusStudio";
+import {
+  loadCustomPersonas,
+  resolvePersona,
+  saveCustomPersonas,
+  type VoicePersona,
+} from "./personas";
+import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
 type Tab = "chat" | "look" | "life" | "usage" | "settings" | "focus";
 
@@ -266,6 +273,9 @@ export function GlassPanelApp() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [harnessBusy, setHarnessBusy] = useState(false);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
+  const [customPersonas, setCustomPersonas] = useState<VoicePersona[]>(() => loadCustomPersonas());
+  const customPersonasRef = useRef(customPersonas);
+  customPersonasRef.current = customPersonas;
 
   const [pet, setPet] = useState<PetSnapshot>({
     head: "capsule",
@@ -440,6 +450,12 @@ export function GlassPanelApp() {
         updateSettings({ gazeMode: ev.gazeMode as AppSettings["gazeMode"] });
       } else if (t === "clickThroughChanged") {
         updateSettings({ clickThrough: Boolean(ev.enabled) });
+      } else if (t === "personaChanged" && typeof ev.personaId === "string") {
+        const nextP = resolvePersona(ev.personaId, customPersonasRef.current);
+        updateSettings({
+          voicePersonaId: nextP.id,
+          omniInstruct: nextP.omniInstruct,
+        });
       } else if (t === "loginItemChanged") {
         setSysInfo((prev) => ({ ...prev, launchAtLogin: Boolean(ev.enabled) }));
       } else if (t === "toggleVoiceHotkey") {
@@ -509,25 +525,48 @@ export function GlassPanelApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function speakText(text: string, expr?: ExpressionCommand) {
+  function speakText(text: string, expr?: ExpressionCommand, overridePersona?: VoicePersona) {
     const s = settingsRef.current;
     const clean = text.replace(/[*_`#]/g, "").slice(0, 500).trim();
     if (!clean) return;
+    const persona = overridePersona ?? resolvePersona(s.voicePersonaId, customPersonasRef.current);
     const lang = s.sttLocale.startsWith("id") ? "id" : "en";
     const openaiKey = s.openaiTtsKey.trim() || (s.provider === "openai" ? s.apiKey.trim() : "");
+    const fx = persona.voiceFx || "none";
+    const hasRefClone = Boolean(persona.refAudioPath);
+    const effectiveEngine =
+      hasRefClone && sysInfo.localVoices?.omnivoice ? "omnivoice" : s.voiceEngine;
 
-    if (s.voiceEngine === "openai" && openaiKey) {
-      postHost({ type: "speak", engine: "openai", text: clean, voice: s.openaiVoice, model: s.openaiTtsModel, apiKey: openaiKey });
-    } else if (s.voiceEngine === "piper" || s.voiceEngine === "omnivoice") {
+    if (effectiveEngine === "openai" && openaiKey) {
       postHost({
         type: "speak",
-        engine: s.voiceEngine,
+        engine: "openai",
+        text: clean,
+        voice: persona.openaiVoice || s.openaiVoice,
+        model: s.openaiTtsModel,
+        apiKey: openaiKey,
+        fx,
+      });
+    } else if (effectiveEngine === "piper" || effectiveEngine === "omnivoice") {
+      postHost({
+        type: "speak",
+        engine: effectiveEngine,
         text: clean,
         language: lang,
-        instruct: instructForExpression(expr, s.omniInstruct),
+        instruct: instructForExpression(expr, persona.omniInstruct || s.omniInstruct),
+        fx,
+        refAudio: persona.refAudioPath || "",
+        refText: persona.refText || "",
       });
     } else {
-      postHost({ type: "speak", engine: "apple", text: clean, voice: s.appleVoiceName, rateWpm: s.appleRateWpm });
+      postHost({
+        type: "speak",
+        engine: "apple",
+        text: clean,
+        voice: persona.appleVoice || s.appleVoiceName,
+        rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+        fx,
+      });
     }
   }
 
@@ -547,18 +586,23 @@ export function GlassPanelApp() {
 
     // 1. Check instant personalized macOS / Visi voice commands first (zero latency!)
     if (!useScreen) {
-      const vc = await invokeHost<{ ok?: boolean; handled?: boolean; reply?: string }>({
+      const vc = await invokeHost<{ ok?: boolean; handled?: boolean; reply?: string; personaId?: string | null }>({
         type: "voiceCommand",
         text,
       });
       if (turnSeqRef.current !== mySeq) return;
       if (vc?.handled && vc.reply) {
+        let overridePersona: VoicePersona | undefined;
+        if (vc.personaId) {
+          overridePersona = resolvePersona(vc.personaId, customPersonasRef.current);
+          updateSettings({ voicePersonaId: overridePersona.id, omniInstruct: overridePersona.omniInstruct });
+        }
         setMessages((prev) => [
           ...prev,
-          { id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: "command" },
+          { id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: vc.personaId || "command" },
         ]);
         if (settingsRef.current.autoSpeak) {
-          speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 });
+          speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 }, overridePersona);
         }
         setBusy(false);
         return;
@@ -568,12 +612,14 @@ export function GlassPanelApp() {
     sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "🧠 Thinking...", pillDuration: 0 });
 
     try {
+      const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
       const { reply, expr, label, elapsedMs } = await runBrainTurn({
         userText: text,
         history: snap,
         settings: settingsRef.current,
         includeScreen: useScreen,
         appContext: activeApp,
+        persona: activePersona,
       });
       if (turnSeqRef.current !== mySeq) return;
 
@@ -1695,6 +1741,33 @@ export function GlassPanelApp() {
               ))}
             </div>
 
+            <VoicePersonaDrawer
+              activeId={settings.voicePersonaId}
+              customPersonas={customPersonas}
+              onSelect={(p) => {
+                updateSettings({
+                  voicePersonaId: p.id,
+                  omniInstruct: p.omniInstruct,
+                  ...(p.appleVoice ? { appleVoiceName: p.appleVoice } : {}),
+                  ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
+                  ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
+                });
+              }}
+              onSaveCustom={(nextList, selectId) => {
+                setCustomPersonas(nextList);
+                saveCustomPersonas(nextList);
+                if (selectId) {
+                  const chosen = resolvePersona(selectId, nextList);
+                  updateSettings({ voicePersonaId: chosen.id, omniInstruct: chosen.omniInstruct });
+                }
+              }}
+              onPreview={(p) => {
+                sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
+                const sample = settings.sttLocale === "id-ID" ? p.sampleLineId : p.sampleLineEn;
+                speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
+              }}
+            />
+
             {settings.voiceEngine === "omnivoice" && (
               <div className="field">
                 <label>Voice style (OmniVoice MLX)</label>
@@ -1789,12 +1862,12 @@ export function GlassPanelApp() {
                   className="gpill emerald"
                   style={{ height: 34 }}
                   onClick={() => {
-                    sendVisi({ feeling: "warm", hold: 3.5, accent: "soft-nod" });
+                    const activeP = resolvePersona(settings.voicePersonaId, customPersonas);
+                    sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
                     speakText(
-                      settings.sttLocale === "id-ID"
-                        ? "Halo, aku Visi. Suaraku sudah jalan mulus sekarang."
-                        : "Hello, I am Visi. My voice is working smoothly now.",
-                      { pleasure: 0.7, arousal: 0.4 },
+                      settings.sttLocale === "id-ID" ? activeP.sampleLineId : activeP.sampleLineEn,
+                      { pleasure: 0.8, arousal: 0.55 },
+                      activeP,
                     );
                   }}
                 >

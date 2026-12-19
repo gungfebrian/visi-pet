@@ -1248,3 +1248,94 @@ input[type="range"] {
   font-size: 10.5px;
   color: var(--ink-muted);
 }
+
+/* ============================================================
+   Unimportant Tier: Collapsed Voice Persona & Custom Drawer
+   ============================================================ */
+.persona-disclosure {
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.persona-summary {
+  width: 100%;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.16s ease;
+}
+
+.persona-summary:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+}
+
+.persona-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.persona-kicker {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.persona-chev {
+  color: var(--ink-muted);
+  transition: transform 0.22s var(--ease-glass);
+}
+
+.persona-chev.open {
+  transform: rotate(180deg);
+}
+
+.persona-drawer {
+  padding: 2px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.persona-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.persona-builder {
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.persona-textarea {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  padding: 7px 10px;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.38;
+  resize: vertical;
+  outline: none;
+}
+
+.persona-textarea:focus {
+  border-color: rgba(255, 255, 255, 0.38);
+}
