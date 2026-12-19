@@ -11,6 +11,7 @@ import {
   type Pad,
 } from "visi-react";
 import {
+  ANTIGRAVITY_PRESETS,
   DEFAULT_MODELS,
   OPENAI_VOICES,
   instructForExpression,
@@ -22,6 +23,7 @@ import {
   type AppSettings,
   type ChatMessage,
   type ExpressionCommand,
+  type PermissionKind,
   type Provider,
   type VoiceEngineType,
 } from "./llm";
@@ -52,6 +54,8 @@ type SystemInfo = {
   hooksInstalled: boolean;
   launchAtLogin: boolean;
   liquidGlass: boolean;
+  agyWarm?: boolean;
+  permissions?: { microphone: boolean; speech: boolean; screen: boolean };
   voices: { id: string; name: string; lang: string }[];
 };
 
@@ -191,6 +195,31 @@ const Icon = {
       <circle cx="12" cy="14" r="7.5" />
     </svg>
   ),
+  External: () => (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 4h6v6" />
+      <path d="M10 14L20 4" />
+      <path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" />
+    </svg>
+  ),
+};
+
+const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
+  "antigravity-cli": { label: "Antigravity Portal", url: "https://antigravity.google", switchKey: "antigravity" },
+  "codex-cli": { label: "ChatGPT / OpenAI", url: "https://chatgpt.com", switchKey: "codex" },
+  "gemini-cli": { label: "Google AI Studio", url: "https://aistudio.google.com/apikey", switchKey: "gemini" },
+  "claude-cli": { label: "Claude Console", url: "https://claude.ai", switchKey: "claude" },
+  openai: { label: "OpenAI API Keys", url: "https://platform.openai.com/api-keys" },
+  gemini: { label: "Gemini API Keys", url: "https://aistudio.google.com/apikey" },
+  anthropic: { label: "Anthropic API Keys", url: "https://console.anthropic.com/settings/keys" },
+  ollama: { label: "Ollama Docs", url: "https://ollama.com" },
+  local: { label: "Antigravity Docs", url: "https://antigravity.google" },
+};
+
+const PERMISSION_CTA: Record<PermissionKind, string> = {
+  screen: "Open Screen Recording Settings",
+  microphone: "Open Microphone Settings",
+  speech: "Open Speech Settings",
 };
 
 function ghLevel(count: number, maxCount: number): number {
@@ -229,10 +258,14 @@ export function GlassPanelApp() {
     hooksInstalled: false,
     launchAtLogin: false,
     liquidGlass: true,
+    agyWarm: false,
+    permissions: { microphone: false, speech: false, screen: false },
     voices: [],
   });
   const [usage, setUsage] = useState<UsageSnapshot>({});
   const [usageLoading, setUsageLoading] = useState(false);
+  const [harnessBusy, setHarnessBusy] = useState(false);
+  const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
 
   const [pet, setPet] = useState<PetSnapshot>({
     head: "capsule",
@@ -329,13 +362,48 @@ export function GlassPanelApp() {
     settings.quality,
   ]);
 
+  function refreshPermissions() {
+    invokeHost<{ ok?: boolean; permissions?: SystemInfo["permissions"]; agyWarm?: boolean }>({
+      type: "getPermissions",
+    }).then((res) => {
+      if (res && res.ok) {
+        setSysInfo((prev) => ({
+          ...prev,
+          permissions: res.permissions ?? prev.permissions,
+          agyWarm: typeof res.agyWarm === "boolean" ? res.agyWarm : prev.agyWarm,
+        }));
+      }
+    });
+  }
+
+  function runSpeedHarness() {
+    if (harnessBusy) return;
+    setHarnessBusy(true);
+    const model =
+      settingsRef.current.provider === "antigravity-cli"
+        ? settingsRef.current.model.trim() || DEFAULT_MODELS["antigravity-cli"]
+        : DEFAULT_MODELS["antigravity-cli"];
+    invokeHost<{ ok?: boolean; elapsedMs?: number; agyWarm?: boolean }>({
+      type: "runPerfHarness",
+      model,
+    }).then((res) => {
+      setHarnessBusy(false);
+      if (res && typeof res.elapsedMs === "number") {
+        setLastLatencyMs(res.elapsedMs);
+      }
+      if (res && typeof res.agyWarm === "boolean") {
+        setSysInfo((prev) => ({ ...prev, agyWarm: res.agyWarm }));
+      }
+    });
+  }
+
   // Initial system info + usage load + auto-connect Antigravity login when available
   useEffect(() => {
     invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }).then((info) => {
       if (info && info.ok) {
         setSysInfo(info);
         if (settingsRef.current.provider === "local" && info.clis?.antigravity) {
-          updateSettings({ provider: "antigravity-cli", model: "" });
+          updateSettings({ provider: "antigravity-cli", model: DEFAULT_MODELS["antigravity-cli"] });
         }
         // Auto-fallback voice engine cleanly if Piper isn't installed
         if (settingsRef.current.voiceEngine === "piper" && !info.localVoices?.piper) {
@@ -362,6 +430,7 @@ export function GlassPanelApp() {
         setTimeout(() => inputRef.current?.focus(), 60);
         refreshUsage();
         refreshStudy();
+        refreshPermissions();
       } else if (t === "speechState") setSpeaking(Boolean(ev.speaking));
       else if (t === "focusState") refreshStudy();
       else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
@@ -390,7 +459,14 @@ export function GlassPanelApp() {
           if (ev.isFinal) void submitPromptRef.current(ev.text);
         }
         if (typeof ev.error === "string" && ev.error) {
-          setMessages((prev) => [...prev, { id: `stt-${Date.now()}`, role: "assistant", text: ev.error as string }]);
+          const perm =
+            ev.permission === "microphone" || ev.permission === "speech" || ev.permission === "screen"
+              ? (ev.permission as PermissionKind)
+              : undefined;
+          setMessages((prev) => [
+            ...prev,
+            { id: `stt-${Date.now()}`, role: "assistant", text: ev.error as string, permission: perm },
+          ]);
         }
       }
     };
@@ -492,7 +568,7 @@ export function GlassPanelApp() {
     sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "🧠 Thinking...", pillDuration: 0 });
 
     try {
-      const { reply, expr, label } = await runBrainTurn({
+      const { reply, expr, label, elapsedMs } = await runBrainTurn({
         userText: text,
         history: snap,
         settings: settingsRef.current,
@@ -501,7 +577,11 @@ export function GlassPanelApp() {
       });
       if (turnSeqRef.current !== mySeq) return;
 
-      setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: "assistant", text: reply, expression: label }]);
+      if (typeof elapsedMs === "number") setLastLatencyMs(elapsedMs);
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: "assistant", text: reply, expression: label, latencyMs: elapsedMs },
+      ]);
       sendVisi({ pill: null });
 
       if (expr) {
@@ -527,10 +607,18 @@ export function GlassPanelApp() {
       }
     } catch (err) {
       if (turnSeqRef.current !== mySeq) return;
-      sendVisi({ activity: "idle", feeling: "unsure", hold: 3, pill: "Error", pillDuration: 2200 });
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const isScreenPerm = rawMsg.startsWith("PERMISSION_SCREEN:");
+      const cleanMsg = isScreenPerm ? rawMsg.replace("PERMISSION_SCREEN:", "").trim() : rawMsg;
+      sendVisi({ activity: "idle", feeling: "unsure", hold: 3, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
       setMessages((prev) => [
         ...prev,
-        { id: `e-${Date.now()}`, role: "assistant", text: err instanceof Error ? err.message : String(err) },
+        {
+          id: `e-${Date.now()}`,
+          role: "assistant",
+          text: cleanMsg,
+          permission: isScreenPerm ? "screen" : undefined,
+        },
       ]);
     } finally {
       if (turnSeqRef.current === mySeq) setBusy(false);
@@ -654,7 +742,26 @@ export function GlassPanelApp() {
             {messages.map((m) => (
               <div key={m.id} className={`msg-row ${m.role}`}>
                 <div className={`msg ${m.role}`}>{m.text}</div>
-                {m.expression && <div className="msg-tag">{m.expression}</div>}
+                {m.permission && (
+                  <button
+                    type="button"
+                    className="gpill sm perm-action"
+                    onClick={() => postHost({ type: "openSystemSettings", pane: m.permission })}
+                  >
+                    <span>{PERMISSION_CTA[m.permission]}</span>
+                    <Icon.External />
+                  </button>
+                )}
+                {(m.expression || typeof m.latencyMs === "number") && (
+                  <div className="msg-tag">
+                    {[
+                      m.expression,
+                      typeof m.latencyMs === "number" ? `${(m.latencyMs / 1000).toFixed(1)}s` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
+                )}
               </div>
             ))}
             {busy && (
@@ -679,8 +786,22 @@ export function GlassPanelApp() {
             <button
               type="button"
               className={`gpill icon-only ${includeScreen ? "active" : ""}`}
-              onClick={() => setIncludeScreen((v) => !v)}
-              title="Attach screen"
+              onClick={() => {
+                if (!includeScreen && sysInfo.permissions && !sysInfo.permissions.screen) {
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: `perm-ss-${Date.now()}`,
+                      role: "assistant",
+                      text: "Butuh izin Screen Recording supaya Visi bisa melihat layar kamu.",
+                      permission: "screen",
+                    },
+                  ]);
+                  return;
+                }
+                setIncludeScreen((v) => !v);
+              }}
+              title="Attach screen (SS)"
             >
               <Icon.Camera />
             </button>
@@ -1233,12 +1354,33 @@ export function GlassPanelApp() {
 
           <div className="well">
             <div className="well-head">
-              <span className="well-title">
-                GitHub · {usage.github?.username || "gungfebrian"}
-              </span>
-              <span className="well-meta">
-                {usage.github?.available ? `${usage.github.weekCommits ?? 0} this wk` : "Offline"}
-              </span>
+              <button
+                type="button"
+                className="link-title"
+                onClick={() =>
+                  postHost({
+                    type: "openURL",
+                    url: `https://github.com/${usage.github?.username || "gungfebrian"}`,
+                  })
+                }
+                title="Open GitHub profile"
+              >
+                <span>GitHub · {usage.github?.username || "gungfebrian"}</span>
+                <Icon.External />
+              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span className="well-meta">
+                  {usage.github?.available ? `${usage.github.weekCommits ?? 0} this wk` : "Offline"}
+                </span>
+                <button
+                  type="button"
+                  className="gpill sm"
+                  onClick={() => postHost({ type: "switchAccount", provider: "github" })}
+                  title="Switch GitHub account in Terminal"
+                >
+                  Switch
+                </button>
+              </div>
             </div>
             {usage.github?.available ? (
               <>
@@ -1310,18 +1452,31 @@ export function GlassPanelApp() {
       {/* FOCUS STUDIO (Study Block, Pomodoro, Weekly Pillars, Alarms) */}
       {tab === "focus" && <FocusStudio snapshot={study} />}
 
-      {/* SETTINGS (AI Brain + OmniVoice / Piper / Apple / OpenAI Voice) */}
+      {/* SETTINGS (AI Brain, Account Switcher, Permissions, Speed Harness, Voice) */}
       {tab === "settings" && (
         <div className="body-scroll">
           <div className="well">
-            <span className="well-title">AI Brain</span>
+            <div className="well-head">
+              <span className="well-title">AI Brain & Accounts</span>
+              <span className="meta-pill">
+                {settings.provider === "antigravity-cli"
+                  ? sysInfo.agyWarm
+                    ? "Warm"
+                    : "Standby"
+                  : providerShort[settings.provider]}
+              </span>
+            </div>
             <div className="field">
               <label>Provider</label>
               <select
                 value={settings.provider}
                 onChange={(e) => {
                   const p = e.target.value as Provider;
-                  updateSettings({ provider: p, model: DEFAULT_MODELS[p] });
+                  const nextModel = DEFAULT_MODELS[p];
+                  updateSettings({ provider: p, model: nextModel });
+                  if (p === "antigravity-cli") {
+                    postHost({ type: "warmBrain", model: nextModel });
+                  }
                 }}
               >
                 <optgroup label="Account Login (CLI)">
@@ -1339,6 +1494,30 @@ export function GlassPanelApp() {
                 </optgroup>
               </select>
             </div>
+
+            {settings.provider === "antigravity-cli" && (
+              <div className="field">
+                <label>Antigravity Speed</label>
+                <div className="seg-mini cols-3">
+                  {ANTIGRAVITY_PRESETS.map((preset) => {
+                    const activeModel = settings.model.trim() || DEFAULT_MODELS["antigravity-cli"];
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={activeModel === preset.id ? "active" : ""}
+                        onClick={() => {
+                          updateSettings({ model: preset.id });
+                          postHost({ type: "warmBrain", model: preset.id });
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {settings.provider !== "local" && (
               <div className="field">
@@ -1363,6 +1542,125 @@ export function GlassPanelApp() {
                 />
               </div>
             )}
+
+            <div className="link-row">
+              {PROVIDER_LINKS[settings.provider].switchKey && (
+                <button
+                  type="button"
+                  className="gpill sm"
+                  onClick={() =>
+                    postHost({
+                      type: "switchAccount",
+                      provider: PROVIDER_LINKS[settings.provider].switchKey,
+                    })
+                  }
+                >
+                  Switch Account
+                </button>
+              )}
+              {settings.provider === "antigravity-cli" && (
+                <button
+                  type="button"
+                  className="gpill sm"
+                  onClick={() => postHost({ type: "switchAccount", provider: "reset-worker" })}
+                  title="Reconnect warm worker after switching account"
+                >
+                  Refresh Login
+                </button>
+              )}
+              <button
+                type="button"
+                className="gpill sm ext-pill"
+                onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
+              >
+                <span>{PROVIDER_LINKS[settings.provider].label}</span>
+                <Icon.External />
+              </button>
+            </div>
+          </div>
+
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">macOS Permissions</span>
+              <button type="button" className="gpill sm" onClick={refreshPermissions} title="Recheck permissions">
+                <Icon.Refresh />
+              </button>
+            </div>
+            {(
+              [
+                ["screen", "Screen Recording (SS)", sysInfo.permissions?.screen],
+                ["microphone", "Microphone (Voice)", sysInfo.permissions?.microphone],
+                ["speech", "Speech Recognition", sysInfo.permissions?.speech],
+              ] as const
+            ).map(([pane, label, granted]) => (
+              <div key={pane} className="perm-row">
+                <div className="perm-info">
+                  <span className="perm-name">{label}</span>
+                  <span className="perm-state">{granted ? "Allowed" : "Needs access"}</span>
+                </div>
+                <button
+                  type="button"
+                  className={`gpill sm ${granted ? "" : "active"}`}
+                  onClick={() => postHost({ type: "openSystemSettings", pane })}
+                >
+                  <span>Settings</span>
+                  <Icon.External />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">Performance Harness</span>
+              <button
+                type="button"
+                className="gpill sm"
+                disabled={harnessBusy}
+                onClick={runSpeedHarness}
+              >
+                {harnessBusy ? "Testing..." : "Run Speed Test"}
+              </button>
+            </div>
+            <div className="stat-grid">
+              <div className="stat-cell">
+                <span>AI Latency</span>
+                <strong>{lastLatencyMs !== null ? `${(lastLatencyMs / 1000).toFixed(2)}s` : "--"}</strong>
+              </div>
+              <div className="stat-cell">
+                <span>WebGL</span>
+                <strong>{pet.fps} fps</strong>
+              </div>
+              <div className="stat-cell">
+                <span>Worker</span>
+                <strong>{sysInfo.agyWarm ? "Warm" : "Cold"}</strong>
+              </div>
+            </div>
+            <div className="link-row">
+              <button
+                type="button"
+                className="gpill sm ext-pill"
+                onClick={() => postHost({ type: "openURL", url: "https://www.notion.so" })}
+              >
+                <span>Notion</span>
+                <Icon.External />
+              </button>
+              <button
+                type="button"
+                className="gpill sm ext-pill"
+                onClick={() => postHost({ type: "openURL", url: "https://github.com/gungfebrian" })}
+              >
+                <span>GitHub</span>
+                <Icon.External />
+              </button>
+              <button
+                type="button"
+                className="gpill sm"
+                onClick={() => postHost({ type: "openSystemSettings", pane: "login" })}
+              >
+                Login Items
+              </button>
+            </div>
           </div>
 
           <div className="well">

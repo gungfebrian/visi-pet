@@ -46,12 +46,16 @@ export type AppSettings = {
   tint: string;
 };
 
+export type PermissionKind = "screen" | "microphone" | "speech";
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
   expression?: string;
   withScreen?: boolean;
+  permission?: PermissionKind;
+  latencyMs?: number;
 };
 
 export type ExpressionCommand = {
@@ -66,7 +70,7 @@ export type ExpressionCommand = {
 };
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
-  "antigravity-cli": "",
+  "antigravity-cli": "gemini-helium-low",
   "codex-cli": "",
   "gemini-cli": "",
   "claude-cli": "",
@@ -76,6 +80,12 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   ollama: "llama3.2",
   local: "pet-local",
 };
+
+export const ANTIGRAVITY_PRESETS = [
+  { id: "gemini-helium-low", label: "Fast (~2s)" },
+  { id: "gemini-4-hydrogen-low", label: "Balanced" },
+  { id: "gemini-4-neon-medium", label: "Smart" },
+] as const;
 
 export const OPENAI_VOICES = [
   "coral",
@@ -92,7 +102,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",
-  model: "",
+  model: "gemini-helium-low",
   baseUrl: "http://127.0.0.1:11434",
   autoSpeak: true,
   voiceEngine: "piper",
@@ -327,7 +337,7 @@ export async function runBrainTurn(opts: {
   settings: AppSettings;
   includeScreen: boolean;
   appContext?: string;
-}): Promise<{ reply: string; expr?: ExpressionCommand; label?: string }> {
+}): Promise<{ reply: string; expr?: ExpressionCommand; label?: string; elapsedMs?: number }> {
   const { userText, history, settings, includeScreen, appContext } = opts;
 
   if (settings.provider === "local") {
@@ -335,6 +345,7 @@ export async function runBrainTurn(opts: {
     return runLocalPet(userText);
   }
 
+  const startedAt = performance.now();
   const contextPrefix = appContext ? `[Active app: ${appContext}] ` : "";
 
   if (
@@ -351,22 +362,51 @@ export async function runBrainTurn(opts: {
           : settings.provider === "gemini-cli"
             ? "gemini"
             : "claude";
-    const recent = history.slice(-6).map((m) => `${m.role === "user" ? "User" : "Visi"}: ${m.text}`).join("\n");
-    const fullPrompt = `${CLI_JSON_PROMPT}\n\n${recent}\n${contextPrefix}User: ${userText}`;
-    const res = await invokeHost<{ ok: boolean; stdout?: string; error?: string }>({
+    const fullPrompt =
+      cli === "antigravity"
+        ? `${CLI_JSON_PROMPT}\n${contextPrefix}User: ${userText}`
+        : `${CLI_JSON_PROMPT}\n\n${history
+            .slice(-6)
+            .map((m) => `${m.role === "user" ? "User" : "Visi"}: ${m.text}`)
+            .join("\n")}\n${contextPrefix}User: ${userText}`;
+    const modelArg =
+      cli === "antigravity"
+        ? settings.model.trim() || DEFAULT_MODELS["antigravity-cli"]
+        : settings.model.trim() || undefined;
+    const res = await invokeHost<{
+      ok: boolean;
+      stdout?: string;
+      error?: string;
+      elapsedMs?: number;
+      permission?: PermissionKind;
+    }>({
       type: "cliRun",
       cli,
       prompt: fullPrompt,
-      model: settings.model.trim() || undefined,
+      model: modelArg,
       includeScreen,
     });
-    if (!res.ok) throw new Error(res.error || `Gagal menjalankan ${cli}.`);
-    return parseCliOutput(res.stdout || "");
+    if (!res.ok) {
+      const errMsg = res.error || `Gagal menjalankan ${cli}.`;
+      if (res.permission === "screen" && !errMsg.startsWith("PERMISSION_SCREEN:")) {
+        throw new Error(`PERMISSION_SCREEN:${errMsg}`);
+      }
+      throw new Error(errMsg);
+    }
+    const parsed = parseCliOutput(res.stdout || "");
+    const elapsedMs =
+      typeof res.elapsedMs === "number" ? res.elapsedMs : Math.round(performance.now() - startedAt);
+    return { ...parsed, elapsedMs };
   }
 
   let screenshotBase64: string | null = null;
   if (includeScreen && (settings.provider === "openai" || settings.provider === "gemini" || settings.provider === "anthropic")) {
-    const cap = await invokeHost<{ ok: boolean; base64?: string }>({ type: "captureScreen" });
+    const cap = await invokeHost<{ ok: boolean; base64?: string; permission?: string; error?: string }>({
+      type: "captureScreen",
+    });
+    if (!cap.ok && cap.permission === "screen") {
+      throw new Error("PERMISSION_SCREEN:Izin Screen Recording dibutuhkan agar Visi bisa melihat layar.");
+    }
     if (cap.ok && cap.base64) screenshotBase64 = cap.base64;
   }
 
@@ -433,7 +473,7 @@ export async function runBrainTurn(opts: {
           .map((p: { text: string }) => p.text).join("").trim();
       }
     }
-    return { reply: reply || "(tersenyum)", expr, label };
+    return { reply: reply || "(tersenyum)", expr, label, elapsedMs: Math.round(performance.now() - startedAt) };
   }
 
   if (settings.provider === "openai" || settings.provider === "ollama") {
@@ -480,7 +520,7 @@ export async function runBrainTurn(opts: {
         if (follow.ok) reply = (JSON.parse(follow.body)?.choices?.[0]?.message?.content ?? "").trim();
       }
     }
-    return { reply: reply || "(mengangguk)", expr, label };
+    return { reply: reply || "(mengangguk)", expr, label, elapsedMs: Math.round(performance.now() - startedAt) };
   }
 
   if (settings.provider === "anthropic") {
@@ -519,7 +559,7 @@ export async function runBrainTurn(opts: {
         if (follow.ok) reply = (JSON.parse(follow.body)?.content ?? []).filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text).join("").trim();
       }
     }
-    return { reply: reply || "(berkedip)", expr, label };
+    return { reply: reply || "(berkedip)", expr, label, elapsedMs: Math.round(performance.now() - startedAt) };
   }
 
   return { reply: "Provider belum didukung." };

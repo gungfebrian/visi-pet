@@ -463,13 +463,13 @@ final class AudioVoiceEngine: NSObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 guard authStatus == .authorized else {
-                    self.onSttEvent?(["listening": false, "error": "Izinkan Speech Recognition di System Settings → Privacy."])
+                    self.onSttEvent?(["listening": false, "permission": "speech", "error": "Izin Speech Recognition dibutuhkan untuk transkripsi suara."])
                     return
                 }
                 AVCaptureDevice.requestAccess(for: .audio) { micGranted in
                     DispatchQueue.main.async {
                         guard micGranted else {
-                            self.onSttEvent?(["listening": false, "error": "Izinkan Mikrofon di System Settings → Privacy."])
+                            self.onSttEvent?(["listening": false, "permission": "microphone", "error": "Izin Mikrofon dibutuhkan untuk perintah suara."])
                             return
                         }
                         self.beginRecognition(locale: locale)

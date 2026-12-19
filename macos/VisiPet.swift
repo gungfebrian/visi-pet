@@ -2,6 +2,8 @@ import Cocoa
 import WebKit
 import Network
 import Carbon
+import AVFoundation
+import Speech
 
 final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { false }
@@ -76,6 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         startLocalServerAndLoad()
         startGlobalGazeTimer()
+        // Pre-warm persistent Antigravity CLI worker silently so the first chat turn is ~2s instead of 7s+
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+            CliBridge.warmAntigravity()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -86,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
         voiceEngine.shutdownLocalWorker()
+        CliBridge.resetAntigravityWorker(rewarm: false)
         httpListener?.cancel()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
         if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk) }
@@ -813,7 +820,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let id = (body["id"] as? String) ?? ""
             CliBridge.captureScreenBase64 { [weak self] ok, base64, path, err in
                 if let p = path { try? FileManager.default.removeItem(atPath: p) }
-                self?.resolveProxy(on: senderWebView, id: id, payload: ["ok": ok, "base64": base64 ?? "", "error": err ?? NSNull()])
+                let needsScreen = !ok && !CGPreflightScreenCaptureAccess()
+                self?.resolveProxy(
+                    on: senderWebView,
+                    id: id,
+                    payload: [
+                        "ok": ok,
+                        "base64": base64 ?? "",
+                        "permission": needsScreen ? "screen" : NSNull(),
+                        "error": err ?? NSNull()
+                    ]
+                )
+            }
+        case "getPermissions":
+            let id = (body["id"] as? String) ?? ""
+            resolveProxy(on: senderWebView, id: id, payload: [
+                "ok": true,
+                "permissions": permissionsDict(),
+                "agyWarm": CliBridge.isAntigravityWarm()
+            ])
+        case "openSystemSettings":
+            let pane = (body["pane"] as? String) ?? "screen"
+            openSystemSettingsPane(pane)
+        case "openURL":
+            if let raw = body["url"] as? String,
+               let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "https" || (scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost"))) {
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+        case "switchAccount":
+            let provider = (body["provider"] as? String) ?? "antigravity"
+            CliBridge.switchAccount(provider: provider)
+        case "warmBrain":
+            let model = (body["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            CliBridge.warmAntigravity(model: (model?.isEmpty == false) ? model : nil)
+        case "runPerfHarness":
+            let id = (body["id"] as? String) ?? ""
+            let reqModel = (body["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effModel = (reqModel?.isEmpty == false) ? reqModel! : CliBridge.defaultAntigravityModel
+            let wasWarm = CliBridge.isAntigravityWarm()
+            let pingPrompt = "Output ONLY JSON: {\"reply\":\"OK\",\"pleasure\":0.7,\"arousal\":0.3,\"dominance\":0.2,\"gesture\":\"soft-nod\"}"
+            CliBridge.runCliTimed(cli: "antigravity", prompt: pingPrompt, model: effModel, includeScreen: false) { [weak self] ok, _, err, ms in
+                self?.resolveProxy(
+                    on: senderWebView,
+                    id: id,
+                    payload: [
+                        "ok": ok,
+                        "elapsedMs": ms,
+                        "model": effModel,
+                        "wasWarm": wasWarm,
+                        "agyWarm": CliBridge.isAntigravityWarm(),
+                        "error": err ?? NSNull()
+                    ]
+                )
             }
         case "getUsage":
             let id = (body["id"] as? String) ?? ""
@@ -834,6 +894,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     "localVoices": AudioVoiceEngine.localVoiceAvailability(),
                     "hooksInstalled": CliBridge.antigravityHooksInstalled(),
                     "launchAtLogin": UsageAndSystemBridge.isLaunchAtLoginEnabled(),
+                    "permissions": permissionsDict(),
+                    "agyWarm": CliBridge.isAntigravityWarm(),
                     "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
                     "liquidGlass": isLiquidGlass,
                     "voices": voiceEngine.availableAppleVoices()
@@ -916,6 +978,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         task.resume()
     }
 
+    private func permissionsDict() -> [String: Bool] {
+        [
+            "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "speech": SFSpeechRecognizer.authorizationStatus() == .authorized,
+            "screen": CGPreflightScreenCaptureAccess()
+        ]
+    }
+
+    private func openSystemSettingsPane(_ pane: String) {
+        if pane == "screen" {
+            // Ensure VisiPet appears in Screen Recording list before opening System Settings
+            CGRequestScreenCaptureAccess()
+        }
+        let urlStr: String
+        switch pane {
+        case "screen":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case "microphone":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        case "speech":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+        case "accessibility":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        case "automation":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+        case "login":
+            urlStr = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        default:
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy"
+        }
+        if let url = URL(string: urlStr) {
+            DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        }
+    }
+
     private func handleCliRun(_ body: [String: Any], targetWebView: WKWebView) {
         let id = (body["id"] as? String) ?? ""
         let cli = (body["cli"] as? String) ?? "codex"
@@ -923,8 +1020,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let model = body["model"] as? String
         let includeScreen = (body["includeScreen"] as? Bool) ?? false
 
-        CliBridge.runCli(cli: cli, prompt: prompt, model: model, includeScreen: includeScreen) { [weak self] ok, out, err in
-            self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": ok, "stdout": out, "error": err ?? NSNull()])
+        CliBridge.runCliTimed(cli: cli, prompt: prompt, model: model, includeScreen: includeScreen) { [weak self] ok, out, err, elapsedMs in
+            let needsScreen = (err ?? "").hasPrefix("PERMISSION_SCREEN:")
+            self?.resolveProxy(
+                on: targetWebView,
+                id: id,
+                payload: [
+                    "ok": ok,
+                    "stdout": out,
+                    "elapsedMs": elapsedMs,
+                    "permission": needsScreen ? "screen" : NSNull(),
+                    "error": err ?? NSNull()
+                ]
+            )
         }
     }
 
@@ -1245,6 +1353,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
+        if method == "GET" && path == "/harness" {
+            let wasWarm = CliBridge.isAntigravityWarm()
+            let effModel = CliBridge.defaultAntigravityModel
+            let pingPrompt = "Output ONLY JSON: {\"reply\":\"OK\",\"pleasure\":0.7,\"arousal\":0.3,\"dominance\":0.2,\"gesture\":\"soft-nod\"}"
+            CliBridge.runCliTimed(cli: "antigravity", prompt: pingPrompt, model: effModel, includeScreen: false) { [weak self] ok, out, err, ms in
+                let payload: [String: Any] = [
+                    "ok": ok,
+                    "model": effModel,
+                    "wasWarm": wasWarm,
+                    "agyWarm": CliBridge.isAntigravityWarm(),
+                    "elapsedMs": ms,
+                    "reply": out,
+                    "error": err ?? NSNull()
+                ]
+                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false}".utf8)
+                self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
+            }
+            return
+        }
+
         if method == "GET" && path == "/status" {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -1253,7 +1381,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     self.glassWebView.evaluateJavaScript("typeof window.__glassEvent === 'function'") { glassRes, _ in
                         let petStr = (petRes as? String) ?? "{}"
                         let glassReady = (glassRes as? Bool) ?? false
-                        let combined = "{\"pet\":\(petStr),\"glassReady\":\(glassReady ? "true" : "false"),\"hooksInstalled\":\(CliBridge.antigravityHooksInstalled() ? "true" : "false"),\"launchAtLogin\":\(UsageAndSystemBridge.isLaunchAtLoginEnabled() ? "true" : "false")}"
+                        let perms = self.permissionsDict()
+                        let permsStr = "{\"microphone\":\(perms["microphone"] == true ? "true" : "false"),\"speech\":\(perms["speech"] == true ? "true" : "false"),\"screen\":\(perms["screen"] == true ? "true" : "false")}"
+                        let combined = "{\"pet\":\(petStr),\"glassReady\":\(glassReady ? "true" : "false"),\"hooksInstalled\":\(CliBridge.antigravityHooksInstalled() ? "true" : "false"),\"launchAtLogin\":\(UsageAndSystemBridge.isLaunchAtLoginEnabled() ? "true" : "false"),\"agyWarm\":\(CliBridge.isAntigravityWarm() ? "true" : "false"),\"permissions\":\(permsStr)}"
                         self.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data(combined.utf8))
                     }
                 }
