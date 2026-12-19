@@ -52,6 +52,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var appResignObserver: NSObjectProtocol?
     private let serverPort: UInt16 = 4789
 
+    private struct SyncedVoicePrefs {
+        var personaId: String = "visi"
+        var engine: String = "piper"
+        var fx: String = "none"
+        var appleVoice: String = "Damayanti"
+        var appleRateWpm: Int = 185
+        var omniInstruct: String = "warm friendly natural voice"
+        var refAudio: String = ""
+        var refText: String = ""
+        var language: String = "id"
+        var openaiVoice: String = "coral"
+        var openaiModel: String = "gpt-4o-mini-tts"
+        var openaiKey: String = ""
+        var autoSpeak: Bool = true
+    }
+
+    private var voicePrefs = SyncedVoicePrefs()
     private let voiceEngine = AudioVoiceEngine()
     private let behaviorEngine = WindowBehaviorEngine()
     private let studyEngine = StudyEngine()
@@ -378,12 +395,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.start()
     }
 
+    private func formatPersonaAnnouncement(
+        kind: String,
+        track: String = "",
+        minutes: Int = 0,
+        breakMin: Int = 0,
+        label: String = ""
+    ) -> String {
+        let p = voicePrefs.personaId.lowercased()
+        let isSleepAlarm = label.lowercased().contains("sleep") || label.lowercased().contains("tidur")
+
+        switch kind {
+        case "studyComplete":
+            switch p {
+            case "rocky":
+                return breakMin > 0
+                    ? "Amaze! Amaze! Amaze! \(track) block done, \(minutes) minutes! Good, good, good, Gung! Now rest \(breakMin) minutes! Fist my bump!"
+                    : "Amaze! Amaze! Amaze! \(track) block done, \(minutes) minutes! Cool, cool, cool, Gung! Fist my bump!"
+            case "jarvis":
+                return breakMin > 0
+                    ? "Splendid work, Gung. \(minutes) verified minutes on \(track) logged. I recommend a \(breakMin)-minute recalibration."
+                    : "Splendid work, Gung. \(minutes) verified minutes on \(track) logged."
+            case "tars":
+                return breakMin > 0
+                    ? "Humor setting seventy-five percent, Gung. \(minutes) minutes on \(track) complete. Take your \(breakMin)-minute break before your brain throws a segfault."
+                    : "\(minutes) minutes on \(track) locked in, Gung. Solid execution."
+            case "baymax":
+                return breakMin > 0
+                    ? "Well done, Gung. \(minutes) focused minutes on \(track) recorded. Please stretch, hydrate, and rest for \(breakMin) minutes."
+                    : "Well done, Gung. \(minutes) focused minutes on \(track) recorded. Please take a gentle breath."
+            case "coach":
+                return breakMin > 0
+                    ? "Block locked in, Gung. \(minutes) net minutes on \(track). Copy your Notion log and take \(breakMin) minutes."
+                    : "Block locked in, Gung. \(minutes) net minutes on \(track). Log your evidence in Notion."
+            default:
+                return breakMin > 0
+                    ? "Blok \(track) selesai, \(minutes) menit fokus tercatat. Istirahat \(breakMin) menit ya Gung."
+                    : "Blok \(track) selesai, \(minutes) menit fokus tercatat. Istirahat sebentar ya Gung."
+            }
+
+        case "breakComplete":
+            switch p {
+            case "rocky":
+                return "Break finished! Cool, cool, cool! Question? Ready to engineer again, Gung? Yes, yes, yes!"
+            case "jarvis":
+                return "Break complete, Gung. All systems are standing by whenever you wish to resume."
+            case "tars":
+                return "Break is over, Gung. Ready when you are. Honesty setting ninety percent."
+            case "baymax":
+                return "Your break is complete, Gung. Resume gently whenever your energy feels steady."
+            case "coach":
+                return "Break is up, Gung. Back to one clear objective, notes closed."
+            default:
+                return "Istirahat selesai, siap lanjut kapan pun kamu mau, Gung."
+            }
+
+        case "alarm":
+            switch p {
+            case "rocky":
+                return isSleepAlarm
+                    ? "Sleep Guard, Gung! Wait... humans need seven to eight hours sleep, question? Yes, yes, yes! You sleep now, I watch!"
+                    : "Alarm! Alarm! Alarm! \(label), Gung! Time now, yes, yes, yes!"
+            case "jarvis":
+                return isSleepAlarm
+                    ? "Pardon the interruption, Gung. It is time to protect your seven to eight hours of sleep."
+                    : "Pardon the interruption, Gung. Scheduled alert: \(label)."
+            case "tars":
+                return isSleepAlarm
+                    ? "Sleep Guard active, Gung. Honesty ninety percent: late-night heroics cost tomorrow's DSA recall. Time for bed."
+                    : "Alert, Gung: \(label). Honesty ninety percent, do not ignore this one."
+            case "baymax":
+                return isSleepAlarm
+                    ? "Hello Gung. It is time for your Sleep Guard. Seven to eight hours of sleep will recharge your mind and body."
+                    : "Gentle reminder, Gung: \(label)."
+            case "coach":
+                return isSleepAlarm
+                    ? "Sleep Guard, Gung. Protect recovery so tomorrow's deep-work blocks stay sharp."
+                    : "Time check, Gung: \(label). Execute on schedule."
+            default:
+                return isSleepAlarm
+                    ? "Sleep Guard aktif, Gung. Waktunya jaga tidur tujuh sampai delapan jam ya."
+                    : "Alarm: \(label)."
+            }
+
+        default:
+            return label
+        }
+    }
+
     private func speakAnnouncement(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, voicePrefs.autoSpeak else { return }
         let local = AudioVoiceEngine.localVoiceAvailability()
-        if local["piper"] == true {
-            voiceEngine.speakLocalNeural(engineName: "piper", text: text, language: "id", instruct: "")
+        let fx = voicePrefs.fx
+        let useClone = !voicePrefs.refAudio.isEmpty && local["omnivoice"] == true
+        let eng = useClone ? "omnivoice" : voicePrefs.engine
+
+        if eng == "openai" && !voicePrefs.openaiKey.isEmpty {
+            voiceEngine.speakOpenAI(
+                text: trimmed,
+                apiKey: voicePrefs.openaiKey,
+                voice: voicePrefs.openaiVoice,
+                model: voicePrefs.openaiModel,
+                fx: fx
+            )
+        } else if (eng == "piper" && local["piper"] == true) || (eng == "omnivoice" && local["omnivoice"] == true) {
+            voiceEngine.speakLocalNeural(
+                engineName: eng,
+                text: trimmed,
+                language: voicePrefs.language,
+                instruct: voicePrefs.omniInstruct,
+                fx: fx,
+                refAudio: voicePrefs.refAudio,
+                refText: voicePrefs.refText
+            )
         } else {
-            voiceEngine.speakApple(text: text, voiceName: "Damayanti", rateWpm: 185)
+            voiceEngine.speakApple(
+                text: trimmed,
+                voiceName: voicePrefs.appleVoice,
+                rateWpm: voicePrefs.appleRateWpm,
+                fx: fx
+            )
         }
     }
 
@@ -440,9 +572,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 "pillDuration": 5500
             ])
             self.sendGlassEvent(["type": "focusState", "active": false])
-            let spoken = breakMin > 0
-                ? "Blok \(record.track) selesai, \(record.netStudyMin) menit fokus tercatat. Istirahat \(breakMin) menit ya Gung."
-                : "Blok \(record.track) selesai, \(record.netStudyMin) menit fokus tercatat. Istirahat sebentar ya Gung."
+            let spoken = self.formatPersonaAnnouncement(
+                kind: "studyComplete",
+                track: record.track,
+                minutes: record.netStudyMin,
+                breakMin: breakMin
+            )
             self.speakAnnouncement(spoken)
         }
         studyEngine.onBreakComplete = { [weak self] _ in
@@ -456,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 "pill": "Istirahat selesai",
                 "pillDuration": 4500
             ])
-            self.speakAnnouncement("Istirahat selesai, siap lanjut kapan pun kamu mau.")
+            self.speakAnnouncement(self.formatPersonaAnnouncement(kind: "breakComplete"))
         }
         studyEngine.onAlarmFired = { [weak self] alarm in
             guard let self = self else { return }
@@ -483,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     "minute": alarm.minute
                 ]
             ])
-            self.speakAnnouncement("Alarm: \(alarm.label).")
+            self.speakAnnouncement(self.formatPersonaAnnouncement(kind: "alarm", label: alarm.label))
         }
         updateStudyMenuBar(from: studyEngine.snapshotDict())
     }
@@ -631,8 +766,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             }
                         }
                         if let personaId = res.setPersonaId {
+                            self.voicePrefs.personaId = personaId
+                            self.sendPetCommand(["personaId": personaId])
                             self.sendGlassEvent(["type": "personaChanged", "personaId": personaId])
                         }
+                        let stylized = VoiceCommandRouter.stylizeReply(
+                            finalReply,
+                            personaId: self.voicePrefs.personaId,
+                            alreadyStyled: res.setPersonaId != nil
+                        )
                         if res.snooze {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
                                 self?.toggleSnooze()
@@ -641,7 +783,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         self.resolveProxy(on: senderWebView, id: id, payload: [
                             "ok": true,
                             "handled": true,
-                            "reply": finalReply,
+                            "reply": stylized,
                             "personaId": res.setPersonaId ?? NSNull()
                         ])
                     } else {
@@ -787,6 +929,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let id = body["id"] as? String {
                 resolveProxy(on: senderWebView, id: id, payload: ["ok": true])
             }
+        case "syncVoicePrefs":
+            if let p = body["personaId"] as? String { voicePrefs.personaId = p }
+            if let e = body["engine"] as? String { voicePrefs.engine = e }
+            if let f = body["fx"] as? String { voicePrefs.fx = f }
+            if let v = body["appleVoice"] as? String { voicePrefs.appleVoice = v }
+            if let r = intVal(body["appleRateWpm"]) { voicePrefs.appleRateWpm = r }
+            if let i = body["omniInstruct"] as? String { voicePrefs.omniInstruct = i }
+            if let ra = body["refAudio"] as? String { voicePrefs.refAudio = ra }
+            if let rt = body["refText"] as? String { voicePrefs.refText = rt }
+            if let l = body["language"] as? String { voicePrefs.language = l }
+            if let ov = body["openaiVoice"] as? String { voicePrefs.openaiVoice = ov }
+            if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
+            if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
+            if let a = body["autoSpeak"] as? Bool { voicePrefs.autoSpeak = a }
+            sendPetCommand(["personaId": voicePrefs.personaId])
         case "speak":
             let engineName = (body["engine"] as? String) ?? "piper"
             let text = (body["text"] as? String) ?? ""

@@ -37,6 +37,7 @@ import {
   loadCustomPersonas,
   resolvePersona,
   saveCustomPersonas,
+  shapeSpokenDelivery,
   type VoicePersona,
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
@@ -407,6 +408,44 @@ export function GlassPanelApp() {
     });
   }
 
+  // Sync active voice & persona prefs to Swift so study announcements, alarms, voice commands, and speaking choreography ALWAYS match!
+  useEffect(() => {
+    const persona = resolvePersona(settings.voicePersonaId, customPersonas);
+    const lang = settings.sttLocale.startsWith("id") ? "id" : "en";
+    const openaiKey =
+      settings.openaiTtsKey.trim() || (settings.provider === "openai" ? settings.apiKey.trim() : "");
+    postHost({
+      type: "syncVoicePrefs",
+      personaId: persona.id,
+      engine: settings.voiceEngine,
+      fx: persona.voiceFx || "none",
+      appleVoice: persona.appleVoice || settings.appleVoiceName,
+      appleRateWpm: persona.appleRateWpm ?? settings.appleRateWpm,
+      omniInstruct: persona.omniInstruct || settings.omniInstruct,
+      refAudio: persona.refAudioPath || "",
+      refText: persona.refText || "",
+      language: lang,
+      openaiVoice: persona.openaiVoice || settings.openaiVoice,
+      openaiModel: settings.openaiTtsModel,
+      openaiKey,
+      autoSpeak: settings.autoSpeak,
+    });
+  }, [
+    settings.voicePersonaId,
+    settings.voiceEngine,
+    settings.appleVoiceName,
+    settings.appleRateWpm,
+    settings.omniInstruct,
+    settings.sttLocale,
+    settings.openaiVoice,
+    settings.openaiTtsModel,
+    settings.openaiTtsKey,
+    settings.apiKey,
+    settings.provider,
+    settings.autoSpeak,
+    customPersonas,
+  ]);
+
   // Initial system info + usage load + auto-connect Antigravity login when available
   useEffect(() => {
     invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }).then((info) => {
@@ -527,9 +566,9 @@ export function GlassPanelApp() {
 
   function speakText(text: string, expr?: ExpressionCommand, overridePersona?: VoicePersona) {
     const s = settingsRef.current;
-    const clean = text.replace(/[*_`#]/g, "").slice(0, 500).trim();
-    if (!clean) return;
     const persona = overridePersona ?? resolvePersona(s.voicePersonaId, customPersonasRef.current);
+    const clean = shapeSpokenDelivery(text, persona);
+    if (!clean) return;
     const lang = s.sttLocale.startsWith("id") ? "id" : "en";
     const openaiKey = s.openaiTtsKey.trim() || (s.provider === "openai" ? s.apiKey.trim() : "");
     const fx = persona.voiceFx || "none";
@@ -568,6 +607,24 @@ export function GlassPanelApp() {
         fx,
       });
     }
+  }
+
+  function buildLiveContext(): string {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const late = now.getHours() >= 23 || now.getHours() < 5;
+    const parts = [`Time: ${hh}:${mm}${late ? " (late-night sleep guard)" : ""}`];
+    if (study.active) {
+      const remMin = Math.max(1, Math.ceil(study.active.remainingSec / 60));
+      parts.push(`Active ${study.active.phase}: ${study.active.track} (${remMin}m left)`);
+    } else if (study.todayNetMin > 0) {
+      parts.push(`Study today: ${study.todayNetMin}m (${study.streakDays}d streak)`);
+    }
+    if (usage.github?.available) {
+      parts.push(`GitHub today: ${usage.github.todayCommits ?? 0} commits (${usage.github.streakDays ?? 0}d streak)`);
+    }
+    return parts.join(" | ");
   }
 
   async function submitPrompt(rawText?: string) {
@@ -619,6 +676,7 @@ export function GlassPanelApp() {
         settings: settingsRef.current,
         includeScreen: useScreen,
         appContext: activeApp,
+        liveContext: buildLiveContext(),
         persona: activePersona,
       });
       if (turnSeqRef.current !== mySeq) return;

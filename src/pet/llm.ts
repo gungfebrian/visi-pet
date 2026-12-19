@@ -355,9 +355,10 @@ export async function runBrainTurn(opts: {
   settings: AppSettings;
   includeScreen: boolean;
   appContext?: string;
+  liveContext?: string;
   persona?: VoicePersona;
 }): Promise<{ reply: string; expr?: ExpressionCommand; label?: string; elapsedMs?: number }> {
-  const { userText, history, settings, includeScreen, appContext } = opts;
+  const { userText, history, settings, includeScreen, appContext, liveContext } = opts;
   const persona = opts.persona ?? resolvePersona(settings.voicePersonaId);
 
   if (settings.provider === "local") {
@@ -366,7 +367,8 @@ export async function runBrainTurn(opts: {
   }
 
   const startedAt = performance.now();
-  const contextPrefix = appContext ? `[Active app: ${appContext}] ` : "";
+  const ctxParts = [appContext ? `App: ${appContext}` : "", liveContext || ""].filter(Boolean);
+  const contextPrefix = ctxParts.length > 0 ? `[${ctxParts.join(" | ")}] ` : "";
   const sysPrompt = buildSystemPrompt(persona);
   const cliPrompt = buildCliPrompt(persona);
 

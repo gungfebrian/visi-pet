@@ -52,6 +52,7 @@ function readSavedBootPrefs(): {
   ballWhileWorking: boolean;
   hueTurn: number;
   tint: string;
+  personaId: string;
 } {
   try {
     const raw = localStorage.getItem("visipet_v3_settings");
@@ -66,6 +67,7 @@ function readSavedBootPrefs(): {
         ballWhileWorking: s.ballWhileWorking ?? true,
         hueTurn: typeof s.hueTurn === "number" ? s.hueTurn : 0,
         tint: typeof s.tint === "string" ? s.tint : "",
+        personaId: typeof s.voicePersonaId === "string" ? s.voicePersonaId : "visi",
       };
     }
   } catch {
@@ -80,8 +82,51 @@ function readSavedBootPrefs(): {
     ballWhileWorking: true,
     hueTurn: 0,
     tint: "",
+    personaId: "visi",
   };
 }
+
+// Expressive mid-speech body-language choreography per persona (fires organic accents while speaking!)
+const SPEAK_CHOREOGRAPHY: Record<
+  string,
+  { intervalMs: number; opener: AccentName; accents: AccentName[]; aura?: FeelingName }
+> = {
+  rocky: {
+    intervalMs: 1250,
+    opener: "up-nod",
+    accents: ["up-nod", "tilt", "up-nod", "glance", "take"],
+    aura: "delighted",
+  },
+  jarvis: {
+    intervalMs: 2100,
+    opener: "soft-nod",
+    accents: ["soft-nod", "lean-in", "soft-nod"],
+    aura: "calm",
+  },
+  tars: {
+    intervalMs: 2200,
+    opener: "tilt",
+    accents: ["tilt", "glance", "soft-nod"],
+  },
+  baymax: {
+    intervalMs: 2350,
+    opener: "soft-nod",
+    accents: ["soft-nod", "lean-in"],
+    aura: "warm",
+  },
+  coach: {
+    intervalMs: 1550,
+    opener: "hard-nod",
+    accents: ["hard-nod", "lean-in", "up-nod"],
+    aura: "curious",
+  },
+  visi: {
+    intervalMs: 1800,
+    opener: "soft-nod",
+    accents: ["soft-nod", "tilt", "up-nod"],
+    aura: "warm",
+  },
+};
 
 function buildStore(
   opts: {
@@ -161,6 +206,9 @@ export function PetStage() {
   const petSizeRef = useRef(boot.petSize);
   const framingRef = useRef(framing);
   const pillRef = useRef(pill);
+  const personaIdRef = useRef(boot.personaId);
+  const speakChoreoTimerRef = useRef<number | null>(null);
+  const speakChoreoStepRef = useRef(0);
   const lastActivityAtRef = useRef(Date.now());
   const sleepingRef = useRef(false);
   const appAdaptiveRef = useRef(boot.appAdaptive);
@@ -390,6 +438,9 @@ export function PetStage() {
 
       try {
         if (typeof cmd.size === "number") petSizeRef.current = cmd.size;
+        if (typeof cmd.personaId === "string" && cmd.personaId.trim()) {
+          personaIdRef.current = cmd.personaId.trim().toLowerCase();
+        }
         if (cmd.framing === "bust" || cmd.framing === "face") setFraming(cmd.framing);
         if (typeof cmd.still === "boolean") setStill(cmd.still);
         if (typeof cmd.aliveEnabled === "boolean") setAliveEnabled(cmd.aliveEnabled);
@@ -424,8 +475,27 @@ export function PetStage() {
         }
 
         if (typeof cmd.speechActive === "boolean") {
+          if (speakChoreoTimerRef.current) {
+            window.clearInterval(speakChoreoTimerRef.current);
+            speakChoreoTimerRef.current = null;
+          }
           if (cmd.speechActive) {
+            if (v.state.form !== "figure") v.form("figure");
             v.speak();
+            const choreo = SPEAK_CHOREOGRAPHY[personaIdRef.current] ?? SPEAK_CHOREOGRAPHY.visi;
+            speakChoreoStepRef.current = 0;
+            v.accent(choreo.opener);
+            if (choreo.aura && !v.state.feeling) {
+              v.feel(choreo.aura, { hold: 2.6, over: 0.35 });
+            }
+            speakChoreoTimerRef.current = window.setInterval(() => {
+              const curr = visiRef.current;
+              if (curr.state.activity !== "speaking" || curr.state.form !== "figure") return;
+              const c = SPEAK_CHOREOGRAPHY[personaIdRef.current] ?? SPEAK_CHOREOGRAPHY.visi;
+              const pick = c.accents[speakChoreoStepRef.current % c.accents.length];
+              speakChoreoStepRef.current += 1;
+              curr.accent(pick);
+            }, choreo.intervalMs);
           } else {
             v.voice(null);
             if (v.state.activity === "speaking") v.idle();

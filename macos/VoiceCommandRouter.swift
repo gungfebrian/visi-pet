@@ -403,6 +403,53 @@ enum VoiceCommandRouter {
         return nil
     }
 
+    // Infuses instant local command replies with the user's active Voice Persona personality!
+    static func stylizeReply(_ base: String, personaId: String, alreadyStyled: Bool = false) -> String {
+        let clean = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !alreadyStyled else { return clean }
+        let hour = Calendar.current.component(.hour, from: Date())
+        let isLate = hour >= 23 || hour < 5
+
+        switch personaId.lowercased() {
+        case "rocky":
+            let low = clean.lowercased()
+            if low.contains("tidak ditemukan") || low.contains("gagal") {
+                return "Bad bad bad! \(clean) Wait... think think think, Gung!"
+            }
+            if low.contains("fokus") || low.contains("belajar") || low.contains("dimulai") {
+                return "Amaze! \(clean) Work work work, Gung! Good good good! Fist my bump!"
+            }
+            if low.contains("commit") || low.contains("streak") || low.contains("github") {
+                return "Amaze! Amaze! \(clean) Cool cool cool, Gung! Fist my bump!"
+            }
+            if low.contains("jam ") && isLate {
+                return "\(clean) Wait... late now, Gung! Question? Humans need sleep, yes yes yes?"
+            }
+            return "Cool cool cool! \(clean) Good good good, Gung!"
+
+        case "jarvis":
+            if isLate && clean.lowercased().contains("jam ") {
+                return "\(clean) Might I remind you that seven to eight hours of sleep keeps performance optimal, Gung."
+            }
+            return "Certainly, Gung. \(clean)"
+
+        case "tars":
+            if isLate && clean.lowercased().contains("jam ") {
+                return "\(clean) Honesty setting ninety percent: you should consider sleeping soon, Gung."
+            }
+            return "Roger that, Gung. \(clean)"
+
+        case "baymax":
+            return "Of course, Gung. \(clean)"
+
+        case "coach":
+            return "\(clean) Stay sharp, Gung."
+
+        default:
+            return clean
+        }
+    }
+
     private static func extractFirstInt(in text: String) -> Int? {
         guard let match = text.range(of: "\\d+", options: .regularExpression) else { return nil }
         return Int(text[match])

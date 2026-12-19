@@ -158,6 +158,28 @@ export function resolvePersona(id: string | undefined, customs?: VoicePersona[])
   return all.find((p) => p.id === id) ?? BUILTIN_PERSONAS[0];
 }
 
+// Shapes spoken TTS delivery with theatrical persona pacing (e.g. Rocky's iconic Project Hail Mary beats!)
+export function shapeSpokenDelivery(text: string, persona: VoicePersona): string {
+  let out = text.replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim();
+  if (!out) return "";
+
+  if (persona.id === "rocky" || persona.voiceFx === "rocky") {
+    // Give TTS clear rhythmic staccato beats on Rocky's repeated words & questions
+    out = out
+      .replace(/\b(cool|good|yes|happy|bad|fast|work|think|amaze|bagus|keren|mantap)\s+\1\s+\1\b/gi, "$1, $1, $1")
+      .replace(/\b(cool|good|yes|happy|bad|think|amaze)\s+\1\b/gi, "$1, $1")
+      .replace(/\bQuestion\?/gi, "Question? ...")
+      .replace(/Amaze!\s*Amaze!\s*Amaze!/gi, "Amaze! ... Amaze! ... Amaze!")
+      .replace(/Fist my bump!?/gi, "... Fist my bump!");
+  } else if (persona.id === "tars" || persona.voiceFx === "tars") {
+    out = out.replace(/(\bHumor\b|\bHonesty\b)/gi, "... $1");
+  } else if (persona.id === "baymax" || persona.voiceFx === "baymax") {
+    out = out.replace(/\. /g, "... ");
+  }
+
+  return out.slice(0, 500).trim();
+}
+
 export function parseImportedPersonaJson(raw: string): VoicePersona | null {
   try {
     const obj = JSON.parse(raw.trim());
