@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var focusTimer: Timer?
     private var httpListener: NWListener?
     private var hotKeyRef: EventHotKeyRef?
+    private var voiceHotKeyRef: EventHotKeyRef?
     private var appResignObserver: NSObjectProtocol?
     private let serverPort: UInt16 = 4789
 
@@ -80,16 +81,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         voiceEngine.shutdownLocalWorker()
         httpListener?.cancel()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
+        if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk) }
     }
 
-    // Zero-permission global hotkey: Control + Option + V toggles Liquid Glass panel from any app!
+    // Zero-permission global hotkeys:
+    //   Control + Option + V -> Toggle Liquid Glass panel
+    //   Control + Option + M -> Instant Voice Command (listen immediately from any app!)
     private func registerGlobalHotkey() {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, _ -> OSStatus in
+            { _, event, _ -> OSStatus in
+                var hkID = EventHotKeyID()
+                GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hkID
+                )
                 DispatchQueue.main.async {
-                    AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
+                    if hkID.id == 2 {
+                        AppDelegate.sharedDelegate?.triggerVoiceHotkey()
+                    } else {
+                        AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
+                    }
                 }
                 return noErr
             },
@@ -98,13 +116,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             nil,
             nil
         )
-        let hotKeyID = EventHotKeyID(signature: OSType(0x56495349), id: 1) // 'VISI'
-        // kVK_ANSI_V = 9, controlKey | optionKey
-        RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let toggleID = EventHotKeyID(signature: OSType(0x56495349), id: 1)
+        RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), toggleID, GetApplicationEventTarget(), 0, &hotKeyRef)
+
+        let voiceID = EventHotKeyID(signature: OSType(0x56495349), id: 2)
+        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), voiceID, GetApplicationEventTarget(), 0, &voiceHotKeyRef)
     }
 
     private func toggleGlassFromHotkey() {
         setGlassOpen(!isGlassOpen)
+    }
+
+    private func triggerVoiceHotkey() {
+        if !isGlassOpen { setGlassOpen(true, tab: "chat") }
+        sendGlassEvent(["type": "toggleVoiceHotkey"])
     }
 
     // Standard hidden Edit menu so Cmd+C / Cmd+V / Cmd+X / Cmd+A work inside WKWebView inputs.
@@ -221,13 +246,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var x = onRightHalf ? (petFrame.maxX - glassSize.width) : petFrame.minX
         var y: CGFloat
 
-        // Never overlap Visi: open cleanly ABOVE if room exists, else BELOW, else BESIDE!
-        if petFrame.maxY + 10 + glassSize.height <= screen.maxY - 8 {
-            y = petFrame.maxY + 10
-        } else if petFrame.minY - 10 - glassSize.height >= screen.minY + 8 {
-            y = petFrame.minY - glassSize.height - 10
+        // Snug, balanced placement right above Visi (accounting for 28pt pill space) without overlapping head
+        if petFrame.maxY - 12 + glassSize.height <= screen.maxY - 8 {
+            y = petFrame.maxY - 12
+        } else if petFrame.minY - 8 - glassSize.height >= screen.minY + 8 {
+            y = petFrame.minY - glassSize.height - 8
         } else {
-            x = onRightHalf ? (petFrame.minX - glassSize.width - 12) : (petFrame.maxX + 12)
+            x = onRightHalf ? (petFrame.minX - glassSize.width - 10) : (petFrame.maxX + 10)
             y = petFrame.midY - glassSize.height * 0.5
         }
 
@@ -386,8 +411,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let px = body["size"] as? Double {
                 userPetSize = CGFloat(max(110, min(300, px)))
                 if behaviorEngine.config.moveMode != "perch" {
-                    resizePet(to: userPetSize)
+                    // Keep GlassPanel rock-steady while user drags the Size slider!
+                    resizePet(to: userPetSize, repositionGlass: false)
                 }
+            }
+        case "voiceCommand":
+            let id = (body["id"] as? String) ?? ""
+            let text = (body["text"] as? String) ?? ""
+            if let res = VoiceCommandRouter.tryHandle(text) {
+                if let cmd = res.visiCmd {
+                    if let g = cmd["gazeMode"] as? String {
+                        var next = behaviorEngine.config
+                        next.gazeMode = g
+                        behaviorEngine.applyConfig(next)
+                        sendGlassEvent(["type": "gazeModeChanged", "gazeMode": g])
+                    }
+                    sendPetCommand(cmd)
+                }
+                if let tab = res.openTab { sendGlassEvent(["type": "setTab", "tab": tab]) }
+                if let mins = res.startFocusMinutes { startFocusSession(minutes: mins) }
+                if res.stopFocus { stopFocusSession() }
+                if res.snooze {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                        self?.toggleSnooze()
+                    }
+                }
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": res.reply])
+            } else {
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
             }
         case "setBehavior":
             if let cfg = body["config"] as? [String: Any] {
@@ -507,14 +558,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         sendGlassEvent(["type": "focusState", "active": false])
     }
 
-    private func resizePet(to px: CGFloat) {
+    private func resizePet(to px: CGFloat, repositionGlass: Bool = true) {
         petSize = px
         let old = petPanel.frame
         let nextSize = petWindowSize()
-        let nextOrigin = NSPoint(x: old.maxX - nextSize.width, y: old.minY)
+        // Anchor around center X & bottom Y so Visi shrinks/grows IN PLACE without sliding across screen!
+        let nextOrigin = NSPoint(x: old.midX - nextSize.width * 0.5, y: old.minY)
         petPanel.setFrame(NSRect(origin: nextOrigin, size: nextSize), display: true, animate: false)
         sendPetCommand(["size": Double(px)])
-        if isGlassOpen { positionGlassNearPet() }
+        if repositionGlass && isGlassOpen { positionGlassNearPet() }
     }
 
     private func handleHttpPost(_ body: [String: Any], targetWebView: WKWebView) {
