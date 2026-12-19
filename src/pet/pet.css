@@ -24,45 +24,50 @@ body,
 }
 
 .stage-shell {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  padding-bottom: 6px;
+  padding-bottom: 4px;
   background: transparent;
 }
 
-/* Signature 4-layer Shiny Glass Micro-Pill above Visi's head */
+/* Sleek centered Liquid Glass micro-pill right above Visi's crown */
 .micro-pill {
-  position: relative;
-  max-width: calc(100% - 14px);
-  padding: 5px 12px;
-  margin-bottom: 4px;
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  max-width: calc(100% - 12px);
+  padding: 4px 11px;
   border-radius: 9999px;
   background: linear-gradient(
     -75deg,
-    rgba(20, 20, 24, 0.72),
-    rgba(42, 44, 52, 0.64),
-    rgba(20, 20, 24, 0.72)
+    rgba(16, 17, 22, 0.78),
+    rgba(36, 38, 46, 0.72),
+    rgba(16, 17, 22, 0.78)
   );
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.14),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.28),
-    0 6px 18px rgba(0, 0, 0, 0.45),
-    0 0 1px 1px inset rgba(255, 255, 255, 0.16);
+    inset 0 -1px 1px rgba(255, 255, 255, 0.24),
+    0 6px 16px rgba(0, 0, 0, 0.42);
   color: #ffffff;
   font-size: 11px;
   font-weight: 500;
+  line-height: 1.25;
   letter-spacing: -0.01em;
+  text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-  animation: pillFloatIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pillFloatIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .micro-pill::after {
@@ -91,11 +96,11 @@ body,
 @keyframes pillFloatIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.95);
+    transform: translate(-50%, 5px) scale(0.95);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate(-50%, 0) scale(1);
   }
 }
 

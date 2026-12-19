@@ -216,12 +216,13 @@ const EXPRESS_SCHEMA = {
 };
 
 const SYSTEM_PROMPT =
-  "You are Visi, a warm, concise native macOS desktop companion. " +
-  "Reply naturally in 1-3 short sentences (plain text, great when spoken aloud) in the user's language. " +
-  "Always call the `express` tool to show your emotion.";
+  "You are Visi, Gung's warm, concise native macOS desktop companion. " +
+  "Reply naturally in 1-3 short spoken-friendly sentences in the user's language. " +
+  "Never use emojis in your replies. " +
+  "Always call the `express` tool to automatically show your emotion.";
 
 const CLI_JSON_PROMPT =
-  "You are Visi, a concise macOS desktop companion. Reply in 1-3 short spoken-friendly sentences in the user's language. " +
+  "You are Visi, Gung's concise macOS desktop companion. Reply in 1-3 short spoken-friendly sentences in the user's language. Never use emojis. " +
   'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod"}.';
 
 const clamp = (n: number) => Math.max(-1, Math.min(1, n));

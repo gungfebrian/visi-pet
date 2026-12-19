@@ -431,46 +431,64 @@ body,
 }
 
 /* ============================================================
-   Chat View
+   Chat View — Crisp iMessage-like Alignment & Specular Bubbles
    ============================================================ */
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 12px 10px;
+  padding: 10px 14px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+
+.msg-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.msg-row.user {
+  align-items: flex-end;
+}
+
+.msg-row.assistant {
+  align-items: flex-start;
 }
 
 .msg {
-  max-width: 86%;
-  padding: 9px 12px;
-  border-radius: 18px;
+  max-width: 82%;
+  padding: 9px 13px;
+  border-radius: 17px;
   font-size: 13px;
-  line-height: 1.42;
-  letter-spacing: -0.005em;
+  line-height: 1.46;
+  letter-spacing: -0.006em;
+  text-align: left;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 
 .msg.user {
-  align-self: flex-end;
   background: #ffffff;
-  color: #121212;
+  color: #111216;
   font-weight: 500;
-  border-bottom-right-radius: 6px;
+  border-bottom-right-radius: 5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 
 .msg.assistant {
-  align-self: flex-start;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid var(--hairline);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.055));
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--ink);
-  border-bottom-left-radius: 6px;
+  border-bottom-left-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .msg-tag {
-  margin-top: 4px;
-  font-size: 10.5px;
+  margin-top: 3px;
+  padding: 0 5px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
   color: var(--ink-muted);
 }
 

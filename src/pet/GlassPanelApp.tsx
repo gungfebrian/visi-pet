@@ -209,7 +209,7 @@ export function GlassPanelApp() {
     {
       id: "welcome",
       role: "assistant",
-      text: "Halo! Aku Visi. Klik ikon gear untuk pilih otak AI & suara (Piper ID / OmniVoice).",
+      text: "Halo Gung. Tekan ⌃⌥M untuk voice command (buka app, cek usage, fokus) atau langsung ngobrol di sini.",
     },
   ]);
   const [input, setInput] = useState("");
@@ -306,6 +306,16 @@ export function GlassPanelApp() {
         updateSettings({ gazeMode: ev.gazeMode as AppSettings["gazeMode"] });
       } else if (t === "loginItemChanged") {
         setSysInfo((prev) => ({ ...prev, launchAtLogin: Boolean(ev.enabled) }));
+      } else if (t === "toggleVoiceHotkey") {
+        setListening((curr) => {
+          if (curr) {
+            postHost({ type: "stopListen" });
+          } else {
+            postHost({ type: "stopSpeak" });
+            postHost({ type: "startListen", locale: settingsRef.current.sttLocale });
+          }
+          return curr;
+        });
       } else if (t === "stt") {
         if (typeof ev.listening === "boolean") setListening(ev.listening);
         if (typeof ev.text === "string" && ev.text.trim()) {
@@ -361,7 +371,27 @@ export function GlassPanelApp() {
     const snap = [...messages];
     setMessages((prev) => [...prev, userMsg]);
     setBusy(true);
-    sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "Thinking...", pillDuration: 0 });
+
+    // 1. Check instant personalized macOS / Visi voice commands first (zero latency!)
+    if (!useScreen) {
+      const vc = await invokeHost<{ ok?: boolean; handled?: boolean; reply?: string }>({
+        type: "voiceCommand",
+        text,
+      });
+      if (vc?.handled && vc.reply) {
+        setMessages((prev) => [
+          ...prev,
+          { id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: "command" },
+        ]);
+        if (settingsRef.current.autoSpeak) {
+          speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 });
+        }
+        setBusy(false);
+        return;
+      }
+    }
+
+    sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "🧠 Thinking...", pillDuration: 0 });
 
     try {
       const { reply, expr, label } = await runBrainTurn({
@@ -487,12 +517,16 @@ export function GlassPanelApp() {
         <>
           <div className="chat-scroll" ref={listRef}>
             {messages.map((m) => (
-              <div key={m.id} className={`msg ${m.role}`}>
-                <div>{m.text}</div>
+              <div key={m.id} className={`msg-row ${m.role}`}>
+                <div className={`msg ${m.role}`}>{m.text}</div>
                 {m.expression && <div className="msg-tag">{m.expression}</div>}
               </div>
             ))}
-            {busy && <div className="msg assistant">...</div>}
+            {busy && (
+              <div className="msg-row assistant">
+                <div className="msg assistant">🧠 Thinking...</div>
+              </div>
+            )}
           </div>
 
           <form

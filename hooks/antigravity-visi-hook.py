@@ -16,17 +16,17 @@ def build_visi_payload(event):
         return {
             "activity": "idle",
             "feeling": "delighted",
-            "hold": 2.8,
+            "hold": 2.4,
             "accent": "up-nod",
-            "pill": "✨ Antigravity siap",
-            "pillDuration": 2800,
+            "pill": "Antigravity ready",
+            "pillDuration": 2400,
         }
     if name == "PreInvocation":
         return {
             "activity": "thinking",
             "feeling": "curious",
             "over": 0.45,
-            "pill": "🧠 Antigravity berpikir...",
+            "pill": "🧠 Thinking...",
             "pillDuration": 0,
         }
     if name == "PostToolUse":
@@ -37,14 +37,14 @@ def build_visi_payload(event):
                 "activity": "thinking",
                 "feeling": "startled",
                 "hold": 2.5,
-                "pill": "⚠️ " + str(tool) + " error",
-                "pillDuration": 3000,
+                "pill": str(tool) + " error",
+                "pillDuration": 2800,
             }
         return {
             "activity": "working",
             "feeling": "curious",
-            "pill": "⚡ " + str(tool),
-            "pillDuration": 3200,
+            "pill": "Running " + str(tool),
+            "pillDuration": 2800,
         }
     if name == "Stop":
         reason = event.get("terminationReason", "")
@@ -53,17 +53,17 @@ def build_visi_payload(event):
             return {
                 "activity": "idle",
                 "feeling": "deflated",
-                "hold": 3.5,
-                "pill": "⚠️ Antigravity berhenti (error)",
-                "pillDuration": 3500,
+                "hold": 3.0,
+                "pill": "Stopped (error)",
+                "pillDuration": 3000,
             }
         return {
             "activity": "idle",
             "feeling": "delighted",
-            "hold": 3.5,
+            "hold": 3.0,
             "accent": "up-nod",
-            "pill": "✨ Antigravity selesai!",
-            "pillDuration": 3500,
+            "pill": "Done",
+            "pillDuration": 2600,
         }
     return None
 
