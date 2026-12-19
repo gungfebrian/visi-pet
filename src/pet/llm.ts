@@ -30,8 +30,9 @@ export type AppSettings = {
   sttLocale: "id-ID" | "en-US";
   // Alive & Spatial
   aliveEnabled: boolean;
-  moveMode: "pinned" | "perch" | "roam";
+  moveMode: "notch" | "perch" | "pinned" | "roam";
   gazeMode: "page" | "mouse" | "wander" | "still";
+  clickThrough: boolean;
   cursorDodge: boolean;
   proximityFade: boolean;
   appAdaptive: boolean;
@@ -102,8 +103,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   omniInstruct: "warm friendly natural voice",
   sttLocale: "id-ID",
   aliveEnabled: true,
-  moveMode: "pinned",
+  moveMode: "notch",
   gazeMode: "page",
+  clickThrough: false,
   cursorDodge: false,
   proximityFade: true,
   appAdaptive: true,

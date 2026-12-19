@@ -2,6 +2,19 @@ import Foundation
 
 // Runs official locally-logged-in AI CLIs (agy / Antigravity, codex, gemini, claude) and opt-in screen capture safely.
 enum CliBridge {
+    private static let procLock = NSLock()
+    private static var activeProcs: [String: Process] = [:]
+
+    static func cancelAll() {
+        procLock.lock()
+        let running = Array(activeProcs.values)
+        activeProcs.removeAll()
+        procLock.unlock()
+        for p in running where p.isRunning {
+            p.terminate()
+        }
+    }
+
     private static let searchPaths = [
         "/Applications/Gemini.app/Contents/Helpers",
         "/Applications/Antigravity.app/Contents/Resources/bin",
@@ -192,8 +205,12 @@ enum CliBridge {
                 proc.standardError = stderrPipe
                 proc.standardInput = Pipe()
 
+                let runKey = UUID().uuidString
                 do {
                     try proc.run()
+                    procLock.lock()
+                    activeProcs[runKey] = proc
+                    procLock.unlock()
                 } catch {
                     completion(false, "", "Gagal menjalankan \(cli): \(error.localizedDescription)")
                     return
@@ -206,6 +223,9 @@ enum CliBridge {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: killer)
                 proc.waitUntilExit()
                 killer.cancel()
+                procLock.lock()
+                activeProcs.removeValue(forKey: runKey)
+                procLock.unlock()
 
                 let stderrText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 var resultText = ""

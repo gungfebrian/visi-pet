@@ -159,6 +159,11 @@ const Icon = {
       <path d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" />
     </svg>
   ),
+  Stop: () => (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+      <rect x="6" y="6" width="12" height="12" rx="3" />
+    </svg>
+  ),
   Refresh: () => (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5" />
@@ -230,6 +235,9 @@ export function GlassPanelApp() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const submitPromptRef = useRef<(rawText?: string) => Promise<void>>(async () => {});
+  const turnSeqRef = useRef(0);
+  const stateFlagsRef = useRef({ busy: false, listening: false, speaking: false });
+  stateFlagsRef.current = { busy, listening, speaking };
 
   const sendVisi = (cmd: Record<string, unknown>) => postHost({ type: "visiCmd", cmd });
 
@@ -256,6 +264,7 @@ export function GlassPanelApp() {
       config: {
         moveMode: settings.moveMode,
         gazeMode: settings.gazeMode,
+        clickThrough: settings.clickThrough,
         cursorDodge: settings.cursorDodge,
         proximityFade: settings.proximityFade,
         appAdaptive: settings.appAdaptive,
@@ -272,6 +281,7 @@ export function GlassPanelApp() {
   }, [
     settings.moveMode,
     settings.gazeMode,
+    settings.clickThrough,
     settings.cursorDodge,
     settings.proximityFade,
     settings.appAdaptive,
@@ -315,6 +325,8 @@ export function GlassPanelApp() {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
       } else if (t === "gazeModeChanged" && typeof ev.gazeMode === "string") {
         updateSettings({ gazeMode: ev.gazeMode as AppSettings["gazeMode"] });
+      } else if (t === "clickThroughChanged") {
+        updateSettings({ clickThrough: Boolean(ev.enabled) });
       } else if (t === "loginItemChanged") {
         setSysInfo((prev) => ({ ...prev, launchAtLogin: Boolean(ev.enabled) }));
       } else if (t === "toggleVoiceHotkey") {
@@ -348,6 +360,35 @@ export function GlassPanelApp() {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages, tab]);
 
+  function cancelBrain() {
+    turnSeqRef.current += 1;
+    postHost({ type: "cancelBrain" });
+    setBusy(false);
+    sendVisi({ activity: "idle", pill: null });
+  }
+
+  function cancelVoiceListen() {
+    postHost({ type: "cancelListen" });
+    setListening(false);
+    setInput("");
+    sendVisi({ activity: "idle", pill: null });
+  }
+
+  // Native macOS Esc shortcut: cancels thinking/mic/speech first, otherwise closes panel
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      const f = stateFlagsRef.current;
+      if (f.busy) cancelBrain();
+      else if (f.listening) cancelVoiceListen();
+      else if (f.speaking) postHost({ type: "stopSpeak" });
+      else postHost({ type: "closeGlass" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   function speakText(text: string, expr?: ExpressionCommand) {
     const s = settingsRef.current;
     const clean = text.replace(/[*_`#]/g, "").slice(0, 500).trim();
@@ -378,6 +419,7 @@ export function GlassPanelApp() {
     setIncludeScreen(false);
     if (listening) postHost({ type: "stopListen" });
 
+    const mySeq = ++turnSeqRef.current;
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen };
     const snap = [...messages];
     setMessages((prev) => [...prev, userMsg]);
@@ -389,6 +431,7 @@ export function GlassPanelApp() {
         type: "voiceCommand",
         text,
       });
+      if (turnSeqRef.current !== mySeq) return;
       if (vc?.handled && vc.reply) {
         setMessages((prev) => [
           ...prev,
@@ -412,6 +455,7 @@ export function GlassPanelApp() {
         includeScreen: useScreen,
         appContext: activeApp,
       });
+      if (turnSeqRef.current !== mySeq) return;
 
       setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: "assistant", text: reply, expression: label }]);
       sendVisi({ pill: null });
@@ -438,13 +482,14 @@ export function GlassPanelApp() {
         window.setTimeout(() => sendVisi({ activity: "idle" }), ms);
       }
     } catch (err) {
+      if (turnSeqRef.current !== mySeq) return;
       sendVisi({ activity: "idle", feeling: "unsure", hold: 3, pill: "Error", pillDuration: 2200 });
       setMessages((prev) => [
         ...prev,
         { id: `e-${Date.now()}`, role: "assistant", text: err instanceof Error ? err.message : String(err) },
       ]);
     } finally {
-      setBusy(false);
+      if (turnSeqRef.current === mySeq) setBusy(false);
     }
   }
 
@@ -538,7 +583,12 @@ export function GlassPanelApp() {
             ))}
             {busy && (
               <div className="msg-row assistant">
-                <div className="msg assistant">🧠 Thinking...</div>
+                <div className="msg assistant thinking-row">
+                  <span>🧠 Thinking...</span>
+                  <button type="button" className="cancel-inline" onClick={cancelBrain}>
+                    Cancel
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -568,10 +618,20 @@ export function GlassPanelApp() {
                   postHost({ type: "startListen", locale: settings.sttLocale });
                 }
               }}
-              title="Voice input"
+              title={listening ? "Send voice now" : "Voice input (⌃⌥M)"}
             >
               <Icon.Mic />
             </button>
+            {listening && (
+              <button
+                type="button"
+                className="gpill icon-only"
+                onClick={cancelVoiceListen}
+                title="Cancel voice (Esc)"
+              >
+                <Icon.Close />
+              </button>
+            )}
             <input
               ref={inputRef}
               className="composer-input"
@@ -583,12 +643,21 @@ export function GlassPanelApp() {
               }}
               placeholder={listening ? "Listening..." : includeScreen ? "Ask about screen..." : "Ask Visi..."}
             />
-            {speaking ? (
+            {busy ? (
+              <button
+                type="button"
+                className="gpill icon-only recording"
+                onClick={cancelBrain}
+                title="Cancel (Esc)"
+              >
+                <Icon.Stop />
+              </button>
+            ) : speaking ? (
               <button
                 type="button"
                 className="gpill icon-only"
                 onClick={() => postHost({ type: "stopSpeak" })}
-                title="Mute"
+                title="Stop voice (Esc)"
               >
                 <Icon.VolumeOff />
               </button>
@@ -596,7 +665,7 @@ export function GlassPanelApp() {
               <button
                 type="submit"
                 className="gpill icon-only emerald"
-                disabled={busy || !input.trim()}
+                disabled={!input.trim()}
                 title="Send"
               >
                 <Icon.ArrowUp />
@@ -812,11 +881,12 @@ export function GlassPanelApp() {
                 {focusActive ? "Stop Focus" : "Focus 25m"}
               </button>
             </div>
-            <div className="seg-mini cols-3">
+            <div className="seg-mini cols-4">
               {(
                 [
-                  ["pinned", "Pin"],
+                  ["notch", "Notch"],
                   ["perch", "Perch"],
+                  ["pinned", "Pin"],
                   ["roam", "Roam"],
                 ] as const
               ).map(([m, label]) => (
@@ -833,6 +903,15 @@ export function GlassPanelApp() {
           </div>
 
           <div className="well">
+            <div className="toggle-row">
+              <span className="toggle-label">Ghost click-through (⌥)</span>
+              <input
+                type="checkbox"
+                className="glass-switch"
+                checked={settings.clickThrough}
+                onChange={(e) => updateSettings({ clickThrough: e.target.checked })}
+              />
+            </div>
             <div className="toggle-row">
               <span className="toggle-label">Alive idle</span>
               <input

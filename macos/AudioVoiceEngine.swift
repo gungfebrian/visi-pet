@@ -596,4 +596,12 @@ final class AudioVoiceEngine: NSObject {
         if !isListening && recognitionTask == nil && micEngine == nil { return }
         finalizeAndStopListening()
     }
+
+    // Discards partial transcript without submitting (Cancel button / Esc)
+    func cancelListening() {
+        if !isListening && recognitionTask == nil && micEngine == nil { return }
+        lastSttTranscript = ""
+        sttSubmitted = true
+        finalizeAndStopListening()
+    }
 }

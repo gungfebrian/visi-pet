@@ -2,8 +2,9 @@ import Cocoa
 import CoreGraphics
 
 struct BehaviorConfig {
-    var moveMode: String = "pinned"   // "pinned" | "perch" | "roam"
+    var moveMode: String = "notch"    // "notch" | "perch" | "pinned" | "roam"
     var gazeMode: String = "page"     // "page" | "mouse" | "wander" | "still"
+    var clickThrough: Bool = false    // Full Ghost Click-Through (hold ⌥ Option to grab)
     var cursorDodge: Bool = false
     var proximityFade: Bool = true
     var appAdaptive: Bool = true
@@ -11,17 +12,18 @@ struct BehaviorConfig {
     var alwaysOnTop: Bool = true
 }
 
-// Handles zero-permission spatial & context behaviors with ZERO main-thread stalls:
-// - Background CGWindowListCopyWindowInfo tracking (bounds & PID only, NO kCGWindowName!)
-// - Silky 60Hz damped motion & proximity fade (zero work when pinned & static)
-// - "page" gaze mode: computes look vector toward active frontmost window (IGNORES cursor!)
-// - NSWorkspace active app context classification + screen sleep/wake power pause
+// Open-source inspired non-intrusive macOS desktop pet behavior engine:
+// - Notch / Top-Bar Peek ("notch", inspired by TokenCats / NotchTray): sits cleanly at top edge, zero overlap on app windows
+// - Window-Top Perch ("perch", inspired by MeltyCat): sits ON TOP of active window edge; auto-tucks to top notch when maximized
+// - Circular Transparent-Margin Hit-Testing + Ghost Click-Through (inspired by MacArkPet): transparent padding NEVER blocks clicks!
+// - Background CGWindowListCopyWindowInfo + silky 60Hz damped glide (ZERO main-thread stalls)
 final class WindowBehaviorEngine {
     var config = BehaviorConfig()
     var isPausedByInteraction: () -> Bool = { false }
     var getPetFrame: () -> NSRect = { .zero }
     var setPetOrigin: (NSPoint) -> Void = { _ in }
     var setPetAlpha: (CGFloat) -> Void = { _ in }
+    var setIgnoresMouseEvents: (Bool) -> Void = { _ in }
     var setStealthHidden: (Bool) -> Void = { _ in }
     var onAppContext: ((_ bundleId: String, _ appName: String, _ category: String) -> Void)?
     var onPageTarget: ((_ x: Double, _ y: Double) -> Void)?
@@ -39,6 +41,7 @@ final class WindowBehaviorEngine {
     private var hoverStart: Date?
     private var lastDodgeAt: Date = .distantPast
     private var currentAlpha: CGFloat = 1.0
+    private var lastIgnoresMouse: Bool? = nil
     private var stealthActive = false
     private var lastFrontmostPid: pid_t = 0
     private var lastPageLook: NSPoint = NSPoint(x: 99, y: 99)
@@ -68,17 +71,17 @@ final class WindowBehaviorEngine {
             handleFrontmostApp(front)
         }
 
-        // Silky 60Hz motion & proximity timer (near-zero cost when pinned & static)
         motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tickMotion()
         }
         motionTimer?.tolerance = 0.004
 
-        // Background active-window tracker (powers both "perch" movement and "page" gaze!)
         windowTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             guard let self = self, !self.isPausedByInteraction() else { return }
             if self.config.moveMode == "perch" || self.config.gazeMode == "page" {
                 self.syncActiveWindowAsync()
+            } else if self.config.moveMode == "notch" {
+                self.updateNotchTarget()
             }
         }
         windowTimer?.tolerance = 0.15
@@ -95,11 +98,13 @@ final class WindowBehaviorEngine {
     func applyConfig(_ next: BehaviorConfig) {
         let prevMode = config.moveMode
         config = next
-        if next.moveMode == "perch" || next.gazeMode == "page" {
+        if next.moveMode == "notch" {
+            updateNotchTarget()
+        } else if next.moveMode == "perch" || next.gazeMode == "page" {
             lastPageLook = NSPoint(x: 99, y: 99)
             syncActiveWindowAsync()
         }
-        if next.moveMode != "perch" && prevMode == "perch" {
+        if next.moveMode != "perch" && next.moveMode != "notch" && (prevMode == "perch" || prevMode == "notch") {
             targetOrigin = nil
         }
         if !next.proximityFade && currentAlpha < 0.995 {
@@ -110,6 +115,28 @@ final class WindowBehaviorEngine {
             stealthActive = false
             setStealthHidden(false)
         }
+    }
+
+    // Computes a non-intrusive Top-Bar / MacBook Notch anchor so Visi NEVER covers app content!
+    func computeNotchOrigin(for petFrame: NSRect, on screen: NSScreen? = NSScreen.main) -> NSPoint {
+        guard let sc = screen ?? NSScreen.screens.first else { return petFrame.origin }
+        let visible = sc.visibleFrame
+        let desiredX: CGFloat
+        if #available(macOS 12.0, *), let rightArea = sc.auxiliaryTopRightArea, rightArea.width > 0 {
+            // Right next to the MacBook notch on the right flank (zero overlap with app menu items or traffic lights!)
+            desiredX = rightArea.minX + 6
+        } else {
+            // Non-notched display: neat top-center-right spot clear of app toolbars
+            desiredX = visible.maxX - petFrame.width - 18
+        }
+        // Align Visi's crown cleanly right below the macOS menu bar (32pt invisible headroom sits safely in bar area)
+        let desiredY = visible.maxY - petFrame.height + 30
+        let clampedX = max(visible.minX + 12, min(desiredX, visible.maxX - petFrame.width - 12))
+        return NSPoint(x: clampedX, y: desiredY)
+    }
+
+    func updateNotchTarget() {
+        targetOrigin = computeNotchOrigin(for: getPetFrame())
     }
 
     private func handleFrontmostApp(_ app: NSRunningApplication) {
@@ -165,7 +192,9 @@ final class WindowBehaviorEngine {
         guard pid != 0, pid != ProcessInfo.processInfo.processIdentifier else { return }
 
         let petFrame = getPetFrame()
-        let screens = NSScreen.screens.map { (frame: $0.frame, visible: $0.visibleFrame) }
+        let screens = NSScreen.screens.map { sc -> (frame: NSRect, visible: NSRect, notchOrigin: NSPoint) in
+            (frame: sc.frame, visible: sc.visibleFrame, notchOrigin: computeNotchOrigin(for: petFrame, on: sc))
+        }
         let primaryHeight = screens.first?.frame.height ?? 900
         let mode = config.moveMode
         let gaze = config.gazeMode
@@ -205,22 +234,20 @@ final class WindowBehaviorEngine {
                 var computedPerch: NSPoint?
                 if mode == "perch" {
                     let matchScreen = screens.first(where: { $0.frame.contains(NSPoint(x: winCenterX, y: winCenterY)) }) ?? screens.first
-                    if let visible = matchScreen?.visible {
+                    if let sc = matchScreen {
+                        let visible = sc.visible
                         let roomAbove = visible.maxY - winMaxY
-                        let desiredX: CGFloat
-                        let desiredY: CGFloat
-                        if roomAbove >= petFrame.height * 0.72 {
-                            // Sit cleanly ON TOP of the window titlebar without covering tabs
-                            desiredX = cgRect.maxX - petFrame.width - 28
-                            desiredY = winMaxY - 8
+                        if roomAbove >= petFrame.height * 0.52 {
+                            // MeltyCat style: sit cleanly ON TOP of the window's top-right edge (zero overlap on content!)
+                            let desiredX = cgRect.maxX - petFrame.width - 28
+                            let desiredY = winMaxY - 12
+                            let clampedX = max(visible.minX + 10, min(desiredX, visible.maxX - petFrame.width - 10))
+                            let clampedY = max(visible.minY + 10, min(desiredY, visible.maxY - petFrame.height + 28))
+                            computedPerch = NSPoint(x: clampedX, y: clampedY)
                         } else {
-                            // Maximized window: tuck into bottom-right margin away from tabs & toolbars
-                            desiredX = cgRect.maxX - petFrame.width - 14
-                            desiredY = winMinY + 12
+                            // Maximized window: retreat cleanly to the Top-Bar / Notch edge so we NEVER block app buttons or chat inputs!
+                            computedPerch = sc.notchOrigin
                         }
-                        let clampedX = max(visible.minX + 10, min(desiredX, visible.maxX - petFrame.width - 10))
-                        let clampedY = max(visible.minY + 10, min(desiredY, visible.maxY - petFrame.height - 6))
-                        computedPerch = NSPoint(x: clampedX, y: clampedY)
                     }
                 }
 
@@ -240,19 +267,56 @@ final class WindowBehaviorEngine {
         }
     }
 
+    private func updateMousePassthrough(frame: NSRect, mouse: NSPoint, paused: Bool) {
+        // While dragging or GlassPanel is open, always accept mouse events cleanly
+        if paused {
+            if lastIgnoresMouse != false {
+                lastIgnoresMouse = false
+                setIgnoresMouseEvents(false)
+            }
+            return
+        }
+
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+        // Full Ghost Click-Through mode (hold ⌥ Option anytime to interact/drag Visi!)
+        if config.clickThrough && !optionHeld {
+            if lastIgnoresMouse != true {
+                lastIgnoresMouse = true
+                setIgnoresMouseEvents(true)
+            }
+            return
+        }
+
+        // Circular Silhouette Hit-Test: ONLY Visi's actual body captures clicks; transparent margins ALWAYS pass clicks through!
+        let avatarSize = max(60, frame.width - 28)
+        let bodyCenter = NSPoint(x: frame.midX, y: frame.minY + 10 + avatarSize * 0.5)
+        let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
+        let shouldIgnore = dist > avatarSize * 0.44
+        if lastIgnoresMouse != shouldIgnore {
+            lastIgnoresMouse = shouldIgnore
+            setIgnoresMouseEvents(shouldIgnore)
+        }
+    }
+
     private func tickMotion() {
         let paused = isPausedByInteraction()
-        if paused && currentAlpha >= 0.995 { return }
-
         let frame = getPetFrame()
         let mouse = NSEvent.mouseLocation
-        let distToCenter = hypot(mouse.x - frame.midX, mouse.y - frame.midY)
-        let hoverRadius = min(frame.width, frame.height) * 0.44
 
-        // 1. Silky 60Hz Proximity X-Ray Fade
-        if config.proximityFade && !paused && distToCenter < hoverRadius {
+        // Always keep transparent margins & Ghost Click-Through responsive!
+        updateMousePassthrough(frame: frame, mouse: mouse, paused: paused)
+
+        if paused && currentAlpha >= 0.995 { return }
+
+        let avatarSize = max(60, frame.width - 28)
+        let bodyCenter = NSPoint(x: frame.midX, y: frame.minY + 10 + avatarSize * 0.5)
+        let distToCenter = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
+        let hoverRadius = avatarSize * 0.56
+
+        // 1. Silky 60Hz Proximity X-Ray Fade (stronger fade in Ghost mode so text behind Visi stays 100% readable)
+        if (config.proximityFade || config.clickThrough) && !paused && distToCenter < hoverRadius {
             if hoverStart == nil { hoverStart = Date() }
-            let targetAlpha: CGFloat = 0.28
+            let targetAlpha: CGFloat = config.clickThrough ? 0.16 : 0.30
             if abs(currentAlpha - targetAlpha) > 0.008 {
                 currentAlpha += (targetAlpha - currentAlpha) * 0.14
                 setPetAlpha(currentAlpha)
@@ -263,7 +327,7 @@ final class WindowBehaviorEngine {
                Date().timeIntervalSince(lastDodgeAt) > 4.0,
                let screen = NSScreen.main?.visibleFrame {
                 lastDodgeAt = Date()
-                let pushDir: CGFloat = mouse.x < frame.midX ? 1 : -1
+                let pushDir: CGFloat = mouse.x < bodyCenter.x ? 1 : -1
                 let nextX = max(screen.minX + 16, min(frame.minX + pushDir * 120, screen.maxX - frame.width - 16))
                 targetOrigin = NSPoint(x: nextX, y: frame.minY)
                 onDodgeReaction?()
@@ -279,13 +343,13 @@ final class WindowBehaviorEngine {
 
         if paused { return }
 
-        // 2. Silky 60Hz Damped Glide toward targetOrigin (Perch / Dodge)
+        // 2. Silky 60Hz Damped Glide toward targetOrigin (Notch / Perch / Dodge)
         if let target = targetOrigin {
             let dx = target.x - frame.origin.x
             let dy = target.y - frame.origin.y
             if hypot(dx, dy) < 0.6 {
                 setPetOrigin(target)
-                if config.moveMode != "perch" { targetOrigin = nil }
+                if config.moveMode != "perch" && config.moveMode != "notch" { targetOrigin = nil }
             } else {
                 setPetOrigin(NSPoint(x: frame.origin.x + dx * 0.11, y: frame.origin.y + dy * 0.11))
             }

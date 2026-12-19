@@ -25,8 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var alwaysOnTopItem: NSMenuItem!
+    private var clickThroughItem: NSMenuItem!
     private var snoozeItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+
+    private var httpLock = NSLock()
+    private var activeHttpTasks: [String: URLSessionDataTask] = [:]
 
     private var webRoot: URL!
     private var userPetSize: CGFloat = 180
@@ -315,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.getPetFrame = { [weak self] in self?.petPanel.frame ?? .zero }
         behaviorEngine.setPetOrigin = { [weak self] pt in self?.petPanel.setFrameOrigin(pt) }
         behaviorEngine.setPetAlpha = { [weak self] alpha in self?.petPanel.alphaValue = alpha }
+        behaviorEngine.setIgnoresMouseEvents = { [weak self] ignore in self?.petPanel.ignoresMouseEvents = ignore }
         behaviorEngine.setStealthHidden = { [weak self] hidden in
             guard let self = self else { return }
             if hidden {
@@ -423,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "setPetSize":
             if let px = body["size"] as? Double {
                 userPetSize = CGFloat(max(110, min(300, px)))
-                if behaviorEngine.config.moveMode != "perch" {
+                if behaviorEngine.config.moveMode != "perch" && behaviorEngine.config.moveMode != "notch" {
                     // Keep GlassPanel rock-steady while user drags the Size slider!
                     resizePet(to: userPetSize, repositionGlass: false)
                 }
@@ -465,22 +470,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let prevMove = next.moveMode
                 if let m = cfg["moveMode"] as? String { next.moveMode = m }
                 if let g = cfg["gazeMode"] as? String { next.gazeMode = g }
+                if let ct = cfg["clickThrough"] as? Bool {
+                    next.clickThrough = ct
+                    clickThroughItem.state = ct ? .on : .off
+                }
                 if let d = cfg["cursorDodge"] as? Bool { next.cursorDodge = d }
                 if let f = cfg["proximityFade"] as? Bool { next.proximityFade = f }
                 if let a = cfg["appAdaptive"] as? Bool { next.appAdaptive = a }
                 if let s = cfg["autoStealth"] as? Bool { next.autoStealth = s }
                 if let t = cfg["alwaysOnTop"] as? Bool {
                     next.alwaysOnTop = t
-                    let lvl: NSWindow.Level = t ? .floating : .normal
-                    petPanel.level = lvl
-                    glassPanel.level = lvl
                     alwaysOnTopItem.state = t ? .on : .off
                 }
-                if next.moveMode == "perch" && prevMove != "perch" {
-                    resizePet(to: min(userPetSize, 112))
-                } else if next.moveMode != "perch" && prevMove == "perch" {
-                    resizePet(to: userPetSize)
+                let wantCompact = (next.moveMode == "perch" || next.moveMode == "notch")
+                let wasCompact = (prevMove == "perch" || prevMove == "notch")
+                if next.moveMode == "notch" && prevMove != "notch" {
+                    resizePet(to: min(userPetSize, 100), repositionGlass: false)
+                } else if next.moveMode == "perch" && prevMove != "perch" {
+                    resizePet(to: min(userPetSize, 112), repositionGlass: false)
+                } else if !wantCompact && wasCompact {
+                    resizePet(to: userPetSize, repositionGlass: false)
                 }
+                let lvl: NSWindow.Level = next.alwaysOnTop ? (next.moveMode == "notch" ? .statusBar : .floating) : .normal
+                petPanel.level = lvl
+                glassPanel.level = next.alwaysOnTop ? .floating : .normal
                 behaviorEngine.applyConfig(next)
                 sendPetCommand(["gazeMode": next.gazeMode, "appAdaptive": next.appAdaptive])
             }
@@ -519,6 +532,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             voiceEngine.startListening(locale: locale)
         case "stopListen":
             voiceEngine.stopListening()
+        case "cancelListen":
+            voiceEngine.cancelListening()
+        case "cancelBrain":
+            CliBridge.cancelAll()
+            httpLock.lock()
+            let tasks = Array(activeHttpTasks.values)
+            activeHttpTasks.removeAll()
+            httpLock.unlock()
+            for t in tasks { t.cancel() }
+            sendPetCommand(["activity": "idle", "pill": NSNull()])
         case "httpPost":
             handleHttpPost(body, targetWebView: senderWebView)
         case "cliRun":
@@ -609,7 +632,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             req.httpBody = rawBody.data(using: .utf8)
         }
 
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            if let self = self {
+                self.httpLock.lock()
+                self.activeHttpTasks.removeValue(forKey: id)
+                self.httpLock.unlock()
+            }
             if let error = error {
                 self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": false, "status": 0, "body": error.localizedDescription, "error": error.localizedDescription])
                 return
@@ -617,7 +645,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             self?.resolveProxy(on: targetWebView, id: id, payload: ["ok": (200..<300).contains(status), "status": status, "body": text, "error": NSNull()])
-        }.resume()
+        }
+        httpLock.lock()
+        activeHttpTasks[id] = task
+        httpLock.unlock()
+        task.resume()
     }
 
     private func handleCliRun(_ body: [String: Any], targetWebView: WKWebView) {
@@ -705,7 +737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         menu.addItem(gazeItem)
 
         let modeMenu = NSMenu()
-        for (label, mode) in [("Pin", "pinned"), ("Perch on Window", "perch"), ("Gentle Roam", "roam")] {
+        for (label, mode) in [("Top Notch Peek", "notch"), ("Perch on Window", "perch"), ("Pin", "pinned"), ("Gentle Roam", "roam")] {
             let item = NSMenuItem(title: label, action: #selector(pickMoveMode(_:)), keyEquivalent: "")
             item.representedObject = mode
             modeMenu.addItem(item)
@@ -725,6 +757,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         menu.addItem(charItem)
 
         menu.addItem(.separator())
+        clickThroughItem = NSMenuItem(title: "Ghost Click-Through (Hold ⌥ to grab)", action: #selector(toggleClickThrough), keyEquivalent: "")
+        clickThroughItem.state = .off
+        menu.addItem(clickThroughItem)
+
         alwaysOnTopItem = NSMenuItem(title: "Always on Top", action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
         alwaysOnTopItem.state = .on
         menu.addItem(alwaysOnTopItem)
@@ -775,14 +811,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             var next = behaviorEngine.config
             let prev = next.moveMode
             next.moveMode = m
-            if m == "perch" && prev != "perch" {
-                resizePet(to: min(userPetSize, 112))
-            } else if m != "perch" && prev == "perch" {
-                resizePet(to: userPetSize)
+            let wantCompact = (m == "perch" || m == "notch")
+            let wasCompact = (prev == "perch" || prev == "notch")
+            if m == "notch" && prev != "notch" {
+                resizePet(to: min(userPetSize, 100), repositionGlass: false)
+            } else if m == "perch" && prev != "perch" {
+                resizePet(to: min(userPetSize, 112), repositionGlass: false)
+            } else if !wantCompact && wasCompact {
+                resizePet(to: userPetSize, repositionGlass: false)
             }
+            petPanel.level = next.alwaysOnTop ? (m == "notch" ? .statusBar : .floating) : .normal
             behaviorEngine.applyConfig(next)
             sendGlassEvent(["type": "moveModeChanged", "moveMode": m])
         }
+    }
+
+    @objc private func toggleClickThrough() {
+        var next = behaviorEngine.config
+        next.clickThrough.toggle()
+        clickThroughItem.state = next.clickThrough ? .on : .off
+        behaviorEngine.applyConfig(next)
+        sendGlassEvent(["type": "clickThroughChanged", "enabled": next.clickThrough])
     }
 
     @objc private func pickFigure(_ sender: NSMenuItem) {
