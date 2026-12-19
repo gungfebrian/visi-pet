@@ -92,44 +92,44 @@ const SPEAK_CHOREOGRAPHY: Record<
   { intervalMs: number; opener: AccentName; accents: AccentName[]; aura?: FeelingName }
 > = {
   rocky: {
-    intervalMs: 1250,
-    opener: "up-nod",
-    accents: ["up-nod", "tilt", "up-nod", "glance", "take"],
-    aura: "delighted",
-  },
-  "rocky-chords": {
-    intervalMs: 1250,
-    opener: "up-nod",
-    accents: ["up-nod", "tilt", "up-nod", "glance", "take"],
-    aura: "delighted",
-  },
-  jarvis: {
     intervalMs: 2100,
     opener: "soft-nod",
-    accents: ["soft-nod", "lean-in", "soft-nod"],
+    accents: ["soft-nod", "tilt", "up-nod"],
+    aura: "warm",
+  },
+  "rocky-chords": {
+    intervalMs: 2100,
+    opener: "soft-nod",
+    accents: ["soft-nod", "tilt", "up-nod"],
+    aura: "warm",
+  },
+  jarvis: {
+    intervalMs: 2400,
+    opener: "soft-nod",
+    accents: ["soft-nod", "lean-in"],
     aura: "calm",
   },
   tars: {
-    intervalMs: 2200,
-    opener: "tilt",
-    accents: ["tilt", "glance", "soft-nod"],
+    intervalMs: 2500,
+    opener: "soft-nod",
+    accents: ["tilt", "soft-nod"],
   },
   baymax: {
-    intervalMs: 2350,
+    intervalMs: 2600,
     opener: "soft-nod",
-    accents: ["soft-nod", "lean-in"],
+    accents: ["soft-nod"],
     aura: "warm",
   },
   coach: {
-    intervalMs: 1550,
-    opener: "hard-nod",
-    accents: ["hard-nod", "lean-in", "up-nod"],
+    intervalMs: 2100,
+    opener: "soft-nod",
+    accents: ["soft-nod", "lean-in"],
     aura: "curious",
   },
   visi: {
-    intervalMs: 1800,
+    intervalMs: 2200,
     opener: "soft-nod",
-    accents: ["soft-nod", "tilt", "up-nod"],
+    accents: ["soft-nod", "tilt"],
     aura: "warm",
   },
 };

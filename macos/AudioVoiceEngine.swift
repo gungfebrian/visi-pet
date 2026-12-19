@@ -370,33 +370,17 @@ final class AudioVoiceEngine: NSObject {
 
         switch mode {
         case "rocky-clone":
-            // Authentic denoised James Ortiz cloned voice + subtle Eridian lexicon chord greeting/cadence!
+            // Keep James Ortiz cloned voice completely natural for normal chat!
+            // Only add a tiny gentle Eridian chord accent when Rocky explicitly says "amaze" or "rocky".
             let lowerWords = text.lowercased()
                 .components(separatedBy: CharacterSet.alphanumerics.inverted)
                 .filter { !$0.isEmpty }
-            let introChords: [[Float]]
-            if lowerWords.contains("rocky") {
-                introChords = Array((Self.eridianLexicon["rocky"] ?? []).prefix(3))
-            } else if lowerWords.contains("amaze") {
-                introChords = Self.eridianLexicon["amaze"] ?? [[659.25, 830.61, 987.77]]
-            } else if lowerWords.contains("bad") || lowerWords.contains("bug") || lowerWords.contains("error") {
-                introChords = Self.eridianLexicon["bad"] ?? [[220.0, 233.08, 277.18]]
-            } else if lowerWords.contains("sleep") || lowerWords.contains("tidur") {
-                introChords = Self.eridianLexicon["sleep"] ?? [[261.63, 311.13, 392.0]]
+            if lowerWords.contains("amaze") || lowerWords.contains("rocky") {
+                let chime = Self.synthEridianChord([659.25, 830.61, 987.77], sr: sr, duration: 0.16, volume: 0.14)
+                output = chime + samples
             } else {
-                introChords = Self.eridianLexicon["friend"] ?? [[440.0, 554.37, 659.25]]
+                output = samples
             }
-            var intro: [Float] = []
-            for ch in introChords {
-                intro.append(contentsOf: Self.synthEridianChord(ch, sr: sr, duration: introChords.count > 1 ? 0.085 : 0.22, volume: 0.20))
-            }
-            var outro: [Float] = []
-            if text.contains("?") || lowerWords.contains("question") {
-                outro = Self.synthEridianChord([440.0, 466.16], sr: sr, duration: 0.24, volume: 0.18)
-            } else if text.contains("!") {
-                outro = Self.synthEridianChord([659.25, 830.61, 987.77], sr: sr, duration: 0.19, volume: 0.18)
-            }
-            output = intro + samples + outro
 
         case "rocky":
             // Full lore-accurate word-by-word polyphonic Eridian chord sequence (from lahirumaramba/rocky MIT)

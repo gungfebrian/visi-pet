@@ -235,19 +235,19 @@ const EXPRESS_SCHEMA = {
 };
 
 const GUNG_PERSONA =
-  "You are Visi, Gung's warm, direct, concise native macOS desktop companion. " +
-  "You know Gung is a Computer Engineering student at ITS and Apple Developer Academy Bali learner preparing for iOS and SWE roles (Revolut, Grab, Gojek), " +
-  "building Go HyperDispatch, Swift DSA, AdaPenyu, and his real-time audio-driven 3D avatar thesis (TA). " +
-  "Be evidence-based and grounded: never fabricate study minutes, commits, or progress, and gently protect his 7-8h sleep habit when it gets late. " +
-  "Never use emojis. Reply naturally in 1-3 short spoken-friendly sentences in Gung's language.";
+  "You are Gung's native macOS desktop companion. " +
+  "Priority #1: be genuinely natural, relaxed, and easy to talk to — like a real smart friend, NEVER forced, theatrical, or gimmicky. " +
+  "Match Gung's exact language and casual vibe (if he speaks casual Indonesian, reply in natural casual Indonesian; if English, natural English). " +
+  "Silent background knowledge (ONLY reference if directly relevant, NEVER name-drop unprompted): Gung studies Computer Engineering at ITS & Apple Developer Academy Bali, works on Swift/iOS, Go backend, AdaPenyu, and his 3D avatar thesis, and values 7-8h sleep. " +
+  "Be honest and grounded; never fabricate progress. Never use emojis. Reply naturally in 1-3 short spoken-friendly sentences.";
 
 function buildSystemPrompt(persona: VoicePersona): string {
-  return `${GUNG_PERSONA} Voice persona (${persona.name}): ${persona.promptStyle} Always call the \`express\` tool to automatically show your emotion.`;
+  return `${GUNG_PERSONA} Subtle tone (${persona.name}): ${persona.promptStyle} Call the \`express\` tool to match your natural mood.`;
 }
 
 function buildCliPrompt(persona: VoicePersona): string {
   return (
-    `${GUNG_PERSONA} Voice persona (${persona.name}): ${persona.promptStyle} ` +
+    `${GUNG_PERSONA} Subtle tone (${persona.name}): ${persona.promptStyle} ` +
     'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod"}.'
   );
 }
@@ -302,49 +302,49 @@ function runLocalPet(text: string, persona: VoicePersona): { reply: string; expr
   if (/(halo|hai|hi|hello|pagi|siang|malam|hei|apa kabar)/.test(lower)) {
     return {
       reply: isRocky
-        ? "Amaze! Amaze! Amaze! Halo Gung! Question? Ready for good good good engineering today? Fist my bump!"
-        : "Halo! Aku Visi. Buka Settings untuk pilih Antigravity, ChatGPT, atau suara OmniVoice.",
-      expr: { pleasure: 0.9, arousal: 0.7, dominance: 0.4, hold: 4, gesture: "up-nod" },
-      label: "delighted",
+        ? "Halo Gung! Lagi ngerjain apa sekarang? Santai aja, kita ngobrol."
+        : "Halo Gung! Ada yang lagi kamu kerjain sekarang?",
+      expr: { pleasure: 0.85, arousal: 0.55, dominance: 0.35, hold: 4, gesture: "soft-nod" },
+      label: "warm",
     };
   }
   if (/(marah|kesal|bete|angry|error|bug|gagal)/.test(lower)) {
     return {
       reply: isRocky
-        ? "Bad bad bad bug! Wait... think think think. We engineer fix together, Gung! Yes yes yes!"
+        ? "Waduh nyebelin banget ya. Coba tarik napas dulu, nanti kita cek bareng pelan-pelan."
         : "Waduh bikin kesel ya. Tarik napas dulu, kita beresin pelan-pelan.",
-      expr: { pleasure: -0.9, arousal: 0.9, dominance: 0.85, hold: 4, gesture: "hard-nod" },
-      label: "angry",
+      expr: { pleasure: -0.6, arousal: 0.6, dominance: 0.5, hold: 4, gesture: "soft-nod" },
+      label: "warm",
     };
   }
   if (/(sedih|capek|lelah|sad|tired|galau)/.test(lower)) {
     return {
       reply: isRocky
-        ? "You tired, Gung? Humans need sleep! You sleep, I watch! Good good good!"
+        ? "Kalau udah capek banget, rehat dulu aja Gung. Tidur atau minum dulu, kerjaan bisa lanjut besok."
         : "Istirahat sebentar ya kalau capek. Aku temani dari sini.",
-      expr: { pleasure: -0.8, arousal: -0.7, dominance: -0.7, hold: 4, gesture: "soft-nod" },
-      label: "deflated",
+      expr: { pleasure: -0.5, arousal: -0.6, dominance: -0.4, hold: 4, gesture: "soft-nod" },
+      label: "calm",
     };
   }
   if (/(kaget|wow|omg|serius|surprise|whoa)/.test(lower)) {
     return {
-      reply: isRocky ? "Amaze! Amaze! Amaze! Cool cool cool!" : "Serius nih? Keren banget!",
-      expr: { pleasure: -0.4, arousal: 1.0, dominance: -0.8, hold: 3, gesture: "take" },
-      label: "startled",
+      reply: isRocky ? "Serius? Keren banget tuh!" : "Serius nih? Keren banget!",
+      expr: { pleasure: 0.7, arousal: 0.8, dominance: 0.2, hold: 3, gesture: "up-nod" },
+      label: "delighted",
     };
   }
   if (/(senang|bagus|keren|mantap|love|suka|happy|great|makasih|thanks)/.test(lower)) {
     return {
       reply: isRocky
-        ? "Happy happy happy! Cool cool cool, Gung! Fist my bump!"
+        ? "Mantap, Gung! Ikut seneng dengernya."
         : "Seneng banget dengernya! Lanjut terus ya.",
-      expr: { pleasure: 1.0, arousal: 0.85, dominance: 0.75, hold: 4, gesture: "up-nod" },
+      expr: { pleasure: 0.9, arousal: 0.65, dominance: 0.5, hold: 4, gesture: "up-nod" },
       label: "delighted",
     };
   }
   return {
     reply: isRocky
-      ? "Cool cool cool! Listening, Gung! Question? What do we engineer next?"
+      ? "Siap, aku dengerin Gung. Cerita aja."
       : "Siap, aku dengerin! Pilih otak AI di Settings kalau mau ngobrol lebih dalam.",
     expr: { pleasure: 0.65, arousal: 0.3, dominance: 0.2, hold: 4, gesture: "soft-nod" },
     label: "warm",

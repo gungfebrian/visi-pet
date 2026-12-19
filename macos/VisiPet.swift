@@ -411,24 +411,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             switch p {
             case "rocky", "rocky-chords":
                 return breakMin > 0
-                    ? "Amaze amaze amaze! \(track) block done, \(minutes) minutes! Is full good, Gung! Now rest \(breakMin) minutes. Fist my bump!"
-                    : "Amaze amaze amaze! \(track) block done, \(minutes) minutes! Good good good, Gung! Fist my bump!"
+                    ? "Mantap, Gung. Blok \(track) beres, \(minutes) menit fokus tercatat. Istirahat dulu \(breakMin) menit ya."
+                    : "Mantap, Gung. Blok \(track) beres, \(minutes) menit fokus tercatat."
             case "jarvis":
                 return breakMin > 0
-                    ? "Splendid work, Gung. \(minutes) verified minutes on \(track) logged. I recommend a \(breakMin)-minute recalibration."
-                    : "Splendid work, Gung. \(minutes) verified minutes on \(track) logged."
+                    ? "Kerja bagus, Gung. \(minutes) menit fokus di \(track) sudah tercatat. Waktunya istirahat \(breakMin) menit."
+                    : "Kerja bagus, Gung. \(minutes) menit fokus di \(track) sudah tercatat."
             case "tars":
                 return breakMin > 0
-                    ? "Humor setting seventy-five percent, Gung. \(minutes) minutes on \(track) complete. Take your \(breakMin)-minute break before your brain throws a segfault."
-                    : "\(minutes) minutes on \(track) locked in, Gung. Solid execution."
+                    ? "Beres, Gung. \(minutes) menit di \(track) masuk catatan. Ambil jeda \(breakMin) menit dulu."
+                    : "Beres, Gung. \(minutes) menit di \(track) sudah masuk catatan."
             case "baymax":
                 return breakMin > 0
-                    ? "Well done, Gung. \(minutes) focused minutes on \(track) recorded. Please stretch, hydrate, and rest for \(breakMin) minutes."
-                    : "Well done, Gung. \(minutes) focused minutes on \(track) recorded. Please take a gentle breath."
+                    ? "Bagus sekali, Gung. \(minutes) menit fokus di \(track) tercatat. Minum dan istirahat \(breakMin) menit ya."
+                    : "Bagus sekali, Gung. \(minutes) menit fokus di \(track) tercatat. Tarik napas sebentar ya."
             case "coach":
                 return breakMin > 0
-                    ? "Block locked in, Gung. \(minutes) net minutes on \(track). Copy your Notion log and take \(breakMin) minutes."
-                    : "Block locked in, Gung. \(minutes) net minutes on \(track). Log your evidence in Notion."
+                    ? "Blok \(track) selesai, \(minutes) menit fokus bersih. Salin log Notion-mu dan istirahat \(breakMin) menit."
+                    : "Blok \(track) selesai, \(minutes) menit fokus bersih. Jangan lupa catat progresnya."
             default:
                 return breakMin > 0
                     ? "Blok \(track) selesai, \(minutes) menit fokus tercatat. Istirahat \(breakMin) menit ya Gung."
@@ -438,15 +438,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "breakComplete":
             switch p {
             case "rocky", "rocky-chords":
-                return "Break finished! Is good good good. You ready go build again, Gung, question?"
+                return "Istirahatnya udah kelar, Gung. Lanjut lagi kalau udah siap."
             case "jarvis":
-                return "Break complete, Gung. All systems are standing by whenever you wish to resume."
+                return "Waktu istirahat selesai, Gung. Siap lanjut kapan saja."
             case "tars":
-                return "Break is over, Gung. Ready when you are. Honesty setting ninety percent."
+                return "Jeda selesai, Gung. Lanjut lagi kalau sudah siap."
             case "baymax":
-                return "Your break is complete, Gung. Resume gently whenever your energy feels steady."
+                return "Istirahat selesai, Gung. Lanjut pelan-pelan kapan pun energimu siap."
             case "coach":
-                return "Break is up, Gung. Back to one clear objective, notes closed."
+                return "Break selesai, Gung. Siap masuk ke blok berikutnya."
             default:
                 return "Istirahat selesai, siap lanjut kapan pun kamu mau, Gung."
             }
@@ -455,24 +455,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             switch p {
             case "rocky", "rocky-chords":
                 return isSleepAlarm
-                    ? "Listen, Gung. Sleep Guard now. Humans need seven to eight hours sleep. You go sleep now, question? Rocky watch!"
-                    : "Alarm alarm alarm! \(label), Gung. Time now. Understand!"
+                    ? "Udah jam tidur nih, Gung. Jangan begadang terus, istirahat dulu ya."
+                    : "Pengingat buat kamu, Gung: \(label)."
             case "jarvis":
                 return isSleepAlarm
-                    ? "Pardon the interruption, Gung. It is time to protect your seven to eight hours of sleep."
-                    : "Pardon the interruption, Gung. Scheduled alert: \(label)."
+                    ? "Sudah waktunya tidur, Gung. Jaga waktu istirahat tujuh sampai delapan jam ya."
+                    : "Pengingat terjadwal, Gung: \(label)."
             case "tars":
                 return isSleepAlarm
-                    ? "Sleep Guard active, Gung. Honesty ninety percent: late-night heroics cost tomorrow's DSA recall. Time for bed."
-                    : "Alert, Gung: \(label). Honesty ninety percent, do not ignore this one."
+                    ? "Waktunya tidur, Gung. Kerjaan bisa dilanjut besok dengan kepala lebih segar."
+                    : "Pengingat, Gung: \(label)."
             case "baymax":
                 return isSleepAlarm
-                    ? "Hello Gung. It is time for your Sleep Guard. Seven to eight hours of sleep will recharge your mind and body."
-                    : "Gentle reminder, Gung: \(label)."
+                    ? "Waktunya Sleep Guard, Gung. Istirahat cukup bantu kamu lebih fokus besok."
+                    : "Pengingat lembut, Gung: \(label)."
             case "coach":
                 return isSleepAlarm
-                    ? "Sleep Guard, Gung. Protect recovery so tomorrow's deep-work blocks stay sharp."
-                    : "Time check, Gung: \(label). Execute on schedule."
+                    ? "Sleep Guard aktif, Gung. Jaga recovery biar besok tetap tajam."
+                    : "Waktunya: \(label), Gung."
             default:
                 return isSleepAlarm
                     ? "Sleep Guard aktif, Gung. Waktunya jaga tidur tujuh sampai delapan jam ya."

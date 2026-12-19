@@ -152,11 +152,11 @@ enum VoiceCommandRouter {
         // 2. Voice Persona Switcher (Rocky, JARVIS, TARS, Baymax, Coach, Visi)
         if lower.contains("suara ") || lower.contains("mode ") || lower.contains("persona ") || lower.contains("voice ") || lower.contains("jadi ") {
             let personaMatches: [(keys: [String], id: String, reply: String)] = [
-                (["rocky", "eridian", "hail mary"], "rocky", "Amaze amaze amaze! Rocky is here, Gung. You are friend now. Time go build, question? Fist my bump!"),
-                (["jarvis"], "jarvis", "All systems nominal, Gung. Ready when you are."),
-                (["tars"], "tars", "Humor setting seventy-five percent. Ready to work, Gung."),
-                (["baymax"], "baymax", "Hello Gung. I am here to care for your focus and sleep."),
-                (["coach", "mentor"], "coach", "Coach mode active. Notes closed. Let us sharpen your recall."),
+                (["rocky", "eridian", "hail mary"], "rocky", "Oke Gung, suara Rocky aktif. Santai aja, kita ngobrol."),
+                (["jarvis"], "jarvis", "Suara Jarvis aktif, Gung. Siap bantu."),
+                (["tars"], "tars", "Suara Tars aktif, Gung."),
+                (["baymax"], "baymax", "Halo Gung, suara Baymax aktif."),
+                (["coach", "mentor"], "coach", "Mode Coach aktif, Gung."),
                 (["visi", "default", "normal"], "visi", "Kembali ke suara Visi default.")
             ]
             for pm in personaMatches {
@@ -403,51 +403,16 @@ enum VoiceCommandRouter {
         return nil
     }
 
-    // Infuses instant local command replies with the user's active Voice Persona personality!
+    // Keeps local command replies clean, natural, and understated (no forced catchphrase spam!)
     static func stylizeReply(_ base: String, personaId: String, alreadyStyled: Bool = false) -> String {
         let clean = base.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !alreadyStyled else { return clean }
         let hour = Calendar.current.component(.hour, from: Date())
         let isLate = hour >= 23 || hour < 5
-
-        switch personaId.lowercased() {
-        case "rocky", "rocky-chords":
-            let low = clean.lowercased()
-            if low.contains("tidak ditemukan") || low.contains("gagal") {
-                return "Bad bad bad! \(clean) Wait. Rocky think think think."
-            }
-            if low.contains("fokus") || low.contains("belajar") || low.contains("dimulai") {
-                return "Understand! \(clean) Time go build, Gung. Good good good! Fist my bump!"
-            }
-            if low.contains("commit") || low.contains("streak") || low.contains("github") {
-                return "Amaze amaze amaze! \(clean) Is full good, Gung! Fist my bump!"
-            }
-            if low.contains("jam ") && isLate {
-                return "\(clean) Is late now, Gung. You go sleep soon, question? Rocky watch!"
-            }
-            return "Understand! \(clean) Good good good, Gung!"
-
-        case "jarvis":
-            if isLate && clean.lowercased().contains("jam ") {
-                return "\(clean) Might I remind you that seven to eight hours of sleep keeps performance optimal, Gung."
-            }
-            return "Certainly, Gung. \(clean)"
-
-        case "tars":
-            if isLate && clean.lowercased().contains("jam ") {
-                return "\(clean) Honesty setting ninety percent: you should consider sleeping soon, Gung."
-            }
-            return "Roger that, Gung. \(clean)"
-
-        case "baymax":
-            return "Of course, Gung. \(clean)"
-
-        case "coach":
-            return "\(clean) Stay sharp, Gung."
-
-        default:
-            return clean
+        if isLate && clean.lowercased().contains("jam ") {
+            return "\(clean) Udah cukup larut nih, Gung."
         }
+        return clean
     }
 
     private static func extractFirstInt(in text: String) -> Int? {
