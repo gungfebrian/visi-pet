@@ -1083,22 +1083,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let id = (body["id"] as? String) ?? ""
             let isLiquidGlass: Bool
             if #available(macOS 26.0, *) { isLiquidGlass = true } else { isLiquidGlass = false }
-            resolveProxy(
-                on: senderWebView,
-                id: id,
-                payload: [
-                    "ok": true,
-                    "clis": CliBridge.installedClis(),
-                    "localVoices": AudioVoiceEngine.localVoiceAvailability(),
-                    "hooksInstalled": CliBridge.antigravityHooksInstalled(),
-                    "launchAtLogin": UsageAndSystemBridge.isLaunchAtLoginEnabled(),
-                    "permissions": permissionsDict(),
-                    "agyWarm": CliBridge.isAntigravityWarm(),
-                    "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
-                    "liquidGlass": isLiquidGlass,
-                    "voices": voiceEngine.availableAppleVoices()
-                ]
-            )
+            let perms = permissionsDict()
+            let voices = voiceEngine.availableAppleVoices()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let agyEmail = CliBridge.antigravityAccountEmail()
+                self?.resolveProxy(
+                    on: senderWebView,
+                    id: id,
+                    payload: [
+                        "ok": true,
+                        "clis": CliBridge.installedClis(),
+                        "localVoices": AudioVoiceEngine.localVoiceAvailability(),
+                        "hooksInstalled": CliBridge.antigravityHooksInstalled(),
+                        "launchAtLogin": UsageAndSystemBridge.isLaunchAtLoginEnabled(),
+                        "permissions": perms,
+                        "agyWarm": CliBridge.isAntigravityWarm(),
+                        "agyAccount": agyEmail,
+                        "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
+                        "liquidGlass": isLiquidGlass,
+                        "voices": voices
+                    ]
+                )
+            }
         default:
             break
         }
@@ -1542,6 +1548,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
             } else {
                 sendResponse(conn: conn, status: "400 Bad Request", contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"invalid json\"}".utf8))
+            }
+            return
+        }
+
+        if method == "POST" && path == "/reset-worker" {
+            UsageAndSystemBridge.clearAntigravityCache()
+            CliBridge.resetAntigravityWorker(rewarm: true)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let email = CliBridge.antigravityAccountEmail()
+                self?.sendGlassEvent(["type": "accountUpdated", "agyAccount": email])
+                let body = "{\"ok\":true,\"account\":\"\(email)\"}"
+                self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data(body.utf8))
             }
             return
         }

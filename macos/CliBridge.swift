@@ -360,18 +360,38 @@ enum CliBridge {
         }
     }
 
+    static func antigravityAccountEmail() -> String {
+        guard let binPath = findBinary("agy") else { return "" }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binPath)
+        proc.arguments = ["login", "--status"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+        } catch {
+            return ""
+        }
+        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: killer)
+        proc.waitUntilExit()
+        killer.cancel()
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if let range = text.range(of: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, options: .regularExpression) {
+            return String(text[range])
+        }
+        return ""
+    }
+
     // Account Switcher helpers (uses official interactive apps/CLIs — never touches tokens directly!)
     static func switchAccount(provider: String) {
         switch provider {
         case "antigravity":
             resetAntigravityWorker(rewarm: false)
-            if FileManager.default.fileExists(atPath: "/Applications/Antigravity.app") {
-                openAppOrScript(appPath: "/Applications/Antigravity.app", terminalCmd: nil)
-            } else if FileManager.default.fileExists(atPath: "/Applications/Gemini.app") {
-                openAppOrScript(appPath: "/Applications/Gemini.app", terminalCmd: nil)
-            } else {
-                openAppOrScript(appPath: nil, terminalCmd: "agy")
-            }
+            let agyBin = findBinary("agy") ?? "/Applications/Gemini.app/Contents/Helpers/agy"
+            let cmd = "\"\(agyBin)\" logout; \"\(agyBin)\" login && curl -s -X POST http://127.0.0.1:4789/reset-worker >/dev/null && echo 'VisiPet synced with new Antigravity account!'"
+            openAppOrScript(appPath: nil, terminalCmd: cmd)
         case "reset-worker":
             resetAntigravityWorker(rewarm: true)
         case "codex":

@@ -63,6 +63,7 @@ type SystemInfo = {
   launchAtLogin: boolean;
   liquidGlass: boolean;
   agyWarm?: boolean;
+  agyAccount?: string;
   permissions?: { microphone: boolean; speech: boolean; screen: boolean };
   voices: { id: string; name: string; lang: string }[];
 };
@@ -85,6 +86,7 @@ type UsageSnapshot = {
     total?: number;
     hooksActive?: boolean;
     cliConnected?: boolean;
+    account?: string;
     gemini5hRemaining?: number;
     gemini5hResetAt?: number;
     geminiWeekRemaining?: number;
@@ -499,6 +501,11 @@ export function GlassPanelApp() {
         });
       } else if (t === "loginItemChanged") {
         setSysInfo((prev) => ({ ...prev, launchAtLogin: Boolean(ev.enabled) }));
+      } else if (t === "accountUpdated") {
+        if (typeof ev.agyAccount === "string") {
+          setSysInfo((prev) => ({ ...prev, agyAccount: ev.agyAccount as string, agyWarm: true }));
+        }
+        refreshUsage(true);
       } else if (t === "toggleVoiceHotkey") {
         setListening((curr) => {
           if (curr) {
@@ -1404,7 +1411,9 @@ export function GlassPanelApp() {
 
           <div className="well">
             <div className="well-head">
-              <span className="well-title">Antigravity</span>
+              <span className="well-title">
+                Antigravity{usage.antigravity?.account ? ` · ${usage.antigravity.account}` : ""}
+              </span>
               <span className="meta-pill">
                 {usage.antigravity?.cliConnected ? "Login Connected" : usage.antigravity?.hooksActive ? "Hooks synced" : "Offline"}
               </span>
@@ -1569,9 +1578,7 @@ export function GlassPanelApp() {
               <span className="well-title">AI Brain & Accounts</span>
               <span className="meta-pill">
                 {settings.provider === "antigravity-cli"
-                  ? sysInfo.agyWarm
-                    ? "Warm"
-                    : "Standby"
+                  ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Warm" : "Standby")
                   : providerShort[settings.provider]}
               </span>
             </div>

@@ -341,6 +341,13 @@ enum UsageAndSystemBridge {
         return out
     }
 
+    static func clearAntigravityCache() {
+        cacheLock.lock()
+        cachedAgyQuota = [:]
+        cachedAgyAt = .distantPast
+        cacheLock.unlock()
+    }
+
     private static func readAntigravityUsage(forceRefresh: Bool) -> [String: Any] {
         let brainRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/antigravity/brain")
         let fm = FileManager.default
@@ -362,7 +369,8 @@ enum UsageAndSystemBridge {
             "week": week,
             "total": items.count,
             "hooksActive": CliBridge.antigravityHooksInstalled(),
-            "cliConnected": CliBridge.findBinary("agy") != nil
+            "cliConnected": CliBridge.findBinary("agy") != nil,
+            "account": CliBridge.antigravityAccountEmail()
         ]
         for (k, v) in fetchAgyQuota(forceRefresh: forceRefresh) {
             result[k] = v
