@@ -6,6 +6,8 @@ enum UsageAndSystemBridge {
     private static let launchAgentLabel = "local.visi.pet"
     private static var cachedAgyQuota: [String: Any] = [:]
     private static var cachedAgyAt: Date = .distantPast
+    private static var cachedGitHub: [String: Any] = [:]
+    private static var cachedGitHubAt: Date = .distantPast
     private static let cacheLock = NSLock()
 
     private static var launchAgentURL: URL {
@@ -48,17 +50,152 @@ enum UsageAndSystemBridge {
     // Collects safe local usage snapshot asynchronously
     static func collectUsage(forceRefresh: Bool = false, completion: @escaping ([String: Any]) -> Void) {
         DispatchQueue.global(qos: .utility).async {
-            let codex = readCodexUsage()
-            let antigravity = readAntigravityUsage(forceRefresh: forceRefresh)
-            let claude = readClaudeUsage()
+            let group = DispatchGroup()
+            var codex: [String: Any] = [:]
+            var antigravity: [String: Any] = [:]
+            var claude: [String: Any] = [:]
+            var github: [String: Any] = [:]
+
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                codex = readCodexUsage()
+                claude = readClaudeUsage()
+                group.leave()
+            }
+
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                antigravity = readAntigravityUsage(forceRefresh: forceRefresh)
+                group.leave()
+            }
+
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                github = readGitHubUsage(forceRefresh: forceRefresh)
+                group.leave()
+            }
+
+            group.wait()
             completion([
                 "ok": true,
                 "updatedAt": Int(Date().timeIntervalSince1970 * 1000),
                 "codex": codex,
                 "antigravity": antigravity,
-                "claude": claude
+                "claude": claude,
+                "github": github
             ])
         }
+    }
+
+    static func quickGitHubSummary() -> String {
+        let gh = readGitHubUsage(forceRefresh: false)
+        guard (gh["available"] as? Bool) == true else {
+            return "Data GitHub belum tersedia. Pastikan gh CLI sudah login."
+        }
+        let user = (gh["username"] as? String) ?? "GitHub"
+        let today = (gh["todayCommits"] as? Int) ?? 0
+        let week = (gh["weekCommits"] as? Int) ?? 0
+        let streak = (gh["streakDays"] as? Int) ?? 0
+        return "GitHub \(user): hari ini \(today) kontribusi, 7 hari terakhir \(week), streak \(streak) hari."
+    }
+
+    static func readGitHubUsage(forceRefresh: Bool) -> [String: Any] {
+        cacheLock.lock()
+        if !forceRefresh && !cachedGitHub.isEmpty && Date().timeIntervalSince(cachedGitHubAt) < 300 {
+            let copy = cachedGitHub
+            cacheLock.unlock()
+            return copy
+        }
+        let staleCopy = cachedGitHub
+        cacheLock.unlock()
+
+        guard let ghPath = CliBridge.findBinary("gh") else {
+            return ["available": false]
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: ghPath)
+        proc.arguments = [
+            "api", "graphql",
+            "-f", "query={ viewer { login contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } } } }"
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        proc.environment = env
+
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+
+        do {
+            try proc.run()
+        } catch {
+            return staleCopy.isEmpty ? ["available": false] : staleCopy
+        }
+
+        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 7, execute: killer)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        killer.cancel()
+
+        guard proc.terminationStatus == 0,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = root["data"] as? [String: Any],
+              let viewer = dataObj["viewer"] as? [String: Any],
+              let contrib = viewer["contributionsCollection"] as? [String: Any],
+              let calendar = contrib["contributionCalendar"] as? [String: Any],
+              let weeks = calendar["weeks"] as? [[String: Any]] else {
+            return staleCopy.isEmpty ? ["available": false] : staleCopy
+        }
+
+        let username = (viewer["login"] as? String) ?? ""
+        let totalYear = (calendar["totalContributions"] as? Int) ?? 0
+
+        var days: [(date: String, count: Int)] = []
+        for week in weeks {
+            guard let weekDays = week["contributionDays"] as? [[String: Any]] else { continue }
+            for day in weekDays {
+                if let date = day["date"] as? String {
+                    let count = (day["contributionCount"] as? Int) ?? 0
+                    days.append((date: date, count: count))
+                }
+            }
+        }
+        days.sort { $0.date < $1.date }
+
+        let todayCommits = days.last?.count ?? 0
+        let weekCommits = days.suffix(7).reduce(0) { $0 + $1.count }
+
+        var streakDays = 0
+        var idx = days.count - 1
+        if idx >= 0 && days[idx].count == 0 {
+            idx -= 1
+        }
+        while idx >= 0 && days[idx].count > 0 {
+            streakDays += 1
+            idx -= 1
+        }
+
+        let last14: [[String: Any]] = days.suffix(14).map { d in
+            ["date": d.date, "count": d.count]
+        }
+
+        let out: [String: Any] = [
+            "available": true,
+            "username": username,
+            "todayCommits": todayCommits,
+            "weekCommits": weekCommits,
+            "streakDays": streakDays,
+            "totalYear": totalYear,
+            "last14": last14
+        ]
+
+        cacheLock.lock()
+        cachedGitHub = out
+        cachedGitHubAt = Date()
+        cacheLock.unlock()
+        return out
     }
 
     private static func readCodexUsage() -> [String: Any] {

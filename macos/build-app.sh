@@ -31,6 +31,7 @@ swiftc -O \
   "$ROOT/macos/WindowBehavior.swift" \
   "$ROOT/macos/CliBridge.swift" \
   "$ROOT/macos/UsageBridge.swift" \
+  "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \
   "$ROOT/macos/VisiPet.swift" \
   -o "$APP/Contents/MacOS/VisiPet"

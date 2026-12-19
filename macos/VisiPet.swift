@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var clickThroughItem: NSMenuItem!
     private var snoozeItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var studyStatusMenuItem: NSMenuItem!
 
     private var httpLock = NSLock()
     private var activeHttpTasks: [String: URLSessionDataTask] = [:]
@@ -42,15 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var dragStartOrigin: NSPoint = .zero
     private var lastMousePoint: NSPoint = .zero
     private var gazeTimer: Timer?
-    private var focusTimer: Timer?
     private var httpListener: NWListener?
     private var hotKeyRef: EventHotKeyRef?
     private var voiceHotKeyRef: EventHotKeyRef?
+    private var focusHotKeyRef: EventHotKeyRef?
     private var appResignObserver: NSObjectProtocol?
     private let serverPort: UInt16 = 4789
 
     private let voiceEngine = AudioVoiceEngine()
     private let behaviorEngine = WindowBehaviorEngine()
+    private let studyEngine = StudyEngine()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
@@ -61,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupStatusBar()
         wireVoiceEngine()
         wireBehaviorEngine()
+        wireStudyEngine()
         registerGlobalHotkey()
         // Auto-hide GlassPanel cleanly like a native macOS popover when clicking another app!
         appResignObserver = NotificationCenter.default.addObserver(
@@ -78,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationWillTerminate(_ notification: Notification) {
         if let obs = appResignObserver { NotificationCenter.default.removeObserver(obs) }
         gazeTimer?.invalidate()
-        focusTimer?.invalidate()
+        studyEngine.stop()
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
@@ -86,11 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         httpListener?.cancel()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
         if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk) }
+        if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk) }
     }
 
     // Zero-permission global hotkeys:
     //   Control + Option + V -> Toggle Liquid Glass panel
     //   Control + Option + M -> Instant Voice Command (listen immediately from any app!)
+    //   Control + Option + F -> Open Focus Studio (Study Blocks, Pomodoro, Alarms, Pillars)
     private func registerGlobalHotkey() {
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(
@@ -109,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 DispatchQueue.main.async {
                     if hkID.id == 2 {
                         AppDelegate.sharedDelegate?.triggerVoiceHotkey()
+                    } else if hkID.id == 3 {
+                        AppDelegate.sharedDelegate?.triggerFocusHotkey()
                     } else {
                         AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
                     }
@@ -125,6 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let voiceID = EventHotKeyID(signature: OSType(0x56495349), id: 2)
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), voiceID, GetApplicationEventTarget(), 0, &voiceHotKeyRef)
+
+        let focusID = EventHotKeyID(signature: OSType(0x56495349), id: 3)
+        RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), focusID, GetApplicationEventTarget(), 0, &focusHotKeyRef)
     }
 
     private func toggleGlassFromHotkey() {
@@ -134,6 +144,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func triggerVoiceHotkey() {
         if !isGlassOpen { setGlassOpen(true, tab: "chat") }
         sendGlassEvent(["type": "toggleVoiceHotkey"])
+    }
+
+    private func triggerFocusHotkey() {
+        if !isGlassOpen {
+            setGlassOpen(true)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            glassPanel.makeKeyAndOrderFront(nil)
+        }
+        sendGlassEvent(["type": "openFocus"])
     }
 
     // Standard hidden Edit menu so Cmd+C / Cmd+V / Cmd+X / Cmd+A work inside WKWebView inputs.
@@ -282,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let tab = tab {
                 sendGlassEvent(["type": "setTab", "tab": tab])
             }
+            sendGlassEvent(["type": "studyState", "snapshot": studyEngine.snapshotDict()])
             sendGlassEvent(["type": "opened"])
         } else {
             glassPanel.orderOut(nil)
@@ -348,6 +369,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             self?.sendPetCommand(["feeling": "startled", "hold": 1.6, "accent": "glance"])
         }
         behaviorEngine.start()
+    }
+
+    private func speakAnnouncement(_ text: String) {
+        let local = AudioVoiceEngine.localVoiceAvailability()
+        if local["piper"] == true {
+            voiceEngine.speakLocalNeural(engineName: "piper", text: text, language: "id", instruct: "")
+        } else {
+            voiceEngine.speakApple(text: text, voiceName: "Damayanti", rateWpm: 185)
+        }
+    }
+
+    private func updateStudyMenuBar(from snap: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let active = snap["active"] as? [String: Any] {
+                let phase = (active["phase"] as? String) ?? "study"
+                let track = (active["track"] as? String) ?? "Study"
+                let paused = (active["paused"] as? Bool) ?? false
+                let remSec = (active["remainingSec"] as? Int) ?? 0
+                let mmss = String(format: "%02d:%02d", remSec / 60, remSec % 60)
+                if paused {
+                    self.studyStatusMenuItem?.title = "Study: Paused · \(track) (\(mmss))"
+                    self.statusItem?.button?.title = " \(mmss)"
+                } else if phase == "break" {
+                    self.studyStatusMenuItem?.title = "Study: Break (\(mmss))"
+                    self.statusItem?.button?.title = " Break \(max(1, (remSec + 59) / 60))m"
+                } else {
+                    self.studyStatusMenuItem?.title = "Study: \(track) (\(mmss))"
+                    self.statusItem?.button?.title = " \(mmss)"
+                }
+            } else {
+                let todayNet = (snap["todayNetMin"] as? Int) ?? 0
+                self.studyStatusMenuItem?.title = todayNet > 0 ? "Study: \(todayNet)m today" : "Study: Ready"
+                self.statusItem?.button?.title = ""
+            }
+        }
+    }
+
+    private func wireStudyEngine() {
+        studyEngine.onStateChange = { [weak self] snap in
+            guard let self = self else { return }
+            self.sendGlassEvent(["type": "studyState", "snapshot": snap])
+            self.updateStudyMenuBar(from: snap)
+        }
+        studyEngine.onHalfway = { [weak self] _, _, remainingMin in
+            self?.sendPetCommand([
+                "feeling": "warm",
+                "hold": 3.0,
+                "pill": "Halfway · \(remainingMin)m left",
+                "pillDuration": 4000
+            ])
+        }
+        studyEngine.onStudyPhaseComplete = { [weak self] record, breakMin in
+            guard let self = self else { return }
+            NSSound(named: NSSound.Name("Glass"))?.play()
+            self.sendPetCommand([
+                "activity": "idle",
+                "feeling": "delighted",
+                "hold": 5,
+                "accent": "up-nod",
+                "pill": "Block selesai · \(record.netStudyMin)m",
+                "pillDuration": 5500
+            ])
+            self.sendGlassEvent(["type": "focusState", "active": false])
+            let spoken = breakMin > 0
+                ? "Blok \(record.track) selesai, \(record.netStudyMin) menit fokus tercatat. Istirahat \(breakMin) menit ya Gung."
+                : "Blok \(record.track) selesai, \(record.netStudyMin) menit fokus tercatat. Istirahat sebentar ya Gung."
+            self.speakAnnouncement(spoken)
+        }
+        studyEngine.onBreakComplete = { [weak self] _ in
+            guard let self = self else { return }
+            NSSound(named: NSSound.Name("Pop"))?.play()
+            self.sendPetCommand([
+                "activity": "idle",
+                "feeling": "curious",
+                "hold": 3.5,
+                "accent": "soft-nod",
+                "pill": "Istirahat selesai",
+                "pillDuration": 4500
+            ])
+            self.speakAnnouncement("Istirahat selesai, siap lanjut kapan pun kamu mau.")
+        }
+        studyEngine.onAlarmFired = { [weak self] alarm in
+            guard let self = self else { return }
+            NSSound(named: NSSound.Name("Glass"))?.play()
+            if self.isSnoozed || !self.petPanel.isVisible {
+                self.isSnoozed = false
+                self.snoozeItem.state = .off
+                self.petPanel.orderFrontRegardless()
+                self.sendPetPower(paused: false)
+            }
+            self.sendPetCommand([
+                "feeling": "delighted",
+                "hold": 5,
+                "accent": "up-nod",
+                "pill": alarm.label,
+                "pillDuration": 7000
+            ])
+            self.sendGlassEvent([
+                "type": "alarmFired",
+                "alarm": [
+                    "id": alarm.id,
+                    "label": alarm.label,
+                    "hour": alarm.hour,
+                    "minute": alarm.minute
+                ]
+            ])
+            self.speakAnnouncement("Alarm: \(alarm.label).")
+        }
+        updateStudyMenuBar(from: studyEngine.snapshotDict())
     }
 
     // Only polls mouse when gazeMode == "mouse" (ZERO work in Page / Wander / Still modes!)
@@ -441,6 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let res = res {
+                        var finalReply = res.reply
                         if let cmd = res.visiCmd {
                             if let g = cmd["gazeMode"] as? String {
                                 var next = self.behaviorEngine.config
@@ -450,15 +582,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             }
                             self.sendPetCommand(cmd)
                         }
-                        if let tab = res.openTab { self.sendGlassEvent(["type": "setTab", "tab": tab]) }
-                        if let mins = res.startFocusMinutes { self.startFocusSession(minutes: mins) }
-                        if res.stopFocus { self.stopFocusSession() }
+                        if let s = res.studyStart {
+                            self.studyEngine.startBlock(track: s.track, objective: s.objective, plannedMin: s.minutes, breakMin: s.breakMin)
+                            self.sendGlassEvent(["type": "focusState", "active": true, "endsAt": Int(Date().addingTimeInterval(Double(s.minutes * 60)).timeIntervalSince1970 * 1000)])
+                        } else if let mins = res.startFocusMinutes {
+                            self.startFocusSession(minutes: mins)
+                        }
+                        if let action = res.studyAction {
+                            switch action {
+                            case "pause":
+                                self.studyEngine.pause()
+                            case "resume":
+                                self.studyEngine.resume()
+                            case "finish":
+                                if let rec = self.studyEngine.finish(cancelled: false) {
+                                    finalReply = "Blok \(rec.track) selesai, \(rec.netStudyMin) menit fokus tercatat."
+                                }
+                                self.sendGlassEvent(["type": "focusState", "active": false])
+                            case "cancel":
+                                self.studyEngine.finish(cancelled: true)
+                                self.sendGlassEvent(["type": "focusState", "active": false])
+                            case "status":
+                                finalReply = self.studyEngine.todaySummarySpoken()
+                            default:
+                                break
+                            }
+                        } else if res.stopFocus {
+                            self.stopFocusSession()
+                        }
+                        if let al = res.alarmAdd {
+                            self.studyEngine.addAlarm(label: al.label, hour: al.hour, minute: al.minute, repeatDaily: false, inMinutes: al.inMinutes)
+                        }
+                        if res.openFocus {
+                            if !self.isGlassOpen { self.setGlassOpen(true) }
+                            self.sendGlassEvent(["type": "openFocus"])
+                        } else if let tab = res.openTab {
+                            if !self.isGlassOpen {
+                                self.setGlassOpen(true, tab: tab)
+                            } else {
+                                self.sendGlassEvent(["type": "setTab", "tab": tab])
+                            }
+                        }
                         if res.snooze {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
                                 self?.toggleSnooze()
                             }
                         }
-                        self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": res.reply])
+                        self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": true, "reply": finalReply])
                     } else {
                         self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
                     }
@@ -505,10 +675,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "enabled": active])
             }
         case "startFocus":
-            let mins = max(1, min(120, (body["minutes"] as? Int) ?? 25))
-            startFocusSession(minutes: mins)
+            let mins = max(1, min(180, intVal(body["minutes"]) ?? 25))
+            let track = (body["track"] as? String) ?? "Focus"
+            let breakMin = intVal(body["breakMin"]) ?? (mins >= 45 ? 10 : 5)
+            startFocusSession(minutes: mins, track: track, breakMin: breakMin)
         case "stopFocus":
             stopFocusSession()
+        case "getStudyState":
+            let snap = studyEngine.snapshotDict()
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: snap)
+            } else {
+                sendGlassEvent(["type": "studyState", "snapshot": snap])
+            }
+        case "studyStart":
+            let track = (body["track"] as? String) ?? "Deep Work"
+            let objective = (body["objective"] as? String) ?? ""
+            let plannedMin = max(1, min(180, intVal(body["plannedMin"]) ?? intVal(body["minutes"]) ?? 50))
+            let breakMin = max(0, min(60, intVal(body["breakMin"]) ?? 10))
+            studyEngine.startBlock(track: track, objective: objective, plannedMin: plannedMin, breakMin: breakMin)
+            sendPetCommand(["activity": "working", "feeling": "calm", "pill": "\(track) · \(plannedMin)m", "pillDuration": 3000])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "studyPause":
+            studyEngine.pause()
+            sendPetCommand(["activity": "idle", "feeling": "calm", "pill": "Paused", "pillDuration": 2200])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "studyResume":
+            studyEngine.resume()
+            sendPetCommand(["activity": "working", "feeling": "calm", "pill": "Resumed", "pillDuration": 2200])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "studyFinish":
+            let cancelled = (body["cancelled"] as? Bool) ?? false
+            let rec = studyEngine.finish(cancelled: cancelled)
+            let pill = cancelled
+                ? "Block dibatalkan"
+                : (rec != nil ? "Tercatat · \(rec!.netStudyMin)m" : "Sesi selesai")
+            sendPetCommand(["activity": "idle", "feeling": cancelled ? "calm" : "delighted", "hold": 3.0, "pill": pill, "pillDuration": 3000])
+            sendGlassEvent(["type": "focusState", "active": false])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "studySkipBreak":
+            studyEngine.skipBreak()
+            sendPetCommand(["activity": "idle", "feeling": "curious", "pill": "Break dilewati", "pillDuration": 2200])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "alarmAdd":
+            let label = (body["label"] as? String) ?? "Alarm"
+            let hour = intVal(body["hour"]) ?? 23
+            let minute = intVal(body["minute"]) ?? 0
+            let repeatDaily = (body["repeatDaily"] as? Bool) ?? false
+            let inMinutes = intVal(body["inMinutes"])
+            studyEngine.addAlarm(label: label, hour: hour, minute: minute, repeatDaily: repeatDaily, inMinutes: inMinutes)
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "alarmToggle":
+            let alarmId = (body["alarmId"] as? String) ?? (body["id"] as? String) ?? ""
+            let enabled = (body["enabled"] as? Bool) ?? false
+            if !alarmId.isEmpty {
+                studyEngine.toggleAlarm(id: alarmId, enabled: enabled)
+            }
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "alarmDelete":
+            let alarmId = (body["alarmId"] as? String) ?? (body["id"] as? String) ?? ""
+            if !alarmId.isEmpty {
+                studyEngine.deleteAlarm(id: alarmId)
+            }
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "pillarBump":
+            let key = (body["key"] as? String) ?? ""
+            let delta = intVal(body["delta"]) ?? 1
+            if !key.isEmpty {
+                studyEngine.bumpPillar(key: key, delta: delta)
+            }
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "copyText":
+            let text = (body["text"] as? String) ?? ""
+            if !text.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": true])
+            }
         case "speak":
             let engineName = (body["engine"] as? String) ?? "piper"
             let text = (body["text"] as? String) ?? ""
@@ -581,23 +844,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func startFocusSession(minutes: Int) {
-        focusTimer?.invalidate()
-        sendPetCommand(["activity": "working", "feeling": "calm", "pill": "Focus \(minutes)m", "pillDuration": 3000])
+    private func intVal(_ any: Any?) -> Int? {
+        if let i = any as? Int { return i }
+        if let d = any as? Double { return Int(d) }
+        if let s = any as? String { return Int(s) }
+        return nil
+    }
+
+    private func startFocusSession(minutes: Int, track: String = "Focus", breakMin: Int? = nil) {
+        let brk = breakMin ?? (minutes >= 45 ? 10 : 5)
+        studyEngine.startBlock(track: track, objective: "", plannedMin: minutes, breakMin: brk)
+        sendPetCommand(["activity": "working", "feeling": "calm", "pill": "\(track) · \(minutes)m", "pillDuration": 3000])
         sendGlassEvent(["type": "focusState", "active": true, "endsAt": Int(Date().addingTimeInterval(Double(minutes * 60)).timeIntervalSince1970 * 1000)])
-        focusTimer = Timer.scheduledTimer(withTimeInterval: Double(minutes * 60), repeats: false) { [weak self] _ in
-            guard let self = self else { return }
-            self.focusTimer = nil
-            self.sendPetCommand(["activity": "idle", "feeling": "delighted", "hold": 5, "accent": "up-nod", "pill": "Sesi fokus selesai!", "pillDuration": 5000])
-            self.sendGlassEvent(["type": "focusState", "active": false])
-            self.voiceEngine.speakApple(text: "Sesi fokus selesai! Istirahat sebentar ya.", voiceName: "Damayanti", rateWpm: 185)
-        }
     }
 
     private func stopFocusSession() {
-        focusTimer?.invalidate()
-        focusTimer = nil
-        sendPetCommand(["activity": "idle", "pill": "Focus selesai", "pillDuration": 1800])
+        let rec = studyEngine.finish(cancelled: false)
+        let pill = rec != nil ? "Focus selesai · \(rec!.netStudyMin)m" : "Focus selesai"
+        sendPetCommand(["activity": "idle", "pill": pill, "pillDuration": 1800])
         sendGlassEvent(["type": "focusState", "active": false])
     }
 
@@ -720,6 +984,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         menu = NSMenu()
         menu.addItem(withTitle: "Open Panel (⌃⌥V)", action: #selector(toggleGlassMenu), keyEquivalent: "")
+        menu.addItem(withTitle: "Focus Studio (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
+        studyStatusMenuItem = NSMenuItem(title: "Study: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
+        menu.addItem(studyStatusMenuItem)
         menu.addItem(withTitle: "Check Usage", action: #selector(openUsageMenu), keyEquivalent: "")
         menu.addItem(withTitle: "Focus 25m", action: #selector(startFocusMenu), keyEquivalent: "")
         snoozeItem = NSMenuItem(title: "Snooze / Stealth", action: #selector(toggleSnooze), keyEquivalent: "")
@@ -777,6 +1044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
+    @objc private func openFocusMenu() { triggerFocusHotkey() }
     @objc private func openUsageMenu() { setGlassOpen(true, tab: "usage") }
     @objc private func startFocusMenu() { startFocusSession(minutes: 25) }
 
@@ -967,6 +1235,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
                 self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
             }
+            return
+        }
+
+        if method == "GET" && path == "/study" {
+            let snap = studyEngine.snapshotDict()
+            let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
+            sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)
             return
         }
 

@@ -9,6 +9,36 @@ struct VoiceCommandResult {
     let startFocusMinutes: Int?
     let stopFocus: Bool
     let snooze: Bool
+    let studyStart: (track: String, objective: String, minutes: Int, breakMin: Int)?
+    let studyAction: String?
+    let alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)?
+    let openFocus: Bool
+
+    init(
+        handled: Bool,
+        reply: String,
+        visiCmd: [String: Any]? = nil,
+        openTab: String? = nil,
+        startFocusMinutes: Int? = nil,
+        stopFocus: Bool = false,
+        snooze: Bool = false,
+        studyStart: (track: String, objective: String, minutes: Int, breakMin: Int)? = nil,
+        studyAction: String? = nil,
+        alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)? = nil,
+        openFocus: Bool = false
+    ) {
+        self.handled = handled
+        self.reply = reply
+        self.visiCmd = visiCmd
+        self.openTab = openTab
+        self.startFocusMinutes = startFocusMinutes
+        self.stopFocus = stopFocus
+        self.snooze = snooze
+        self.studyStart = studyStart
+        self.studyAction = studyAction
+        self.alarmAdd = alarmAdd
+        self.openFocus = openFocus
+    }
 }
 
 // Instant personalized local voice/text command router for macOS.
@@ -51,60 +81,185 @@ enum VoiceCommandRouter {
         let lower = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return nil }
 
-        // 1. Open macOS apps: "buka <app>" / "open <app>"
+        // 1. Open personal project folders & macOS apps: "buka <target>" / "open <target>"
         if lower.hasPrefix("buka ") || lower.hasPrefix("open ") {
             let target = lower
                 .replacingOccurrences(of: "^(buka|open)\\s+", with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if target == "focus" || target == "focus studio" || target == "belajar" || target == "study" {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Membuka Focus Studio.",
+                    visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod"],
+                    openFocus: true
+                )
+            }
+
+            if target.contains("hyperdispatch") || target == "grab" {
+                let path = NSHomeDirectory() + "/Documents/CodingProject/grab-hyperdispatch-go"
+                let res = openProjectFolder(at: path)
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: res.ok ? "Membuka HyperDispatch di \(res.via)." : "Folder HyperDispatch tidak ditemukan.",
+                    visiCmd: ["feeling": res.ok ? "delighted" : "unsure", "hold": 2.5, "accent": res.ok ? "up-nod" : "tilt"]
+                )
+            }
+
+            if target == "ta" || target == "tugas akhir" || target == "kiosk" || target.contains("tugas akhir") || target.hasPrefix("ta ") {
+                let path = NSHomeDirectory() + "/Documents/CodingProject/TugasAkhirKIOSK"
+                let res = openProjectFolder(at: path)
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: res.ok ? "Membuka TugasAkhirKIOSK di \(res.via)." : "Folder TugasAkhirKIOSK tidak ditemukan.",
+                    visiCmd: ["feeling": res.ok ? "delighted" : "unsure", "hold": 2.5, "accent": res.ok ? "up-nod" : "tilt"]
+                )
+            }
+
+            if target.contains("portfolio") || target == "porto" || target.contains("gungporto") {
+                let path = NSHomeDirectory() + "/Documents/CodingProject/gungporto"
+                let res = openProjectFolder(at: path)
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: res.ok ? "Membuka portfolio di \(res.via)." : "Folder gungporto tidak ditemukan.",
+                    visiCmd: ["feeling": res.ok ? "delighted" : "unsure", "hold": 2.5, "accent": res.ok ? "up-nod" : "tilt"]
+                )
+            }
+
+            if target == "notion" || target.contains("notion") {
+                let openedApp = openApp(named: "Notion")
+                let ok = openedApp || openURL("https://www.notion.so")
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: ok ? "Membuka Notion." : "Gagal membuka Notion.",
+                    visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.5, "accent": ok ? "up-nod" : "tilt"]
+                )
+            }
+
             if let appName = appAliases[target] ?? appAliases.first(where: { target.contains($0.key) })?.value {
                 let ok = openApp(named: appName)
                 return VoiceCommandResult(
                     handled: true,
                     reply: ok ? "Membuka \(appName)." : "Aplikasi \(appName) tidak ditemukan.",
-                    visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.5, "accent": ok ? "up-nod" : "tilt"],
-                    openTab: nil,
-                    startFocusMinutes: nil,
-                    stopFocus: false,
-                    snooze: false
+                    visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.5, "accent": ok ? "up-nod" : "tilt"]
                 )
             }
         }
 
-        // 2. Check Usage
+        // 2. GitHub Activity & Usage
+        if lower.contains("cek github") || lower.contains("check github") || lower.contains("commit hari ini") || lower.contains("kontribusi github") || lower.contains("streak github") {
+            let summary = UsageAndSystemBridge.quickGitHubSummary()
+            return VoiceCommandResult(
+                handled: true,
+                reply: summary,
+                visiCmd: ["feeling": "curious", "hold": 2.8, "accent": "soft-nod"],
+                openTab: "usage"
+            )
+        }
+
         if lower.contains("cek usage") || lower.contains("check usage") || lower.contains("cek kuota") || lower.contains("sisa kuota") {
             return VoiceCommandResult(
                 handled: true,
                 reply: "Ini ringkasan usage AI kamu.",
                 visiCmd: ["feeling": "curious", "hold": 2.5, "accent": "soft-nod"],
-                openTab: "usage",
-                startFocusMinutes: nil,
-                stopFocus: false,
-                snooze: false
+                openTab: "usage"
             )
         }
 
-        // 3. Focus timer: "mulai fokus" / "focus 25" / "stop fokus"
+        // 3. Study Block Timer Controls (Pause / Resume / Finish / Cancel / Status)
+        if lower.contains("pause timer") || lower.contains("jeda belajar") || lower.contains("jeda timer") || lower.contains("pause belajar") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Timer dijeda. Waktu jeda tidak masuk durasi fokus.",
+                visiCmd: ["activity": "idle", "feeling": "calm", "hold": 2.2, "pill": "Timer dijeda", "pillDuration": 2500],
+                studyAction: "pause"
+            )
+        }
+        if lower.contains("lanjut belajar") || lower.contains("resume timer") || lower.contains("lanjutkan belajar") || lower.contains("resume belajar") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Blok belajar dilanjutkan.",
+                visiCmd: ["activity": "working", "feeling": "calm", "pill": "Lanjut fokus", "pillDuration": 2500],
+                studyAction: "resume"
+            )
+        }
+        if lower.contains("batal belajar") || lower.contains("batalkan belajar") || lower.contains("cancel study") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Blok belajar dibatalkan.",
+                visiCmd: ["activity": "idle", "feeling": "calm", "hold": 2.2, "pill": "Block dibatalkan", "pillDuration": 2500],
+                studyAction: "cancel"
+            )
+        }
+        if lower.contains("selesai belajar") || lower.contains("stop belajar") || lower.contains("akhiri belajar") || lower.contains("finish study") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Blok belajar dihentikan dan dicatat.",
+                visiCmd: ["activity": "idle", "feeling": "delighted", "hold": 3.0, "accent": "up-nod"],
+                studyAction: "finish"
+            )
+        }
+        if lower.contains("cek belajar") || lower.contains("berapa lama belajar") || lower.contains("status belajar") || lower.contains("progres belajar") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "",
+                visiCmd: ["feeling": "curious", "hold": 2.5, "accent": "soft-nod"],
+                studyAction: "status",
+                openFocus: true
+            )
+        }
+
+        // 4. Personalized Study Block Start: "mulai belajar [go/dsa/swift/ta/ios/deep] [N] menit"
+        if lower.contains("mulai belajar") || lower.contains("start study") || lower.contains("mulai blok") ||
+            (lower.hasPrefix("belajar ") && (lower.contains("menit") || extractFirstInt(in: lower) != nil)) {
+            let parsed = parseStudyBlockRequest(lower)
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Blok \(parsed.track) \(parsed.minutes) menit dimulai. Break \(parsed.breakMin) menit setelahnya.",
+                visiCmd: ["activity": "working", "feeling": "calm", "pill": "\(parsed.track) · \(parsed.minutes)m", "pillDuration": 3200],
+                studyStart: (track: parsed.track, objective: "", minutes: parsed.minutes, breakMin: parsed.breakMin),
+                openFocus: true
+            )
+        }
+
+        // 5. Alarms: "pasang alarm jam 23:00 ...", "alarm 22.30 ...", "alarm 15 menit ...", "ingatkan 10 menit ..."
+        if lower.contains("alarm") || lower.hasPrefix("ingatkan") || lower.contains("ingatkan ") {
+            if let parsed = parseAlarmRequest(rawText: rawText, lower: lower) {
+                let replyText: String
+                if let inMin = parsed.inMinutes {
+                    replyText = "Alarm \(parsed.label) dipasang untuk \(inMin) menit lagi."
+                } else {
+                    replyText = String(format: "Alarm %@ dipasang untuk jam %02d:%02d.", parsed.label, parsed.hour, parsed.minute)
+                }
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: replyText,
+                    visiCmd: ["feeling": "delighted", "hold": 2.5, "accent": "soft-nod", "pill": "Alarm dipasang", "pillDuration": 2800],
+                    alarmAdd: parsed,
+                    openFocus: true
+                )
+            }
+        }
+
+        // 6. Legacy Focus / Pomodoro timer: "mulai fokus" / "pomodoro" / "stop fokus"
         if lower.contains("stop fokus") || lower.contains("berhenti fokus") || lower.contains("stop focus") {
             return VoiceCommandResult(
                 handled: true,
                 reply: "Sesi fokus dihentikan.",
                 visiCmd: ["activity": "idle", "feeling": "calm", "hold": 2.5],
-                openTab: nil,
-                startFocusMinutes: nil,
-                stopFocus: true,
-                snooze: false
+                stopFocus: true
             )
         }
         if lower.contains("mulai fokus") || lower.contains("start focus") || lower.contains("pomodoro") {
-            let mins = extractFirstInt(in: lower) ?? 25
+            let mins = max(1, min(180, extractFirstInt(in: lower) ?? 25))
+            let brk = mins >= 45 ? 10 : 5
             return VoiceCommandResult(
                 handled: true,
                 reply: "Fokus \(mins) menit dimulai. Semangat!",
-                visiCmd: ["activity": "working", "feeling": "calm"],
-                openTab: nil,
+                visiCmd: ["activity": "working", "feeling": "calm", "pill": "Focus · \(mins)m", "pillDuration": 3000],
                 startFocusMinutes: mins,
-                stopFocus: false,
-                snooze: false
+                studyStart: (track: "Pomodoro", objective: "", minutes: mins, breakMin: brk),
+                openFocus: true
             )
         }
 
@@ -226,6 +381,154 @@ enum VoiceCommandRouter {
     private static func extractFirstInt(in text: String) -> Int? {
         guard let match = text.range(of: "\\d+", options: .regularExpression) else { return nil }
         return Int(text[match])
+    }
+
+    private static func matchesWord(_ word: String, in text: String) -> Bool {
+        text.range(of: "\\b\(word)\\b", options: .regularExpression) != nil
+    }
+
+    private static func parseStudyBlockRequest(_ lower: String) -> (track: String, minutes: Int, breakMin: Int) {
+        var track = "Deep Work"
+        var defaultMin = 50
+
+        if matchesWord("go", in: lower) || lower.contains("golang") || lower.contains("backend") || lower.contains("hyperdispatch") {
+            track = "Go Backend"
+            defaultMin = 60
+        } else if matchesWord("dsa", in: lower) || lower.contains("algo") || lower.contains("leetcode") || lower.contains("blank") {
+            track = "DSA"
+            defaultMin = 50
+        } else if matchesWord("ta", in: lower) || lower.contains("tugas akhir") || lower.contains("kiosk") || lower.contains("skripsi") {
+            track = "TA KIOSK"
+            defaultMin = 50
+        } else if lower.contains("swift") || matchesWord("ios", in: lower) || lower.contains("macos") {
+            track = "Swift / iOS"
+            defaultMin = 50
+        } else if lower.contains("deep") {
+            track = "Deep Work"
+            defaultMin = 50
+        }
+
+        let mins = max(5, min(180, extractFirstInt(in: lower) ?? defaultMin))
+        return (track: track, minutes: mins, breakMin: 10)
+    }
+
+    private static func parseAlarmRequest(rawText: String, lower: String) -> (label: String, hour: Int, minute: Int, inMinutes: Int?)? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullNSRange = NSRange(trimmed.startIndex..., in: trimmed)
+
+        // Case A: Relative minutes: "alarm 15 menit ...", "ingatkan 10 menit ..."
+        if let relRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:menit|mnt|min)\\b", options: .caseInsensitive),
+           let match = relRegex.firstMatch(in: trimmed, range: fullNSRange),
+           let numRange = Range(match.range(at: 1), in: trimmed),
+           let minsRaw = Int(trimmed[numRange]), minsRaw > 0 {
+            let mins = max(1, min(720, minsRaw))
+            let targetDate = Date().addingTimeInterval(Double(mins * 60))
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: targetDate)
+            let h = comps.hour ?? 0
+            let m = comps.minute ?? 0
+
+            var cleaned = trimmed
+            if let fullRange = Range(match.range(at: 0), in: cleaned) {
+                cleaned.removeSubrange(fullRange)
+            }
+            let label = cleanAlarmLabel(cleaned, fallback: "Pengingat \(mins)m")
+            return (label: label, hour: h, minute: m, inMinutes: mins)
+        }
+
+        // Case B: Clock time HH:MM or HH.MM: "pasang alarm jam 23:00 ...", "alarm 22.30 ..."
+        if let hmRegex = try? NSRegularExpression(pattern: "\\b(\\d{1,2})[:.](\\d{2})\\b"),
+           let match = hmRegex.firstMatch(in: trimmed, range: fullNSRange),
+           let hRange = Range(match.range(at: 1), in: trimmed),
+           let mRange = Range(match.range(at: 2), in: trimmed),
+           let h = Int(trimmed[hRange]),
+           let m = Int(trimmed[mRange]),
+           (0...23).contains(h), (0...59).contains(m) {
+            var cleaned = trimmed
+            if let fullRange = Range(match.range(at: 0), in: cleaned) {
+                cleaned.removeSubrange(fullRange)
+            }
+            let fallback = String(format: "Alarm %02d:%02d", h, m)
+            let label = cleanAlarmLabel(cleaned, fallback: fallback)
+            return (label: label, hour: h, minute: m, inMinutes: nil)
+        }
+
+        // Case C: Clock hour only: "pasang alarm jam 23 ..."
+        if let hRegex = try? NSRegularExpression(pattern: "\\b(?:jam|pukul)\\s+(\\d{1,2})\\b", options: .caseInsensitive),
+           let match = hRegex.firstMatch(in: trimmed, range: fullNSRange),
+           let hRange = Range(match.range(at: 1), in: trimmed),
+           let h = Int(trimmed[hRange]),
+           (0...23).contains(h) {
+            var cleaned = trimmed
+            if let fullRange = Range(match.range(at: 0), in: cleaned) {
+                cleaned.removeSubrange(fullRange)
+            }
+            let fallback = String(format: "Alarm %02d:00", h)
+            let label = cleanAlarmLabel(cleaned, fallback: fallback)
+            return (label: label, hour: h, minute: 0, inMinutes: nil)
+        }
+
+        return nil
+    }
+
+    private static func cleanAlarmLabel(_ raw: String, fallback: String) -> String {
+        var s = raw
+        let stripPatterns = [
+            "(?i)\\b(pasang|set|buat|tambah)\\s+alarm\\b",
+            "(?i)\\balarm\\b",
+            "(?i)\\bingatkan\\b",
+            "(?i)\\b(aku|saya|gue|untuk|buat|pada|jam|pukul|dalam|lagi|nanti)\\b"
+        ]
+        for pat in stripPatterns {
+            s = s.replacingOccurrences(of: pat, with: " ", options: .regularExpression)
+        }
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:-;")))
+        guard !s.isEmpty else { return fallback }
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    private static func openProjectFolder(at path: String) -> (ok: Bool, via: String) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            return (false, "")
+        }
+        if openTarget(path, withApp: "Cursor") { return (true, "Cursor") }
+        if openTarget(path, withApp: "Visual Studio Code") { return (true, "VS Code") }
+        if openTarget(path, withApp: nil) { return (true, "Finder") }
+        return (false, "")
+    }
+
+    private static func openTarget(_ path: String, withApp app: String?) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        if let app = app {
+            proc.arguments = ["-a", app, path]
+        } else {
+            proc.arguments = [path]
+        }
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private static func openURL(_ urlStr: String) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = [urlStr]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
     }
 
     private static func openApp(named name: String) -> Bool {
