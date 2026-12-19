@@ -33,6 +33,7 @@ final class AudioVoiceEngine: NSObject {
     private var lastSentRms: Float = -1
     private var rmsTimer: Timer?
     private var isSpeakingFlag = false
+    var volumeBoost: Float = 1.4 // 0.5 ... 2.5 (50% - 250% Volume Booster with soft-clip limiter)
 
     // Persistent warm local Python TTS worker (Piper / OmniVoice)
     private let workerQueue = DispatchQueue(label: "visipet.tts.worker")
@@ -190,10 +191,11 @@ final class AudioVoiceEngine: NSObject {
         }
     }
 
-    private func playWavFile(_ url: URL, token: UUID, fx: String = "none", text: String = "") {
+    private func playWavFile(_ url: URL, token: UUID, fx: String = "none", text: String = "", volume: Float? = nil) {
+        let targetVol = max(0.25, min(2.5, volume ?? self.volumeBoost))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let finalURL = self.applyVoiceFxIfNeeded(inputURL: url, fx: fx, text: text)
+            let finalURL = self.applyVoiceFxIfNeeded(inputURL: url, fx: fx, text: text, volume: targetVol)
             if finalURL != url {
                 try? FileManager.default.removeItem(at: url)
             }
@@ -300,15 +302,48 @@ final class AudioVoiceEngine: NSObject {
         return buf
     }
 
-    // Native real-time-fast DSP voice personality renderer:
-    // - "rocky-clone": Preserves James Ortiz OmniVoice clone cleanly + adds subtle lore-accurate Eridian lexicon signature chimes
-    // - "rocky": Full word-by-word polyphonic Eridian chord engine (lahirumaramba/rocky MIT) layered cleanly with speech
-    // - "jarvis" / "tars" / "baymax": Character acoustic profiles
-    private func applyVoiceFxIfNeeded(inputURL: URL, fx: String, text: String) -> URL {
-        let mode = fx.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard mode == "rocky-clone" || mode == "rocky" || mode == "jarvis" || mode == "tars" || mode == "baymax" else {
-            return inputURL
+    // Smooth noise-gate + gentle de-hiss cleanup so cloned voices have ZERO background hiss (desis)!
+    private static func denoiseSpeech(_ input: [Float], sr: Double) -> [Float] {
+        let n = input.count
+        guard n > 0 else { return input }
+        var out = [Float](repeating: 0, count: n)
+        // 1. High-pass (~80Hz) + gentle de-hiss low-pass smoothing (~7.5kHz) to remove static/sibilance hiss
+        var hpPrevX: Float = 0
+        var hpPrevY: Float = 0
+        var lp: Float = 0
+        let lpAlpha: Float = Float(min(0.85, (2.0 * Double.pi * 7200.0) / (2.0 * Double.pi * 7200.0 + sr)))
+        for i in 0..<n {
+            let x = input[i]
+            let hp = 0.98 * (hpPrevY + x - hpPrevX)
+            hpPrevX = x
+            hpPrevY = hp
+            lp += lpAlpha * (hp - lp)
+            out[i] = lp
         }
+        // 2. Smooth envelope noise-gate (fast 8ms attack, smooth 90ms release) silencing hiss floor below -40dB
+        var env: Float = 0
+        let atk: Float = expf(-1.0 / Float(max(1.0, sr * 0.008)))
+        let rel: Float = expf(-1.0 / Float(max(1.0, sr * 0.090)))
+        for i in 0..<n {
+            let ax = abs(out[i])
+            env = ax > env ? (atk * env + (1.0 - atk) * ax) : (rel * env + (1.0 - rel) * ax)
+            let g = max(0.0, min(1.0, (env - 0.009) / 0.018))
+            let smooth = g * g * (3.0 - 2.0 * g)
+            out[i] *= smooth
+        }
+        return out
+    }
+
+    // Native real-time-fast DSP voice personality renderer + clean Volume Booster (50% - 250% with soft limiter):
+    // - "rocky-clone": Clean denoised James Ortiz OmniVoice clone + subtle Eridian lexicon signature chimes
+    // - "rocky": Full word-by-word polyphonic Eridian chord engine (lahirumaramba/rocky MIT) layered cleanly with speech
+    // - "jarvis" / "tars" / "baymax" / "none": Character acoustic profiles + clean Volume Boost
+    private func applyVoiceFxIfNeeded(inputURL: URL, fx: String, text: String, volume: Float) -> URL {
+        let mode = fx.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsFx = (mode == "rocky-clone" || mode == "rocky" || mode == "jarvis" || mode == "tars" || mode == "baymax")
+        let needsGain = abs(volume - 1.0) > 0.03
+        guard needsFx || needsGain else { return inputURL }
+
         guard let inFile = try? AVAudioFile(forReading: inputURL) else { return inputURL }
         let sr = inFile.processingFormat.sampleRate
         let frameCount = AVAudioFrameCount(inFile.length)
@@ -327,12 +362,15 @@ final class AudioVoiceEngine: NSObject {
         var samples = [Float](repeating: 0, count: n)
         for i in 0..<n { samples[i] = ch0[i] }
 
+        if mode == "rocky-clone" || mode == "rocky" {
+            samples = Self.denoiseSpeech(samples, sr: sr)
+        }
+
         var output: [Float]
 
         switch mode {
         case "rocky-clone":
-            // Authentic James Ortiz cloned voice stays 100% pure & un-mangled!
-            // Add subtle Eridian lexicon chord greeting/cadence based on key words in the sentence.
+            // Authentic denoised James Ortiz cloned voice + subtle Eridian lexicon chord greeting/cadence!
             let lowerWords = text.lowercased()
                 .components(separatedBy: CharacterSet.alphanumerics.inverted)
                 .filter { !$0.isEmpty }
@@ -437,7 +475,19 @@ final class AudioVoiceEngine: NSObject {
             }
 
         default:
-            return inputURL
+            output = samples
+        }
+
+        // Clean Volume Booster (50% -> 250%) with smooth soft-clip limiter so loud speech NEVER distorts!
+        if abs(volume - 1.0) > 0.02 {
+            for i in 0..<output.count {
+                let boosted = output[i] * volume
+                if volume > 1.0 {
+                    output[i] = tanhf(boosted) * 0.97
+                } else {
+                    output[i] = max(-0.97, min(0.97, boosted))
+                }
+            }
         }
 
         let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-fx-\(UUID().uuidString).wav")
@@ -525,7 +575,7 @@ final class AudioVoiceEngine: NSObject {
     }
 
     // MARK: - Engine 1: Fixed Apple Native (`say` -> Float32 WAV -> AVAudioPlayerNode)
-    func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none") {
+    func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none", volume: Float? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -560,7 +610,7 @@ final class AudioVoiceEngine: NSObject {
                 return
             }
             if proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path) {
-                self?.playWavFile(outURL, token: token, fx: fx, text: trimmed)
+                self?.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
             } else {
                 // Retry with system default voice if named voice failed
                 let fallback = Process()
@@ -569,7 +619,7 @@ final class AudioVoiceEngine: NSObject {
                 try? fallback.run()
                 fallback.waitUntilExit()
                 if FileManager.default.fileExists(atPath: outURL.path) {
-                    self?.playWavFile(outURL, token: token, fx: fx, text: trimmed)
+                    self?.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
                 } else {
                     DispatchQueue.main.async { self?.finishPlayback(token: token) }
                 }
@@ -642,7 +692,7 @@ final class AudioVoiceEngine: NSObject {
         }
     }
 
-    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "") {
+    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "", volume: Float? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -655,7 +705,7 @@ final class AudioVoiceEngine: NSObject {
         workerQueue.async { [weak self] in
             guard let self = self else { return }
             guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
-                DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx) }
+                DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume) }
                 return
             }
 
@@ -663,11 +713,11 @@ final class AudioVoiceEngine: NSObject {
             self.workerPending[reqId] = { [weak self] ok, path, _ in
                 guard let self = self else { return }
                 if ok, let p = path, FileManager.default.fileExists(atPath: p) {
-                    self.playWavFile(URL(fileURLWithPath: p), token: token, fx: fx, text: trimmed)
+                    self.playWavFile(URL(fileURLWithPath: p), token: token, fx: fx, text: trimmed, volume: volume)
                 } else {
                     DispatchQueue.main.async {
                         if self.activeSpeakToken == token {
-                            self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx)
+                            self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
                         }
                     }
                 }
@@ -692,10 +742,10 @@ final class AudioVoiceEngine: NSObject {
     }
 
     // MARK: - Engine 4: OpenAI Neural TTS (WAV 24kHz -> AVAudioPlayerNode)
-    func speakOpenAI(text: String, apiKey: String, voice: String, model: String, fx: String = "none") {
+    func speakOpenAI(text: String, apiKey: String, voice: String, model: String, fx: String = "none", volume: Float? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !apiKey.isEmpty else {
-            speakApple(text: text, voiceName: "Damayanti", rateWpm: nil, fx: fx)
+            speakApple(text: text, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
             return
         }
         if isListening { stopListening() }
@@ -723,14 +773,14 @@ final class AudioVoiceEngine: NSObject {
             guard error == nil, (200..<300).contains(code), let data = data, data.count > 44 else {
                 DispatchQueue.main.async {
                     if self.activeSpeakToken == token {
-                        self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx)
+                        self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
                     }
                 }
                 return
             }
             let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-oai-\(token.uuidString).wav")
             if (try? data.write(to: outURL)) != nil {
-                self.playWavFile(outURL, token: token, fx: fx, text: trimmed)
+                self.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
             } else {
                 DispatchQueue.main.async { self.finishPlayback(token: token) }
             }

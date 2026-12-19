@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var openaiModel: String = "gpt-4o-mini-tts"
         var openaiKey: String = ""
         var autoSpeak: Bool = true
+        var volume: Float = 1.4
     }
 
     private var voicePrefs = SyncedVoicePrefs()
@@ -943,6 +944,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
             if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
             if let a = body["autoSpeak"] as? Bool { voicePrefs.autoSpeak = a }
+            if let vol = body["volume"] as? Double {
+                let clamped = Float(max(0.25, min(2.5, vol)))
+                voicePrefs.volume = clamped
+                voiceEngine.volumeBoost = clamped
+            }
             sendPetCommand(["personaId": voicePrefs.personaId])
         case "speak":
             let engineName = (body["engine"] as? String) ?? "piper"
@@ -953,10 +959,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let fx = (body["fx"] as? String) ?? "none"
             let refAudio = (body["refAudio"] as? String) ?? ""
             let refText = (body["refText"] as? String) ?? ""
+            let vol = (body["volume"] as? Double).map { Float(max(0.25, min(2.5, $0))) } ?? voicePrefs.volume
             if engineName == "openai" {
                 let apiKey = (body["apiKey"] as? String) ?? ""
                 let model = (body["model"] as? String) ?? "gpt-4o-mini-tts"
-                voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model, fx: fx)
+                voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model, fx: fx, volume: vol)
             } else if engineName == "piper" || engineName == "omnivoice" {
                 voiceEngine.speakLocalNeural(
                     engineName: engineName,
@@ -965,11 +972,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     instruct: instruct,
                     fx: fx,
                     refAudio: refAudio,
-                    refText: refText
+                    refText: refText,
+                    volume: vol
                 )
             } else {
                 let wpm = (body["rateWpm"] as? Int)
-                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm, fx: fx)
+                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm, fx: fx, volume: vol)
             }
         case "pickVoiceAudio":
             let id = (body["id"] as? String) ?? ""
@@ -1513,6 +1521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     let voiceName = (obj["voice"] as? String) ?? "Damayanti"
                     let refAudio = (obj["refAudio"] as? String) ?? ""
                     let refText = (obj["refText"] as? String) ?? ""
+                    let vol = (obj["volume"] as? Double).map { Float(max(0.25, min(2.5, $0))) } ?? voicePrefs.volume
                     DispatchQueue.main.async { [weak self] in
                         if eng == "piper" || eng == "omnivoice" {
                             self?.voiceEngine.speakLocalNeural(
@@ -1522,10 +1531,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                                 instruct: (obj["instruct"] as? String) ?? "",
                                 fx: fx,
                                 refAudio: refAudio,
-                                refText: refText
+                                refText: refText,
+                                volume: vol
                             )
                         } else {
-                            self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx)
+                            self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx, volume: vol)
                         }
                     }
                 }

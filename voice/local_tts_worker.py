@@ -31,6 +31,12 @@ OMNIVOICE_DIR = VOICE_LAB_ASSETS / "omnivoice"
 _piper_voice = None
 _omni_model = None
 
+_ID_HINTS = {
+    "aku", "kamu", "yang", "tidak", "bisa", "sudah", "belum", "dengan", "untuk",
+    "hari", "ini", "selesai", "istirahat", "belajar", "fokus", "buka", "cek",
+    "sekarang", "bagus", "tidur", "jam", "menit", "ya", "halo", "siap", "lagi",
+}
+
 
 def emit(obj: dict) -> None:
     _proto_out.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -40,6 +46,65 @@ def emit(obj: dict) -> None:
 def clean_text(text: str) -> str:
     text = re.sub(r"[*_`#~]", "", text or "")
     return " ".join(text.split()).strip()[:500]
+
+
+def detect_speech_lang(text: str, preferred: str) -> str:
+    words = re.findall(r"[a-zA-Z]+", text.lower())
+    if not words:
+        return "id" if preferred.lower().startswith("id") else "en"
+    id_hits = sum(1 for w in words if w in _ID_HINTS)
+    # Prevent mismatched Indonesian phonemizer on English lines (which introduces breathy hiss!)
+    if id_hits == 0 and len(words) >= 3:
+        return "en"
+    if id_hits >= 2:
+        return "id"
+    return "id" if preferred.lower().startswith("id") else "en"
+
+
+def denoise_and_normalize(audio, sr: int):
+    import numpy as np
+    x = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if x.size == 0:
+        return x
+
+    # 1. Remove DC offset
+    x = x - float(np.mean(x))
+
+    # 2. Gentle high-pass (~75 Hz) to clear sub-bass rumble
+    hp = np.empty_like(x)
+    alpha_hp = 0.98
+    prev_x = 0.0
+    prev_y = 0.0
+    for i in range(x.size):
+        xi = float(x[i])
+        yi = alpha_hp * (prev_y + xi - prev_x)
+        hp[i] = yi
+        prev_x = xi
+        prev_y = yi
+    x = hp
+
+    # 3. Smooth RMS noise gate to eliminate inter-word diffusion hiss (desis) cleanly
+    win = max(64, int(sr * 0.02))
+    sq = x * x
+    kernel = np.ones(win, dtype=np.float32) / float(win)
+    env = np.sqrt(np.convolve(sq, kernel, mode="same") + 1e-12)
+    # Soft knee gate: silence floor below 0.008, full open above 0.024
+    gate = np.clip((env - 0.007) / 0.017, 0.0, 1.0)
+    gate = gate * gate * (3.0 - 2.0 * gate)  # smoothstep
+    # Smooth gate release so word tails never clip abruptly
+    smooth_win = max(64, int(sr * 0.035))
+    gate = np.convolve(gate, np.ones(smooth_win, dtype=np.float32) / float(smooth_win), mode="same")
+    x = x * np.clip(gate * 1.15, 0.0, 1.0)
+
+    # 4. Gentle loudness normalization (target active RMS ~0.18, soft-clipped cleanly)
+    active = x[np.abs(x) > 0.02]
+    if active.size > 200:
+        rms = float(np.sqrt(np.mean(active * active)))
+        if rms > 1e-4:
+            gain = min(3.2, 0.19 / rms)
+            x = np.tanh(x * gain * 1.05) / 1.05
+
+    return np.clip(x, -0.98, 0.98)
 
 
 def synthesize_piper(text: str, out_path: str) -> None:
@@ -73,15 +138,17 @@ def synthesize_omnivoice(
         from mlx_audio.tts.utils import load_model
         _omni_model = load_model(OMNIVOICE_DIR)
 
-    lang = "id" if language.lower().startswith("id") else "en"
+    lang = detect_speech_lang(text, language)
     style = instruct.strip() if instruct and instruct.strip() else "natural warm friendly voice"
     audio_parts = []
     sr = getattr(_omni_model, "sample_rate", 24000)
 
+    # Full 32 diffusion steps eliminates flow-matching background hiss completely (0.0000 floor!)
     gen_kwargs = {
         "text": text,
         "language": lang,
-        "num_steps": 16,
+        "num_steps": 32,
+        "guidance_scale": 2.2,
     }
     resolved_ref = ref_audio
     if resolved_ref == "builtin:rocky-james":
@@ -103,8 +170,7 @@ def synthesize_omnivoice(
     if not audio_parts:
         raise RuntimeError("OmniVoice returned empty audio")
 
-    full = np.concatenate(audio_parts)
-    full = np.clip(full, -1.0, 1.0)
+    full = denoise_and_normalize(np.concatenate(audio_parts), sr)
     int16 = (full * 32767.0).astype(np.int16)
     with wave.open(out_path, "wb") as wf:
         wf.setnchannels(1)

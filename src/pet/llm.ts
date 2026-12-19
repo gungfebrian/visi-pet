@@ -24,6 +24,7 @@ export type AppSettings = {
   autoSpeak: boolean;
   voiceEngine: VoiceEngineType;
   voicePersonaId: string;
+  voiceVolume: number; // 0.5 ... 2.5 (50% - 250% Volume Booster)
   appleVoiceName: string;
   appleRateWpm: number;
   openaiVoice: string;
@@ -109,6 +110,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSpeak: true,
   voiceEngine: "piper",
   voicePersonaId: "visi",
+  voiceVolume: 1.4,
   appleVoiceName: "Damayanti",
   appleRateWpm: 185,
   openaiVoice: "coral",

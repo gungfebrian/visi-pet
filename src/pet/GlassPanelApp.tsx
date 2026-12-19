@@ -429,10 +429,12 @@ export function GlassPanelApp() {
       openaiModel: settings.openaiTtsModel,
       openaiKey,
       autoSpeak: settings.autoSpeak,
+      volume: settings.voiceVolume,
     });
   }, [
     settings.voicePersonaId,
     settings.voiceEngine,
+    settings.voiceVolume,
     settings.appleVoiceName,
     settings.appleRateWpm,
     settings.omniInstruct,
@@ -585,6 +587,7 @@ export function GlassPanelApp() {
         model: s.openaiTtsModel,
         apiKey: openaiKey,
         fx,
+        volume: s.voiceVolume,
       });
     } else if (effectiveEngine === "piper" || effectiveEngine === "omnivoice") {
       postHost({
@@ -596,6 +599,7 @@ export function GlassPanelApp() {
         fx,
         refAudio: persona.refAudioPath || "",
         refText: persona.refText || "",
+        volume: s.voiceVolume,
       });
     } else {
       postHost({
@@ -605,6 +609,7 @@ export function GlassPanelApp() {
         voice: persona.appleVoice || s.appleVoiceName,
         rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
         fx,
+        volume: s.voiceVolume,
       });
     }
   }
@@ -1797,6 +1802,19 @@ export function GlassPanelApp() {
                   {label}
                 </button>
               ))}
+            </div>
+
+            <div className="slider-row">
+              <span>Volume</span>
+              <input
+                type="range"
+                min={0.5}
+                max={2.5}
+                step={0.1}
+                value={settings.voiceVolume}
+                onChange={(e) => updateSettings({ voiceVolume: Number(e.target.value) })}
+              />
+              <code>{Math.round(settings.voiceVolume * 100)}%</code>
             </div>
 
             <VoicePersonaDrawer
