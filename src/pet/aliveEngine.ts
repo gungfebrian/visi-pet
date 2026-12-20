@@ -17,8 +17,10 @@ const nativeCancelRaf = window.cancelAnimationFrame.bind(window);
 let installed = false;
 let currentDprCap = QUALITY_PRESETS.balanced.dpr;
 let capFps = QUALITY_PRESETS.balanced.capFps;
+let currentTier: QualityTier = "balanced";
 let hardPaused = false;
 let sleeping = false;
+let boostUntil = performance.now() + 4000;
 
 let lastFrameAt = 0;
 let frameCount = 0;
@@ -39,7 +41,18 @@ function tickMaster(now: number) {
   masterHandle = 0;
   if (pending.size === 0 || hardPaused) return;
 
-  const effectiveCap = sleeping ? 20 : capFps;
+  // Smart Adaptive FPS: native VSync (60/120Hz) while active/boosted -> smooth 30Hz calm idle -> 20Hz rest!
+  const isBoosted = now < boostUntil;
+  let effectiveCap: number;
+  if (sleeping) {
+    effectiveCap = 20;
+  } else if (isBoosted) {
+    effectiveCap = 0; // Uncapped native VSync (60/120Hz ProMotion) during speech, portal, glide, hover!
+  } else if (currentTier === "balanced") {
+    effectiveCap = now - boostUntil > 14000 ? 30 : 0;
+  } else {
+    effectiveCap = capFps;
+  }
   let shouldRun = true;
   if (effectiveCap > 0) {
     const minInterval = 1000 / effectiveCap - 2.0;
@@ -91,7 +104,8 @@ export function installPerformanceGovernor() {
   };
 }
 
-export function boostFps(_durationMs = 2000) {
+export function boostFps(durationMs = 2400) {
+  boostUntil = Math.max(boostUntil, performance.now() + durationMs);
   if (sleeping) {
     sleeping = false;
     scheduleMaster();
@@ -103,9 +117,11 @@ export function setSleepThrottle(isSleeping: boolean) {
 }
 
 export function setQualityTier(tier: QualityTier) {
+  currentTier = tier;
   const preset = QUALITY_PRESETS[tier] ?? QUALITY_PRESETS.balanced;
   currentDprCap = preset.dpr;
   capFps = preset.capFps;
+  boostUntil = performance.now() + 2000;
 }
 
 export function setHardPaused(paused: boolean) {

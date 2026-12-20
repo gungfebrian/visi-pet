@@ -1,0 +1,741 @@
+import ApplicationServices
+import Cocoa
+import Foundation
+
+// Owner-Only macOS Personal Agent Control Engine (0 background daemons, <40ms native execution).
+// Patterns inspired by open-source Rectangle / Loop / AXorcist (AXUIElement + Chromium AXEnhancedUserInterface guard)
+// and frouaix/MCPAppleScript (strict typed allowlist + Owner Confirmation Gate — zero raw shell execution).
+
+struct AgentPolicy {
+    var masterEnabled: Bool = true
+    var allowAppsAndWindows: Bool = true
+    var allowBrowserAndMedia: Bool = true
+    var allowAntigravityMcp: Bool = false
+    var requireConfirmRisky: Bool = true
+}
+
+struct AgentActionRequest {
+    let type: String // open_app | move_window | youtube_search | open_url | browser_control | media_control | pet_move | antigravity_mcp
+    let args: [String: String]
+    let reason: String
+}
+
+struct AgentActionOutcome {
+    let ok: Bool
+    let message: String
+    let pendingId: String?
+    let pendingTitle: String?
+    let pendingDetail: String?
+    let permission: String? // "accessibility" | "automation" | "policy"
+    let petMoveSpot: String?
+    let petMoveStyle: String?
+}
+
+final class AgentControlEngine {
+    private struct PendingItem {
+        let id: String
+        let title: String
+        let detail: String
+        let request: AgentActionRequest
+        let createdAt: Date
+    }
+
+    var policy = AgentPolicy()
+    var onPetMove: ((_ spot: String, _ style: String?) -> Void)?
+    var onPendingApproval: ((_ id: String, _ title: String, _ detail: String, _ actionType: String) -> Void)?
+
+    private let lock = NSLock()
+    private var pending: [String: PendingItem] = [:]
+
+    private static let appAliases: [String: String] = [
+        "chrome": "Google Chrome",
+        "google chrome": "Google Chrome",
+        "safari": "Safari",
+        "brave": "Brave Browser",
+        "arc": "Arc",
+        "firefox": "Firefox",
+        "xcode": "Xcode",
+        "cursor": "Cursor",
+        "vscode": "Visual Studio Code",
+        "vs code": "Visual Studio Code",
+        "code": "Visual Studio Code",
+        "antigravity": "Antigravity",
+        "gemini": "Gemini",
+        "terminal": "Terminal",
+        "finder": "Finder",
+        "spotify": "Spotify",
+        "music": "Music",
+        "apple music": "Music",
+        "notion": "Notion",
+        "obsidian": "Obsidian",
+        "discord": "Discord",
+        "slack": "Slack",
+        "raycast": "Raycast",
+        "notes": "Notes",
+        "catatan": "Notes",
+        "calendar": "Calendar",
+        "kalender": "Calendar",
+        "messages": "Messages",
+        "whatsapp": "WhatsApp",
+        "telegram": "Telegram",
+        "figma": "Figma",
+        "settings": "System Settings",
+        "system settings": "System Settings",
+        "calculator": "Calculator",
+        "preview": "Preview"
+    ]
+
+    private static let blockedDomains = [
+        "bank", "bca.co.id", "mandiri", "bri.co.id", "bni.co.id", "paypal", "stripe", "keychain", "1password"
+    ]
+
+    func updatePolicy(_ dict: [String: Any]) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let v = dict["masterEnabled"] as? Bool { policy.masterEnabled = v }
+        if let v = dict["allowAppsAndWindows"] as? Bool { policy.allowAppsAndWindows = v }
+        if let v = dict["allowBrowserAndMedia"] as? Bool { policy.allowBrowserAndMedia = v }
+        if let v = dict["allowAntigravityMcp"] as? Bool { policy.allowAntigravityMcp = v }
+        if let v = dict["requireConfirmRisky"] as? Bool { policy.requireConfirmRisky = v }
+    }
+
+    func policyDict() -> [String: Any] {
+        lock.lock()
+        let p = policy
+        lock.unlock()
+        return [
+            "masterEnabled": p.masterEnabled,
+            "allowAppsAndWindows": p.allowAppsAndWindows,
+            "allowBrowserAndMedia": p.allowBrowserAndMedia,
+            "allowAntigravityMcp": p.allowAntigravityMcp,
+            "requireConfirmRisky": p.requireConfirmRisky,
+            "accessibilityGranted": AXIsProcessTrusted()
+        ]
+    }
+
+    // Main entrypoint for both 0ms fast-path & LLM-proposed typed actions
+    func handle(_ req: AgentActionRequest, bypassConfirm: Bool = false, completion: @escaping (AgentActionOutcome) -> Void) {
+        lock.lock()
+        let p = policy
+        lock.unlock()
+
+        // Pet self-movement is always safe inside VisiPet itself
+        if req.type == "pet_move" {
+            let spot = req.args["spot"] ?? req.args["target"] ?? "right"
+            let style = req.args["style"]
+            DispatchQueue.main.async { [weak self] in
+                self?.onPetMove?(spot, style)
+            }
+            completion(AgentActionOutcome(
+                ok: true,
+                message: style == "teleport" ? "Teleport ke \(spot)!" : "Pindah ke \(spot).",
+                pendingId: nil,
+                pendingTitle: nil,
+                pendingDetail: nil,
+                permission: nil,
+                petMoveSpot: spot,
+                petMoveStyle: style
+            ))
+            return
+        }
+
+        // Strict Owner-Only Master Gate
+        guard p.masterEnabled else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Agent Control sedang OFF. Nyalakan di Settings → Privacy jika ingin aku menjalankan aksi ini, Gung.",
+                pendingId: nil,
+                pendingTitle: nil,
+                pendingDetail: nil,
+                permission: "policy",
+                petMoveSpot: nil,
+                petMoveStyle: nil
+            ))
+            return
+        }
+
+        // Category permission checks
+        switch req.type {
+        case "open_app", "move_window":
+            guard p.allowAppsAndWindows else {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Izin App & Window Control sedang OFF di Privacy Settings.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+        case "youtube_search", "open_url", "browser_control", "media_control":
+            guard p.allowBrowserAndMedia else {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Izin Browser & Media Control sedang OFF di Privacy Settings.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+        case "antigravity_mcp":
+            guard p.allowAntigravityMcp else {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Antigravity MCP Bridge sedang OFF. Aktifkan di Settings → Privacy kalau mau aku pakai tool/MCP Antigravity, Gung.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+        default:
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Aksi '\(req.type)' tidak diizinkan oleh safety policy VisiPet.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+
+        // Risk tier check (Owner Approval Card for mutating / closing / MCP tool actions)
+        let isRisky = (req.type == "antigravity_mcp") ||
+                      (req.type == "browser_control" && req.args["action"] == "close_tab")
+
+        if isRisky && p.requireConfirmRisky && !bypassConfirm {
+            let id = "act-\(UUID().uuidString.prefix(8))"
+            let title: String
+            let detail: String
+            if req.type == "antigravity_mcp" {
+                title = "Run Antigravity MCP Task"
+                detail = req.args["task"] ?? req.reason
+            } else {
+                title = "Close Active Browser Tab"
+                detail = req.reason.isEmpty ? "Tutup tab browser aktif sekarang?" : req.reason
+            }
+            let item = PendingItem(id: id, title: title, detail: detail, request: req, createdAt: Date())
+            lock.lock()
+            sweepExpiredLocked()
+            pending[id] = item
+            lock.unlock()
+
+            DispatchQueue.main.async { [weak self] in
+                self?.onPendingApproval?(id, title, detail, req.type)
+            }
+            completion(AgentActionOutcome(
+                ok: true,
+                message: "Butuh persetujuanmu dulu, Gung: \(title).",
+                pendingId: id,
+                pendingTitle: title,
+                pendingDetail: detail,
+                permission: nil,
+                petMoveSpot: nil,
+                petMoveStyle: nil
+            ))
+            return
+        }
+
+        executeVerified(req, completion: completion)
+    }
+
+    func approve(id: String, completion: @escaping (AgentActionOutcome) -> Void) {
+        lock.lock()
+        sweepExpiredLocked()
+        let item = pending.removeValue(forKey: id)
+        lock.unlock()
+        guard let item = item else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Permintaan aksi sudah kedaluwarsa atau dibatalkan.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+        executeVerified(item.request, completion: completion)
+    }
+
+    func reject(id: String) {
+        lock.lock()
+        pending.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    private func sweepExpiredLocked() {
+        let cutoff = Date().addingTimeInterval(-90)
+        pending = pending.filter { $0.value.createdAt >= cutoff }
+    }
+
+    private func executeVerified(_ req: AgentActionRequest, completion: @escaping (AgentActionOutcome) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            switch req.type {
+            case "open_app":
+                let name = (req.args["name"] ?? req.args["app"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.openApp(name)
+                completion(res)
+
+            case "move_window":
+                let preset = (req.args["preset"] ?? req.args["position"] ?? "right").lowercased()
+                let appName = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.moveAndTileWindow(appName: appName, preset: preset)
+                completion(res)
+
+            case "youtube_search":
+                let query = (req.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.openYouTube(query: query)
+                completion(res)
+
+            case "open_url":
+                let url = (req.args["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.openSafeUrl(url)
+                completion(res)
+
+            case "browser_control":
+                let act = (req.args["action"] ?? "get_tab").lowercased()
+                let res = Self.controlBrowser(action: act)
+                completion(res)
+
+            case "media_control":
+                let act = (req.args["action"] ?? "play_pause").lowercased()
+                let res = Self.controlMedia(action: act)
+                completion(res)
+
+            case "antigravity_mcp":
+                let task = (req.args["task"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let model = req.args["model"]
+                CliBridge.runAntigravityAgentTask(task: task, model: model) { ok, out, err in
+                    completion(AgentActionOutcome(
+                        ok: ok,
+                        message: ok ? (out.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(out.prefix(480))) : (err ?? "Antigravity MCP gagal."),
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }
+
+            default:
+                completion(AgentActionOutcome(
+                    ok: false, message: "Aksi tidak dikenal.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+        }
+    }
+
+    // MARK: - 1. Native App Launcher (NSWorkspace, <10ms, 0 extra permissions)
+    static func resolveAppName(_ raw: String) -> String {
+        let low = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mapped = appAliases[low] { return mapped }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func openApp(_ rawName: String) -> AgentActionOutcome {
+        let resolved = resolveAppName(rawName)
+        guard !resolved.isEmpty else {
+            return AgentActionOutcome(ok: false, message: "Nama aplikasi kosong.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        // Check if already running -> instant activate
+        if let running = NSWorkspace.shared.runningApplications.first(where: {
+            ($0.localizedName ?? "").lowercased() == resolved.lowercased()
+        }) {
+            DispatchQueue.main.async { running.activate() }
+            return AgentActionOutcome(ok: true, message: "\(resolved) sudah dibuka, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-a", resolved]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: killer)
+            proc.waitUntilExit()
+            killer.cancel()
+            if proc.terminationStatus == 0 {
+                return AgentActionOutcome(ok: true, message: "Membuka \(resolved), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+        } catch {}
+        return AgentActionOutcome(ok: false, message: "Aplikasi '\(resolved)' tidak ditemukan di Mac ini.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+    }
+
+    // MARK: - 2. Native Window Tiler & Mover (AXUIElement + Chromium AXEnhancedUserInterface Guard!)
+    private static func moveAndTileWindow(appName: String?, preset: String) -> AgentActionOutcome {
+        guard AXIsProcessTrusted() else {
+            return AgentActionOutcome(
+                ok: false,
+                message: "Butuh izin Accessibility supaya aku bisa menggeser atau tile jendela, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+
+        let targetApp: NSRunningApplication?
+        if let name = appName, !name.isEmpty {
+            let resolved = resolveAppName(name)
+            targetApp = NSWorkspace.shared.runningApplications.first(where: {
+                ($0.localizedName ?? "").lowercased().contains(resolved.lowercased())
+            })
+        } else {
+            let myPid = ProcessInfo.processInfo.processIdentifier
+            targetApp = NSWorkspace.shared.frontmostApplication.flatMap {
+                $0.processIdentifier == myPid ? nil : $0
+            } ?? NSWorkspace.shared.runningApplications.first(where: {
+                $0.activationPolicy == .regular && $0.processIdentifier != myPid && !$0.isHidden
+            })
+        }
+
+        guard let app = targetApp else {
+            return AgentActionOutcome(ok: false, message: "Tidak ada jendela aktif yang bisa digeser.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        DispatchQueue.main.async { app.activate() }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+
+        var focusedRef: CFTypeRef?
+        let gotFocused = AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef)
+        var targetWin: AXUIElement?
+        if gotFocused == .success, let ref = focusedRef {
+            targetWin = (ref as! AXUIElement)
+        } else {
+            var winsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+               let arr = winsRef as? [AXUIElement], let first = arr.first {
+                targetWin = first
+            }
+        }
+
+        guard let win = targetWin else {
+            return AgentActionOutcome(ok: false, message: "Jendela \(app.localizedName ?? "app") tidak ditemukan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        // Open-source Rectangle / AXorcist pattern: temporarily disable AXEnhancedUserInterface on Chromium/Electron apps!
+        let enhancedAttr = "AXEnhancedUserInterface" as CFString
+        var hadEnhanced = false
+        var enhVal: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, enhancedAttr, &enhVal) == .success,
+           let b = enhVal as? Bool, b {
+            hadEnhanced = true
+            AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanFalse)
+        }
+        defer {
+            if hadEnhanced {
+                AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanTrue)
+            }
+        }
+
+        let screens = NSScreen.screens
+        guard let primary = screens.first else {
+            return AgentActionOutcome(ok: false, message: "Layar tidak terdeteksi.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        var targetScreen = NSScreen.main ?? primary
+        if preset == "next-display" || preset == "next" || preset == "monitor" {
+            if screens.count > 1, let idx = screens.firstIndex(of: targetScreen) {
+                targetScreen = screens[(idx + 1) % screens.count]
+            }
+        }
+
+        // Convert AppKit visibleFrame (bottom-left origin) to CoreGraphics/AX coordinates (top-left origin of primary display)
+        let vis = targetScreen.visibleFrame
+        let axVisX = vis.minX
+        let axVisY = primary.frame.height - vis.maxY
+        let w = vis.width
+        let h = vis.height
+        let pad: CGFloat = 6
+
+        var rect: CGRect
+        switch preset {
+        case "left", "kiri":
+            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
+        case "right", "kanan":
+            rect = CGRect(x: axVisX + w * 0.5 + pad * 0.5, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
+        case "top", "atas":
+            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
+        case "bottom", "bawah":
+            rect = CGRect(x: axVisX + pad, y: axVisY + h * 0.5 + pad * 0.5, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
+        case "center", "tengah":
+            let cw = w * 0.72
+            let ch = h * 0.78
+            rect = CGRect(x: axVisX + (w - cw) * 0.5, y: axVisY + (h - ch) * 0.5, width: cw, height: ch)
+        default: // full / maximize / next-display
+            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h - pad * 2)
+        }
+
+        var origin = CGPoint(x: rect.origin.x, y: rect.origin.y)
+        var size = CGSize(width: rect.size.width, height: rect.size.height)
+        if let posVal = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+        }
+        if let sizeVal = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
+        }
+        // Second position pass ensures Electron/Chrome windows settle cleanly after resize
+        if let posVal = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+        }
+
+        let label = app.localizedName ?? "Jendela"
+        return AgentActionOutcome(
+            ok: true,
+            message: "\(label) sudah diatur ke \(preset), Gung.",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        )
+    }
+
+    // MARK: - 3. Browser, YouTube & Safe URL Control (Scoped In-Process NSAppleScript)
+    private static func openYouTube(query: String) -> AgentActionOutcome {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlStr: String
+        if q.isEmpty {
+            urlStr = "https://www.youtube.com"
+        } else {
+            let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+            urlStr = "https://www.youtube.com/results?search_query=\(encoded)"
+        }
+        guard let url = URL(string: urlStr) else {
+            return AgentActionOutcome(ok: false, message: "URL YouTube tidak valid.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        return AgentActionOutcome(
+            ok: true,
+            message: q.isEmpty ? "Membuka YouTube, Gung." : "Mencari '\(q)' di YouTube, Gung.",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        )
+    }
+
+    private static func openSafeUrl(_ raw: String) -> AgentActionOutcome {
+        var str = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !str.contains("://") { str = "https://\(str)" }
+        guard let url = URL(string: str),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || (scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost")) else {
+            return AgentActionOutcome(ok: false, message: "Hanya URL https:// aman yang diizinkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        let host = (url.host ?? "").lowercased()
+        if blockedDomains.contains(where: { host.contains($0) }) {
+            return AgentActionOutcome(ok: false, message: "Domain sensitif (\(host)) diblokir otomatis oleh Privacy Guard.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "policy", petMoveSpot: nil, petMoveStyle: nil)
+        }
+        DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        return AgentActionOutcome(ok: true, message: "Membuka \(host), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+    }
+
+    private static func detectActiveBrowser() -> String {
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.localizedName })
+        if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
+           ["Google Chrome", "Brave Browser", "Safari"].contains(front) {
+            return front
+        }
+        for b in ["Google Chrome", "Brave Browser", "Safari"] where running.contains(b) {
+            return b
+        }
+        return "Google Chrome"
+    }
+
+    @discardableResult
+    private static func runAppleScript(_ source: String) -> (ok: Bool, out: String, err: String) {
+        var outStr = ""
+        var errStr = ""
+        var ok = false
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            var errorDict: NSDictionary?
+            if let script = NSAppleScript(source: source) {
+                let desc = script.executeAndReturnError(&errorDict)
+                if errorDict == nil {
+                    ok = true
+                    outStr = desc.stringValue ?? ""
+                } else {
+                    errStr = (errorDict?[NSAppleScript.errorBriefMessage] as? String)
+                        ?? (errorDict?[NSAppleScript.errorMessage] as? String)
+                        ?? "AppleScript error"
+                }
+            }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 3.0)
+        return (ok, outStr, errStr)
+    }
+
+    static func activeBrowserTabSummary() -> String? {
+        let browser = detectActiveBrowser()
+        let running = NSWorkspace.shared.runningApplications.contains { $0.localizedName == browser }
+        guard running else { return nil }
+        let src: String
+        if browser == "Safari" {
+            src = "tell application \"Safari\" to if (count of windows) > 0 then return (name of current tab of front window) & \" | \" & (URL of current tab of front window)"
+        } else {
+            src = "tell application \"\(browser)\" to if (count of windows) > 0 then return (title of active tab of front window) & \" | \" & (URL of active tab of front window)"
+        }
+        let res = runAppleScript(src)
+        return res.ok && !res.out.isEmpty ? res.out : nil
+    }
+
+    private static func controlBrowser(action: String) -> AgentActionOutcome {
+        let browser = detectActiveBrowser()
+        let isSafari = (browser == "Safari")
+        let script: String
+        let okMsg: String
+
+        switch action {
+        case "get_tab":
+            if let tab = activeBrowserTabSummary() {
+                return AgentActionOutcome(ok: true, message: "Tab aktif (\(browser)): \(tab)", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Tidak bisa membaca tab aktif di \(browser).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+
+        case "new_tab":
+            script = isSafari
+                ? "tell application \"Safari\" to make new document"
+                : "tell application \"\(browser)\" to make new tab at end of tabs of front window"
+            okMsg = "Tab baru dibuka di \(browser), Gung."
+
+        case "next_tab":
+            script = isSafari
+                ? "tell application \"Safari\" to tell front window to set current tab to tab (((index of current tab) mod (count of tabs)) + 1)"
+                : "tell application \"\(browser)\" to tell front window to set active tab index to (((active tab index) mod (count of tabs)) + 1)"
+            okMsg = "Pindah ke tab berikutnya."
+
+        case "prev_tab":
+            script = isSafari
+                ? "tell application \"Safari\" to tell front window to set current tab to tab ((((index of current tab) - 2 + (count of tabs)) mod (count of tabs)) + 1)"
+                : "tell application \"\(browser)\" to tell front window to set active tab index to ((((active tab index) - 2 + (count of tabs)) mod (count of tabs)) + 1)"
+            okMsg = "Pindah ke tab sebelumnya."
+
+        case "reload":
+            script = isSafari
+                ? "tell application \"Safari\" to tell front window to set URL of current tab to URL of current tab"
+                : "tell application \"\(browser)\" to reload active tab of front window"
+            okMsg = "Tab \(browser) di-reload."
+
+        case "close_tab":
+            script = isSafari
+                ? "tell application \"Safari\" to close current tab of front window"
+                : "tell application \"\(browser)\" to close active tab of front window"
+            okMsg = "Tab aktif di \(browser) ditutup."
+
+        case "play_pause":
+            let js = "var v=document.querySelector('video'); if(v){ if(v.paused){v.play();'playing'}else{v.pause();'paused'} } else {'no_video'}"
+            script = isSafari
+                ? "tell application \"Safari\" to do JavaScript \"\(js)\" in current tab of front window"
+                : "tell application \"\(browser)\" to execute active tab of front window javascript \"\(js)\""
+            let res = runAppleScript(script)
+            if res.ok && (res.out == "playing" || res.out == "paused") {
+                return AgentActionOutcome(ok: true, message: res.out == "playing" ? "Video dilanjutkan, Gung." : "Video dijeda, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return controlMedia(action: "play_pause")
+
+        default:
+            return AgentActionOutcome(ok: false, message: "Aksi browser '\(action)' tidak dikenal.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        let res = runAppleScript(script)
+        if res.ok {
+            return AgentActionOutcome(ok: true, message: okMsg, pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        return AgentActionOutcome(
+            ok: false,
+            message: "Gagal mengontrol \(browser) (\(res.err)). Cek izin Automation di System Settings.",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: "automation", petMoveSpot: nil, petMoveStyle: nil
+        )
+    }
+
+    // MARK: - 4. Media & Spotify Control
+    private static func controlMedia(action: String) -> AgentActionOutcome {
+        let spotifyRunning = NSWorkspace.shared.runningApplications.contains { $0.localizedName == "Spotify" }
+        let musicRunning = NSWorkspace.shared.runningApplications.contains { $0.localizedName == "Music" }
+        let app = spotifyRunning ? "Spotify" : (musicRunning ? "Music" : nil)
+
+        switch action {
+        case "play_pause":
+            if let app = app {
+                _ = runAppleScript("tell application \"\(app)\" to playpause")
+                return AgentActionOutcome(ok: true, message: "Play/pause \(app), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Spotify/Music sedang tidak aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        case "next":
+            if let app = app {
+                _ = runAppleScript("tell application \"\(app)\" to next track")
+                return AgentActionOutcome(ok: true, message: "Lanjut ke track berikutnya di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+        case "prev":
+            if let app = app {
+                _ = runAppleScript("tell application \"\(app)\" to previous track")
+                return AgentActionOutcome(ok: true, message: "Kembali ke track sebelumnya di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+        case "vol_up":
+            _ = runAppleScript("set volume output volume (min(100, (output volume of (get volume settings)) + 12))")
+            return AgentActionOutcome(ok: true, message: "Volume dinaikkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        case "vol_down":
+            _ = runAppleScript("set volume output volume (max(0, (output volume of (get volume settings)) - 12))")
+            return AgentActionOutcome(ok: true, message: "Volume diturunkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        case "mute":
+            _ = runAppleScript("set volume output muted (not (output muted of (get volume settings)))")
+            return AgentActionOutcome(ok: true, message: "Mute audio di-toggle.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        default:
+            break
+        }
+        return AgentActionOutcome(ok: false, message: "Tidak ada pemutar media aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+    }
+}
+
+// MARK: - Persistent Saved Accounts Store (Remembers recent accounts per provider for 1-click switching!)
+enum SavedAccountsStore {
+    private static let lock = NSLock()
+    private static var storeURL: URL {
+        let dir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/VisiPet", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("saved_accounts.json")
+    }
+
+    static func loadAll() -> [String: [String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadLocked()
+    }
+
+    @discardableResult
+    static func remember(provider: String, account: String) -> [String: [String]] {
+        let clean = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return loadAll() }
+        lock.lock()
+        defer { lock.unlock() }
+        var map = loadLocked()
+        var list = map[provider] ?? []
+        list.removeAll { $0.lowercased() == clean.lowercased() }
+        list.insert(clean, at: 0)
+        if list.count > 6 { list = Array(list.prefix(6)) }
+        map[provider] = list
+        saveLocked(map)
+        return map
+    }
+
+    @discardableResult
+    static func remove(provider: String, account: String) -> [String: [String]] {
+        let clean = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        defer { lock.unlock() }
+        var map = loadLocked()
+        var list = map[provider] ?? []
+        list.removeAll { $0.lowercased() == clean.lowercased() }
+        map[provider] = list
+        saveLocked(map)
+        return map
+    }
+
+    private static func loadLocked() -> [String: [String]] {
+        guard let data = try? Data(contentsOf: storeURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [String]] else {
+            return [:]
+        }
+        return obj
+    }
+
+    private static func saveLocked(_ map: [String: [String]]) {
+        if let data = try? JSONSerialization.data(withJSONObject: map, options: [.prettyPrinted]) {
+            try? data.write(to: storeURL, options: .atomic)
+        }
+    }
+}

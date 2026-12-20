@@ -300,11 +300,12 @@ enum UsageAndSystemBridge {
         }
         let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 7, execute: killer)
+        let rawData = pipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         killer.cancel()
 
         guard proc.terminationStatus == 0 else { return [:] }
-        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let text = String(data: rawData, encoding: .utf8) ?? ""
         var out: [String: Any] = ["cliConnected": true]
         let iso = ISO8601DateFormatter()
 

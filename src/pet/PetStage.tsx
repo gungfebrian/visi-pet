@@ -226,6 +226,8 @@ export function PetStage() {
   const [gazeMode, setGazeMode] = useState<GazeMode>(boot.gazeMode);
   const [pill, setPill] = useState<string | null>(null);
   const [studyBar, setStudyBar] = useState<PetStudyBar | null>(null);
+  const [portalPhase, setPortalPhase] = useState<"idle" | "depart" | "arrive">("idle");
+  const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
@@ -247,6 +249,8 @@ export function PetStage() {
   const pageMicroRef = useRef({ x: 0, y: 0 });
   const wanderTargetRef = useRef({ x: 0, y: 0 });
   const pillTimerRef = useRef<number | null>(null);
+  const portalTimerRef = useRef<number | null>(null);
+  const rebuildTimerRef = useRef<number | null>(null);
   const speakEndTimerRef = useRef<number | null>(null);
   const dragRef = useRef({ active: false, moved: false, startX: 0, startY: 0 });
   const clickTimerRef = useRef<number | null>(null);
@@ -500,18 +504,39 @@ export function PetStage() {
           setQualityTier(cmd.quality as QualityTier);
         }
 
+        if (cmd.portalFx === "depart" || cmd.portalFx === "arrive") {
+          boostFps(1800);
+          if (portalTimerRef.current) window.clearTimeout(portalTimerRef.current);
+          setPortalPhase(cmd.portalFx);
+          if (cmd.portalFx === "arrive") {
+            v.feel("delighted", { hold: 2.2, over: 0.28 });
+            v.accent("up-nod");
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 360);
+          } else {
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 450);
+          }
+          if (Object.keys(cmd).length === 1) return;
+        }
+
+        if (typeof cmd.auraHueDeg === "number") {
+          setAuraHueDeg(cmd.auraHueDeg);
+        }
+
         if (
           typeof cmd.hueTurn === "number" ||
           typeof cmd.tint === "string" ||
           typeof cmd.ballWhileWorking === "boolean"
         ) {
-          rebuildVisi({
+          const patch = {
             ...(typeof cmd.hueTurn === "number" ? { hueTurn: cmd.hueTurn } : {}),
             ...(typeof cmd.tint === "string" ? { tint: cmd.tint } : {}),
             ...(typeof cmd.ballWhileWorking === "boolean"
               ? { ballWhileWorking: cmd.ballWhileWorking }
               : {}),
-          });
+          };
+          // Debounce WebGL rebuilds so Hue/Tint slider scrubbing never stalls frames!
+          if (rebuildTimerRef.current) window.clearTimeout(rebuildTimerRef.current);
+          rebuildTimerRef.current = window.setTimeout(() => rebuildVisi(patch), 160);
         }
 
         if (typeof cmd.speechActive === "boolean") {
@@ -714,7 +739,8 @@ export function PetStage() {
         </button>
       ) : null}
       <div
-        className={`pet-avatar-wrap ${dragging ? "dragging" : ""}`}
+        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
+        style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
         onPointerDown={onAvatarPointerDown}
         onPointerMove={onAvatarPointerMove}
         onPointerUp={onAvatarPointerUp}
@@ -723,6 +749,7 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
+        {portalPhase !== "idle" && <div className={`portal-ring ${portalPhase}`} aria-hidden="true" />}
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>

@@ -14,6 +14,7 @@ struct VoiceCommandResult {
     let alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)?
     let openFocus: Bool
     let setPersonaId: String?
+    let agentAction: AgentActionRequest?
 
     init(
         handled: Bool,
@@ -27,7 +28,8 @@ struct VoiceCommandResult {
         studyAction: String? = nil,
         alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)? = nil,
         openFocus: Bool = false,
-        setPersonaId: String? = nil
+        setPersonaId: String? = nil,
+        agentAction: AgentActionRequest? = nil
     ) {
         self.handled = handled
         self.reply = reply
@@ -41,6 +43,7 @@ struct VoiceCommandResult {
         self.alarmAdd = alarmAdd
         self.openFocus = openFocus
         self.setPersonaId = setPersonaId
+        self.agentAction = agentAction
     }
 }
 
@@ -81,8 +84,87 @@ enum VoiceCommandRouter {
     ]
 
     static func tryHandle(_ rawText: String) -> VoiceCommandResult? {
-        let lower = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
         guard !lower.isEmpty else { return nil }
+
+        // 0A. Instant YouTube Search / Play (Owner-gated through AgentControlEngine!)
+        if lower.hasPrefix("youtube ") || lower.hasPrefix("cari youtube ") || lower.hasPrefix("buka youtube ") || lower.hasPrefix("open youtube ") || lower.hasPrefix("play youtube ") || lower == "youtube" || lower == "buka youtube" || lower == "open youtube" {
+            let q = trimmed
+                .replacingOccurrences(of: "^(cari|buka|open|play)?\\s*youtube\\s*", with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return VoiceCommandResult(
+                handled: true,
+                reply: q.isEmpty ? "Membuka YouTube, Gung." : "Mencari '\(q)' di YouTube, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod"],
+                agentAction: AgentActionRequest(type: "youtube_search", args: ["query": q], reason: "YouTube request")
+            )
+        }
+
+        // 0B. Instant Window Move / Tile (AXUIElement + Chromium guard via AgentControlEngine!)
+        if lower.contains("jendela") || lower.contains("window") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ") {
+            var preset = ""
+            if lower.contains("kiri") || lower.contains("left") { preset = "left" }
+            else if lower.contains("kanan") || lower.contains("right") { preset = "right" }
+            else if lower.contains("tengah") || lower.contains("center") { preset = "center" }
+            else if lower.contains("penuh") || lower.contains("full") || lower.contains("max") { preset = "full" }
+            else if lower.contains("atas") || lower.contains("top") { preset = "top" }
+            else if lower.contains("bawah") || lower.contains("bottom") { preset = "bottom" }
+            else if lower.contains("monitor") || lower.contains("display") || lower.contains("layar") { preset = "next-display" }
+            if !preset.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mengatur jendela ke \(preset), Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(type: "move_window", args: ["preset": preset], reason: "Tile/move window")
+                )
+            }
+        }
+
+        // 0C. Instant Pet Teleport / Move ("teleport ke kiri", "pindah ke kanan/tengah/notch")
+        if lower.hasPrefix("teleport") || lower.hasPrefix("pindah ke ") || lower.hasPrefix("geser ke ") || lower.hasPrefix("move to ") {
+            let isTeleport = lower.hasPrefix("teleport")
+            var spot = "right"
+            if lower.contains("notch") || lower.contains("atas") { spot = "notch" }
+            else if lower.contains("kiri atas") || lower.contains("top left") { spot = "top-left" }
+            else if lower.contains("kanan atas") || lower.contains("top right") { spot = "top-right" }
+            else if lower.contains("kiri") || lower.contains("left") { spot = "left" }
+            else if lower.contains("kanan") || lower.contains("right") { spot = "right" }
+            else if lower.contains("tengah") || lower.contains("center") { spot = "center" }
+            else if lower.contains("monitor") || lower.contains("display") { spot = "next-display" }
+            return VoiceCommandResult(
+                handled: true,
+                reply: isTeleport ? "Teleport ke \(spot), Gung." : "Pindah ke \(spot), Gung.",
+                agentAction: AgentActionRequest(
+                    type: "pet_move",
+                    args: ["spot": spot, "style": isTeleport ? "teleport" : "glide"],
+                    reason: "Move companion"
+                )
+            )
+        }
+
+        // 0D. Instant Browser Tab & Video/Spotify Controls
+        if lower == "tab baru" || lower == "new tab" {
+            return VoiceCommandResult(handled: true, reply: "Membuka tab baru.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "new_tab"], reason: "New tab"))
+        }
+        if lower == "next tab" || lower == "tab selanjutnya" || lower == "tab berikutnya" {
+            return VoiceCommandResult(handled: true, reply: "Pindah ke tab berikutnya.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "next_tab"], reason: "Next tab"))
+        }
+        if lower == "prev tab" || lower == "previous tab" || lower == "tab sebelumnya" {
+            return VoiceCommandResult(handled: true, reply: "Pindah ke tab sebelumnya.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "prev_tab"], reason: "Previous tab"))
+        }
+        if lower == "tutup tab" || lower == "close tab" {
+            return VoiceCommandResult(handled: true, reply: "Meminta izin tutup tab.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "close_tab"], reason: "Close active browser tab"))
+        }
+        if lower == "pause video" || lower == "play video" || lower == "pause youtube" || lower == "play youtube" {
+            return VoiceCommandResult(handled: true, reply: "Mengontrol video.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "play_pause"], reason: "Toggle video"))
+        }
+        if lower == "pause spotify" || lower == "play spotify" || lower == "pause musik" || lower == "play musik" {
+            return VoiceCommandResult(handled: true, reply: "Mengontrol pemutar musik.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "play_pause"], reason: "Toggle music"))
+        }
+        if lower == "next lagu" || lower == "next song" || lower == "skip lagu" {
+            return VoiceCommandResult(handled: true, reply: "Skip ke track berikutnya.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "next"], reason: "Next track"))
+        }
 
         // 1. Open personal project folders & macOS apps: "buka <target>" / "open <target>"
         if lower.hasPrefix("buka ") || lower.hasPrefix("open ") {

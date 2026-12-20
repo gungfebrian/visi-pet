@@ -6,6 +6,7 @@ export type Provider =
   | "codex-cli"
   | "gemini-cli"
   | "claude-cli"
+  | "mlx-local"
   | "openai"
   | "gemini"
   | "anthropic"
@@ -13,6 +14,14 @@ export type Provider =
   | "local";
 
 export type VoiceEngineType = "piper" | "omnivoice" | "apple" | "openai";
+export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
+export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
+
+export type AgentProposedAction = {
+  type: string;
+  args: Record<string, string>;
+  reason?: string;
+};
 
 export type ModelOption = {
   id: string;
@@ -22,6 +31,11 @@ export type ModelOption = {
 };
 
 export type AppSettings = {
+  // Identity & Role
+  companionName: string;
+  agentMode: AgentMode;
+  autoMoodColor: boolean;
+  // Primary AI
   provider: Provider;
   apiKey: string;
   openaiTtsKey: string;
@@ -30,6 +44,12 @@ export type AppSettings = {
   // Secondary / Backup AI (auto-failover & 1-click swap)
   fallbackProvider: Provider | "none";
   fallbackModel: string;
+  // Owner-Only Agent Privacy Controls
+  agentMasterEnabled: boolean;
+  agentAllowApps: boolean;
+  agentAllowBrowser: boolean;
+  agentAllowAntigravityMcp: boolean;
+  agentConfirmRisky: boolean;
   // Voice
   autoSpeak: boolean;
   agentVoiceCues: boolean;
@@ -45,6 +65,7 @@ export type AppSettings = {
   // Alive & Spatial
   aliveEnabled: boolean;
   moveMode: "notch" | "perch" | "pinned" | "roam";
+  moveAnimation: "glide" | "teleport";
   gazeMode: "page" | "mouse" | "wander" | "still";
   clickThrough: boolean;
   cursorDodge: boolean;
@@ -60,7 +81,14 @@ export type AppSettings = {
   tint: string;
 };
 
-export type PermissionKind = "screen" | "microphone" | "speech";
+export type PermissionKind = "screen" | "microphone" | "speech" | "accessibility" | "automation" | "policy";
+
+export type PendingApproval = {
+  id: string;
+  title: string;
+  detail: string;
+  actionType: string;
+};
 
 export type ChatMessage = {
   id: string;
@@ -69,6 +97,7 @@ export type ChatMessage = {
   expression?: string;
   withScreen?: boolean;
   permission?: PermissionKind;
+  approval?: PendingApproval;
   latencyMs?: number;
   usedBackup?: string;
 };
@@ -89,6 +118,7 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   "codex-cli": "",
   "gemini-cli": "",
   "claude-cli": "",
+  "mlx-local": "mlx-community/Qwen3-4B-4bit",
   openai: "gpt-4o-mini",
   gemini: "gemini-2.5-flash",
   anthropic: "claude-sonnet-4-5",
@@ -186,16 +216,69 @@ export function formatShortModelBadge(
     "codex-cli": "ChatGPT",
     "gemini-cli": "Gemini CLI",
     "claude-cli": "Claude CLI",
+    "mlx-local": m ? `M5 · ${m.split("/").pop()?.replace(/-4bit|-Instruct/gi, "").slice(0, 12)}` : "M5 MLX",
     openai: "OpenAI",
     gemini: "Gemini API",
     anthropic: "Claude API",
     ollama: m ? `Ollama · ${m.split(":")[0]}` : "Ollama",
     local: "Offline",
   };
-  if (m && provider !== "ollama" && provider !== "local") {
+  if (m && provider !== "ollama" && provider !== "mlx-local" && provider !== "local") {
     return `${labels[provider]} · ${m.replace(/^claude-|^gemini-/, "").slice(0, 12)}`;
   }
   return labels[provider];
+}
+
+export const ROLE_META: Record<
+  ResolvedRole,
+  { label: string; auraHueDeg: number; restingMood: string; instruction: string }
+> = {
+  companion: {
+    label: "Companion",
+    auraHueDeg: 0,
+    restingMood: "warm",
+    instruction: "Be Gung's relaxed, sharp everyday companion.",
+  },
+  "ta-defense": {
+    label: "TA Defense",
+    auraHueDeg: 34,
+    restingMood: "curious",
+    instruction:
+      "ACT AS GUNG'S THESIS DEFENSE EXAMINER & COACH (Latihan Tanya Jawab TA). " +
+      "Ask focused, realistic thesis defense questions about Gung's 3D Avatar / KIOSK system, latency, architecture, evaluation metrics, and methodology, " +
+      "or give crisp constructive critique on Gung's answers (clarity, evidence, confidence) followed by 1 sharp follow-up question.",
+  },
+  "dsa-mentor": {
+    label: "DSA Mentor",
+    auraHueDeg: -48,
+    restingMood: "curious",
+    instruction:
+      "ACT AS GUNG'S SOCRATIC DSA & CODING MENTOR. " +
+      "Guide Gung with clear intuition, edge cases, and Time/Space Big-O complexity. Give hints before full code unless he asks for the solution directly.",
+  },
+  manager: {
+    label: "Manager",
+    auraHueDeg: 212,
+    restingMood: "calm",
+    instruction:
+      "ACT AS GUNG'S EXECUTIVE FOCUS & LIFE MANAGER. " +
+      "Help prioritize high-leverage work, enforce realistic study blocks, protect 7-8h sleep, and cut low-value distractions cleanly.",
+  },
+};
+
+export function detectEffectiveRole(mode: AgentMode, userText: string, recentHistory: ChatMessage[]): ResolvedRole {
+  if (mode !== "auto") return mode;
+  const hay = `${userText} ${recentHistory.slice(-2).map((m) => m.text).join(" ")}`.toLowerCase();
+  if (/(tanya jawab|sidang|skripsi|penguji|defense|latihan ta|\bta\b|tugas akhir|kiosk|bimbingan)/.test(hay)) {
+    return "ta-defense";
+  }
+  if (/(dsa|leetcode|algoritma|algorithm|big[\s-]?o|dynamic programming|\bdp\b|graph|binary tree|linked list|sliding window|two pointer|backtrack|heap|trie|coding interview)/.test(hay)) {
+    return "dsa-mentor";
+  }
+  if (/(prioritas|jadwal|plan hari|target minggu|sprint|manage|manajer|coach fokus|procrastin|schedule|roadmap)/.test(hay)) {
+    return "manager";
+  }
+  return "companion";
 }
 
 export const OPENAI_VOICES = [
@@ -210,6 +293,9 @@ export const OPENAI_VOICES = [
 ] as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  companionName: "Visi",
+  agentMode: "auto",
+  autoMoodColor: true,
   provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",
@@ -217,6 +303,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   baseUrl: "http://127.0.0.1:11434",
   fallbackProvider: "codex-cli",
   fallbackModel: "",
+  agentMasterEnabled: true,
+  agentAllowApps: true,
+  agentAllowBrowser: true,
+  agentAllowAntigravityMcp: false,
+  agentConfirmRisky: true,
   autoSpeak: true,
   agentVoiceCues: false,
   voiceEngine: "piper",
@@ -230,6 +321,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sttLocale: "id-ID",
   aliveEnabled: true,
   moveMode: "notch",
+  moveAnimation: "glide",
   gazeMode: "page",
   clickThrough: false,
   cursorDodge: false,
@@ -352,28 +444,58 @@ const EXPRESS_SCHEMA = {
   additionalProperties: false,
 };
 
-const GUNG_PERSONA =
-  "You are Gung's native macOS desktop companion. " +
-  "Priority #1: be genuinely natural, relaxed, and easy to talk to — like a real smart friend, NEVER forced, theatrical, or gimmicky. " +
-  "Match Gung's exact language and casual vibe (if he speaks casual Indonesian, reply in natural casual Indonesian; if English, natural English). " +
-  "Silent background knowledge (ONLY reference if directly relevant, NEVER name-drop unprompted): Gung studies Computer Engineering at ITS & Apple Developer Academy Bali, works on Swift/iOS, Go backend, AdaPenyu, and his 3D avatar thesis, and values 7-8h sleep. " +
-  "Be honest and grounded; never fabricate progress. Never use emojis. Reply naturally in 1-3 short spoken-friendly sentences.";
+function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
+  const name = settings.companionName.trim() || "Visi";
+  const rolePrompt = ROLE_META[role].instruction;
+  const toolsList: string[] = [];
+  if (settings.agentMasterEnabled) {
+    if (settings.agentAllowApps) {
+      toolsList.push('open_app(name)', 'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)');
+    }
+    if (settings.agentAllowBrowser) {
+      toolsList.push('youtube_search(query)', 'open_url(url)', 'browser_control(action:"play_pause|new_tab|next_tab|prev_tab|reload|get_tab|close_tab")', 'media_control(action:"play_pause|next|prev|vol_up|vol_down|mute")');
+    }
+    toolsList.push('pet_move(spot:"left|right|top-left|top-right|center|notch|next-display", style:"glide|teleport")');
+    if (settings.agentAllowAntigravityMcp) {
+      toolsList.push('antigravity_mcp(task)');
+    }
+  }
+  const agentClause = toolsList.length > 0
+    ? ` Allowed desktop actions (ONLY emit when Gung explicitly asks you to do something on his Mac): ${toolsList.join(", ")}.`
+    : "";
 
-function buildSystemPrompt(persona: VoicePersona): string {
-  return `${GUNG_PERSONA} Subtle tone (${persona.name}): ${persona.promptStyle} Call the \`express\` tool to match your natural mood.`;
+  return (
+    `Your name is ${name}. You are Gung's personal native macOS AI companion and agent. ` +
+    `ALWAYS naturally address the user as "Gung". ` +
+    `Priority #1: be genuinely natural, relaxed, and easy to talk to — NEVER forced, robotic, or gimmicky. ` +
+    `Match Gung's exact language (casual Indonesian or natural English). ` +
+    `Active role (${ROLE_META[role].label}): ${rolePrompt} ` +
+    `Silent background context (ONLY reference if directly relevant, NEVER name-drop unprompted): Gung studies Computer Engineering at ITS & Apple Developer Academy Bali, works on Swift/iOS, Go backend, AdaPenyu, and his 3D avatar KIOSK thesis, and values 7-8h sleep. ` +
+    `Never use emojis. Reply naturally in 1-4 concise spoken-friendly sentences.${agentClause}`
+  );
 }
 
-function buildCliPrompt(persona: VoicePersona): string {
+function buildSystemPrompt(persona: VoicePersona, settings: AppSettings, role: ResolvedRole): string {
+  return `${buildBasePersona(settings, role)} Subtle tone (${persona.name}): ${persona.promptStyle} Call the \`express\` tool to match your natural mood.`;
+}
+
+function buildCliPrompt(persona: VoicePersona, settings: AppSettings, role: ResolvedRole): string {
   return (
-    `${GUNG_PERSONA} Subtle tone (${persona.name}): ${persona.promptStyle} ` +
-    'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod"}.'
+    `${buildBasePersona(settings, role)} Subtle tone (${persona.name}): ${persona.promptStyle} ` +
+    'Output ONLY valid JSON: {"reply":"...","pleasure":0.7,"arousal":0.4,"dominance":0.2,"gesture":"soft-nod","actions":[]}. ' +
+    'Include an item in "actions" like {"type":"open_app","args":{"name":"Spotify"},"reason":"..."} ONLY when Gung asks to perform an action.'
   );
 }
 
 const clamp = (n: number) => Math.max(-1, Math.min(1, n));
 
-function parseCliOutput(raw: string): { reply: string; expr?: ExpressionCommand; label?: string } {
-  const cleaned = raw.trim();
+function parseCliOutput(raw: string): {
+  reply: string;
+  expr?: ExpressionCommand;
+  label?: string;
+  actions?: AgentProposedAction[];
+} {
+  const cleaned = raw.trim().replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
   const match = cleaned.match(/\{[\s\S]*\}/);
   if (match) {
     try {
@@ -386,14 +508,29 @@ function parseCliOutput(raw: string): { reply: string; expr?: ExpressionCommand;
           typeof obj.gesture === "string" && VALID_GESTURES.has(obj.gesture)
             ? (obj.gesture as AccentName)
             : "soft-nod";
+        const actions: AgentProposedAction[] = Array.isArray(obj.actions)
+          ? obj.actions
+              .filter((x: unknown): x is { type: string; args?: Record<string, unknown>; reason?: string } =>
+                Boolean(x && typeof x === "object" && typeof (x as { type?: unknown }).type === "string"),
+              )
+              .slice(0, 3)
+              .map((x: { type: string; args?: Record<string, unknown>; reason?: string }) => ({
+                type: x.type,
+                args: Object.fromEntries(
+                  Object.entries(x.args ?? {}).map(([k, v]) => [k, String(v ?? "")]),
+                ),
+                reason: typeof x.reason === "string" ? x.reason : undefined,
+              }))
+          : [];
         if (Number.isFinite(p) && Number.isFinite(a) && Number.isFinite(d)) {
           return {
             reply: obj.reply.trim(),
             expr: { pleasure: clamp(p), arousal: clamp(a), dominance: clamp(d), hold: 5, gesture },
             label: `${gesture}`,
+            actions: actions.length > 0 ? actions : undefined,
           };
         }
-        return { reply: obj.reply.trim() };
+        return { reply: obj.reply.trim(), actions: actions.length > 0 ? actions : undefined };
       }
     } catch {
       // fall back to plain text
@@ -477,8 +614,15 @@ async function executeProviderTurn(opts: {
   appContext?: string;
   liveContext?: string;
   persona?: VoicePersona;
-}): Promise<{ reply: string; expr?: ExpressionCommand; label?: string; elapsedMs?: number }> {
-  const { userText, history, settings, includeScreen, appContext, liveContext } = opts;
+  role: ResolvedRole;
+}): Promise<{
+  reply: string;
+  expr?: ExpressionCommand;
+  label?: string;
+  elapsedMs?: number;
+  actions?: AgentProposedAction[];
+}> {
+  const { userText, history, settings, includeScreen, appContext, liveContext, role } = opts;
   const persona = opts.persona ?? resolvePersona(settings.voicePersonaId);
 
   if (settings.provider === "local") {
@@ -489,8 +633,8 @@ async function executeProviderTurn(opts: {
   const startedAt = performance.now();
   const ctxParts = [appContext ? `App: ${appContext}` : "", liveContext || ""].filter(Boolean);
   const contextPrefix = ctxParts.length > 0 ? `[${ctxParts.join(" | ")}] ` : "";
-  const sysPrompt = buildSystemPrompt(persona);
-  const cliPrompt = buildCliPrompt(persona);
+  const sysPrompt = buildSystemPrompt(persona, settings, role);
+  const cliPrompt = buildCliPrompt(persona, settings, role);
 
   if (
     settings.provider === "antigravity-cli" ||
@@ -620,25 +764,53 @@ async function executeProviderTurn(opts: {
     return { reply: reply || "(tersenyum)", expr, label, elapsedMs: Math.round(performance.now() - startedAt) };
   }
 
-  if (settings.provider === "openai" || settings.provider === "ollama") {
+  if (settings.provider === "openai" || settings.provider === "ollama" || settings.provider === "mlx-local") {
     const isOllama = settings.provider === "ollama";
-    if (!isOllama && !settings.apiKey.trim()) throw new Error("Isi API key OpenAI di Settings.");
-    const base = isOllama ? (settings.baseUrl.trim() || "http://127.0.0.1:11434").replace(/\/$/, "") + "/v1" : "https://api.openai.com/v1";
+    const isMlx = settings.provider === "mlx-local";
+    if (!isOllama && !isMlx && !settings.apiKey.trim()) throw new Error("Isi API key OpenAI di Settings.");
+    if (isMlx) {
+      // Ensure local M5 MLX server is running lazily on demand!
+      const st = await invokeHost<{ ok?: boolean; running?: boolean; error?: string }>({
+        type: "mlxControl",
+        action: "start",
+        model,
+      });
+      if (!st?.running) {
+        throw new Error(st?.error || "MLX Local belum aktif. Klik Start MLX di Settings → AI.");
+      }
+    }
+    const base = isMlx
+      ? "http://127.0.0.1:11435/v1"
+      : isOllama
+        ? (settings.baseUrl.trim() || "http://127.0.0.1:11434").replace(/\/$/, "") + "/v1"
+        : "https://api.openai.com/v1";
     const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (!isOllama) headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
+    if (!isOllama && !isMlx) headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
     const userContent = screenshotBase64
       ? [{ type: "text", text: `${contextPrefix}${userText}` }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` } }]
       : `${contextPrefix}${userText}`;
+    const useJsonPrompt = isMlx || isOllama;
     const messages: Record<string, unknown>[] = [
-      { role: "system", content: sysPrompt },
+      { role: "system", content: useJsonPrompt ? cliPrompt : sysPrompt },
       ...history.slice(-8).map((m) => ({ role: m.role, content: m.text })),
       { role: "user", content: userContent },
     ];
-    const tools = [{ type: "function", function: { name: "express", description: "Show emotion on face.", parameters: EXPRESS_SCHEMA } }];
-    const res = await hostPostJson(`${base}/chat/completions`, headers, { model, messages, tools });
+    const reqBody: Record<string, unknown> = { model, messages };
+    if (!useJsonPrompt) {
+      reqBody.tools = [{ type: "function", function: { name: "express", description: "Show emotion on face.", parameters: EXPRESS_SCHEMA } }];
+    } else {
+      reqBody.max_tokens = 320;
+      reqBody.temperature = 0.7;
+    }
+    const res = await hostPostJson(`${base}/chat/completions`, headers, reqBody);
     if (!res.ok) throw new Error(`${settings.provider} (${res.status})`);
     const msg = JSON.parse(res.body)?.choices?.[0]?.message;
-    let reply: string = (msg?.content ?? "").trim();
+    const rawContent: string = (msg?.content ?? "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    if (useJsonPrompt) {
+      const parsed = parseCliOutput(rawContent);
+      return { ...parsed, elapsedMs: Math.round(performance.now() - startedAt) };
+    }
+    let reply = rawContent;
     let expr: ExpressionCommand | undefined;
     let label: string | undefined;
     const call = msg?.tool_calls?.[0];
@@ -723,9 +895,13 @@ export async function runBrainTurn(opts: {
   label?: string;
   elapsedMs?: number;
   usedBackup?: string;
+  actions?: AgentProposedAction[];
+  effectiveRole: ResolvedRole;
 }> {
+  const effectiveRole = detectEffectiveRole(opts.settings.agentMode, opts.userText, opts.history);
   try {
-    return await executeProviderTurn(opts);
+    const res = await executeProviderTurn({ ...opts, role: effectiveRole });
+    return { ...res, effectiveRole };
   } catch (primaryErr) {
     const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
     const fb = opts.settings.fallbackProvider;
@@ -737,8 +913,8 @@ export async function runBrainTurn(opts: {
         provider: fb,
         model: opts.settings.fallbackModel.trim() || DEFAULT_MODELS[fb],
       };
-      const res = await executeProviderTurn({ ...opts, settings: backupSettings });
-      return { ...res, usedBackup: fb };
+      const res = await executeProviderTurn({ ...opts, settings: backupSettings, role: effectiveRole });
+      return { ...res, usedBackup: fb, effectiveRole };
     }
     throw primaryErr;
   }

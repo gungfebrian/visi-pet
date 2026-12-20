@@ -7,6 +7,7 @@ enum SystemMetricsBridge {
     static func collectMetrics(
         agyPid: Int32?,
         ttsPid: Int32?,
+        mlxPid: Int32? = nil,
         completion: @escaping ([String: Any]) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
@@ -15,12 +16,12 @@ enum SystemMetricsBridge {
             let procMap = snapshotProcesses()
 
             let hostEntry = procMap[myPid]
-            // Include child WebKit / helper processes belonging to VisiPet (excluding explicit agy/tts workers)
+            // Include child WebKit / helper processes belonging to VisiPet (excluding explicit agy/tts/mlx workers)
             var webkitRamMB: Double = 0
             var webkitCpu: Double = 0
             for (pid, info) in procMap {
-                if pid == myPid || pid == agyPid || pid == ttsPid { continue }
-                if info.ppid == myPid && !info.comm.contains("agy") && !info.comm.contains("python") {
+                if pid == myPid || pid == agyPid || pid == ttsPid || pid == mlxPid { continue }
+                if info.ppid == myPid && !info.comm.contains("agy") && !info.comm.contains("python") && !info.comm.contains("mlx") {
                     webkitRamMB += info.rssMB
                     webkitCpu += info.cpu
                 }
@@ -31,6 +32,7 @@ enum SystemMetricsBridge {
 
             let agyInfo = agyPid.flatMap { procMap[$0] }
             let ttsInfo = ttsPid.flatMap { procMap[$0] }
+            let mlxInfo = mlxPid.flatMap { procMap[$0] }
 
             // Check if external ollama process is running anywhere (read-only)
             var ollamaRamMB: Double = 0
@@ -51,6 +53,8 @@ enum SystemMetricsBridge {
                 "agyRamMB": Int((agyInfo?.rssMB ?? 0).rounded()),
                 "ttsRunning": ttsInfo != nil,
                 "ttsRamMB": Int((ttsInfo?.rssMB ?? 0).rounded()),
+                "mlxRunning": mlxInfo != nil,
+                "mlxRamMB": Int((mlxInfo?.rssMB ?? 0).rounded()),
                 "ollamaRunning": ollamaRunning,
                 "ollamaRamMB": Int(ollamaRamMB.rounded()),
                 "macUsedGB": (macUsedGB * 10).rounded() / 10.0,

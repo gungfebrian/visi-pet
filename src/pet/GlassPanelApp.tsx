@@ -15,6 +15,7 @@ import {
   FALLBACK_ANTIGRAVITY_MODELS,
   OPENAI_VOICES,
   PROVIDER_MODEL_PRESETS,
+  ROLE_META,
   formatShortModelBadge,
   instructForExpression,
   invokeHost,
@@ -23,12 +24,15 @@ import {
   postHost,
   runBrainTurn,
   saveSettings,
+  type AgentMode,
   type AppSettings,
   type ChatMessage,
   type ExpressionCommand,
   type ModelOption,
+  type PendingApproval,
   type PermissionKind,
   type Provider,
+  type ResolvedRole,
   type VoiceEngineType,
 } from "./llm";
 import {
@@ -49,7 +53,7 @@ import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 type Tab = "chat" | "look" | "life" | "usage" | "settings" | "focus";
 type LookSub = "style" | "mood";
 type LifeSub = "behavior" | "window";
-type SettingsSub = "ai" | "voice" | "system";
+type SettingsSub = "ai" | "agent" | "voice" | "system";
 type UsageSub = "quotas" | "system";
 
 type PetSnapshot = {
@@ -72,7 +76,11 @@ type SystemInfo = {
   liquidGlass: boolean;
   agyWarm?: boolean;
   agyAccount?: string;
-  permissions?: { microphone: boolean; speech: boolean; screen: boolean };
+  savedAccounts?: Record<string, string[]>;
+  mcps?: { name: string; type: string; status: string }[];
+  mlxInstalled?: boolean;
+  mlxModels?: string[];
+  permissions?: { microphone: boolean; speech: boolean; screen: boolean; accessibility?: boolean };
   voices: { id: string; name: string; lang: string }[];
 };
 
@@ -125,6 +133,8 @@ type SystemMetrics = {
   agyRamMB: number;
   ttsRunning: boolean;
   ttsRamMB: number;
+  mlxRunning?: boolean;
+  mlxRamMB?: number;
   ollamaRunning: boolean;
   ollamaRamMB: number;
   macUsedGB: number;
@@ -135,6 +145,15 @@ type SystemMetrics = {
 type OllamaStatus = {
   installed: boolean;
   running: boolean;
+  models: string[];
+  baseUrl: string;
+};
+
+type MlxStatus = {
+  installed: boolean;
+  running: boolean;
+  starting?: boolean;
+  activeModel: string;
   models: string[];
   baseUrl: string;
 };
@@ -246,8 +265,15 @@ const Icon = {
       <path d="M12 19V5M6 11l6-6 6 6" />
     </svg>
   ),
+  VolumeOn: () => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11 5L6 9H3v6h3l5 4V5z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M19 5a9.5 9.5 0 0 1 0 14" />
+    </svg>
+  ),
   VolumeOff: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
       <path d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" />
     </svg>
   ),
@@ -303,6 +329,7 @@ const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?:
   "codex-cli": { label: "ChatGPT / OpenAI", url: "https://chatgpt.com", switchKey: "codex" },
   "gemini-cli": { label: "Google AI Studio", url: "https://aistudio.google.com/apikey", switchKey: "gemini" },
   "claude-cli": { label: "Claude Console", url: "https://claude.ai", switchKey: "claude" },
+  "mlx-local": { label: "MLX Community Hub", url: "https://huggingface.co/mlx-community" },
   openai: { label: "OpenAI API Keys", url: "https://platform.openai.com/api-keys" },
   gemini: { label: "Gemini API Keys", url: "https://aistudio.google.com/apikey" },
   anthropic: { label: "Anthropic API Keys", url: "https://console.anthropic.com/settings/keys" },
@@ -314,6 +341,9 @@ const PERMISSION_CTA: Record<PermissionKind, string> = {
   screen: "Open Screen Recording Settings",
   microphone: "Open Microphone Settings",
   speech: "Open Speech Settings",
+  accessibility: "Open Accessibility Settings",
+  automation: "Open Automation Settings",
+  policy: "Open Agent Privacy Settings",
 };
 
 function ghLevel(count: number, maxCount: number): number {
@@ -350,7 +380,11 @@ export function GlassPanelApp() {
   const [settingsSub, setSettingsSub] = useState<SettingsSub>("ai");
   const [usageSub, setUsageSub] = useState<UsageSub>("quotas");
   const [backupOpen, setBackupOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [newAccountInput, setNewAccountInput] = useState("");
   const [padOpen, setPadOpen] = useState(false);
+  const [glassVisible, setGlassVisible] = useState(false);
+  const [activeRole, setActiveRole] = useState<ResolvedRole>("companion");
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sysInfo, setSysInfo] = useState<SystemInfo>({
     clis: { antigravity: false, codex: false, gemini: false, claude: false },
@@ -375,6 +409,16 @@ export function GlassPanelApp() {
     baseUrl: "http://127.0.0.1:11434",
   });
   const [ollamaBusy, setOllamaBusy] = useState(false);
+  const [mlx, setMlx] = useState<MlxStatus>({
+    installed: false,
+    running: false,
+    starting: false,
+    activeModel: "",
+    models: [],
+    baseUrl: "http://127.0.0.1:11435",
+  });
+  const [mlxBusy, setMlxBusy] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<Record<string, string[]>>({});
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [freeingRam, setFreeingRam] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "generating" | "speaking">("idle");
@@ -400,13 +444,16 @@ export function GlassPanelApp() {
   const [activeApp, setActiveApp] = useState("macOS");
   const [study, setStudy] = useState<StudySnapshot>(DEFAULT_STUDY_SNAPSHOT);
 
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      text: "Halo Gung. Tekan ⌃⌥M untuk voice command, ⌃⌥F untuk Focus Studio, atau langsung ngobrol di sini.",
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const bootName = loadSettings().companionName.trim() || "Visi";
+    return [
+      {
+        id: "welcome",
+        role: "assistant",
+        text: `Halo Gung, aku ${bootName}. Tekan ⌃⌥M untuk voice command, ⌃⌥F untuk Focus Studio, atau suruh aku buka app, atur jendela, YouTube, atau latihan TA/DSA.`,
+      },
+    ];
+  });
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [includeScreen, setIncludeScreen] = useState(false);
@@ -492,6 +539,79 @@ export function GlassPanelApp() {
     });
   }
 
+  function controlMlx(action: "status" | "start" | "stop", modelOverride?: string) {
+    setMlxBusy(true);
+    const model =
+      modelOverride ??
+      (settingsRef.current.provider === "mlx-local"
+        ? settingsRef.current.model
+        : settingsRef.current.fallbackModel);
+    invokeHost<MlxStatus & { ok?: boolean }>({
+      type: "mlxControl",
+      action,
+      model,
+    }).then((res) => {
+      setMlxBusy(false);
+      if (res && typeof res.installed === "boolean") {
+        setMlx({
+          installed: Boolean(res.installed),
+          running: Boolean(res.running),
+          starting: Boolean(res.starting),
+          activeModel: res.activeModel || "",
+          models: Array.isArray(res.models) ? res.models : [],
+          baseUrl: res.baseUrl || "http://127.0.0.1:11435",
+        });
+      }
+      refreshMetrics();
+    });
+  }
+
+  function handleSaveAccount() {
+    const email = newAccountInput.trim();
+    const provKey = PROVIDER_LINKS[settings.provider].switchKey || "antigravity";
+    if (!email) return;
+    setNewAccountInput("");
+    invokeHost<{ ok?: boolean; accounts?: Record<string, string[]> }>({
+      type: "saveAccount",
+      provider: provKey,
+      account: email,
+    }).then((res) => {
+      if (res?.accounts) setSavedAccounts(res.accounts);
+    });
+  }
+
+  function handleRemoveAccount(provKey: string, acc: string) {
+    invokeHost<{ ok?: boolean; accounts?: Record<string, string[]> }>({
+      type: "removeAccount",
+      provider: provKey,
+      account: acc,
+    }).then((res) => {
+      if (res?.accounts) setSavedAccounts(res.accounts);
+    });
+  }
+
+  async function handleApproveAction(approval: PendingApproval, msgId: string) {
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, approval: undefined } : m)));
+    sendVisi({ activity: "working", pill: "Running...", pillDuration: 0 });
+    const res = await invokeHost<{ ok?: boolean; message?: string; permission?: PermissionKind | null }>({
+      type: "approveAgentAction",
+      pendingId: approval.id,
+    });
+    sendVisi({ activity: "idle", pill: null, feeling: res?.ok ? "delighted" : "unsure", hold: 2.5 });
+    appendMessage({
+      id: `ap-${Date.now()}`,
+      role: "assistant",
+      text: res?.message || (res?.ok ? "Sudah dijalankan, Gung." : "Gagal menjalankan aksi."),
+      permission: res?.permission || undefined,
+    });
+  }
+
+  function handleRejectAction(approval: PendingApproval, msgId: string) {
+    postHost({ type: "rejectAgentAction", pendingId: approval.id });
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, approval: undefined } : m)));
+    appendMessage({ id: `rj-${Date.now()}`, role: "assistant", text: "Oke, aksi dibatalkan, Gung." });
+  }
+
   function refreshMetrics() {
     invokeHost<SystemMetrics & { ok?: boolean }>({ type: "getMetrics" }).then((m) => {
       if (m && m.ok) {
@@ -566,6 +686,7 @@ export function GlassPanelApp() {
       type: "setBehavior",
       config: {
         moveMode: settings.moveMode,
+        moveAnimation: settings.moveAnimation,
         gazeMode: settings.gazeMode,
         clickThrough: settings.clickThrough,
         cursorDodge: settings.cursorDodge,
@@ -583,6 +704,7 @@ export function GlassPanelApp() {
     });
   }, [
     settings.moveMode,
+    settings.moveAnimation,
     settings.gazeMode,
     settings.clickThrough,
     settings.cursorDodge,
@@ -593,6 +715,36 @@ export function GlassPanelApp() {
     settings.aliveEnabled,
     settings.quality,
   ]);
+
+  // Sync Owner-Only Agent Privacy Policy to Swift
+  useEffect(() => {
+    postHost({
+      type: "syncAgentPolicy",
+      policy: {
+        masterEnabled: settings.agentMasterEnabled,
+        allowAppsAndWindows: settings.agentAllowApps,
+        allowBrowserAndMedia: settings.agentAllowBrowser,
+        allowAntigravityMcp: settings.agentAllowAntigravityMcp,
+        requireConfirmRisky: settings.agentConfirmRisky,
+      },
+    });
+  }, [
+    settings.agentMasterEnabled,
+    settings.agentAllowApps,
+    settings.agentAllowBrowser,
+    settings.agentAllowAntigravityMcp,
+    settings.agentConfirmRisky,
+  ]);
+
+  // Dynamic zero-rebuild 60/120fps Mood Aura Color shift per adaptive role!
+  useEffect(() => {
+    const resolved: ResolvedRole = settings.agentMode === "auto" ? activeRole : settings.agentMode;
+    const meta = ROLE_META[resolved];
+    sendVisi({
+      auraHueDeg: settings.autoMoodColor ? meta.auraHueDeg : 0,
+      ...(settings.autoMoodColor ? { restingMood: meta.restingMood } : {}),
+    });
+  }, [settings.agentMode, settings.autoMoodColor, activeRole]);
 
   function refreshPermissions() {
     invokeHost<{ ok?: boolean; permissions?: SystemInfo["permissions"]; agyWarm?: boolean }>({
@@ -671,7 +823,7 @@ export function GlassPanelApp() {
     customPersonas,
   ]);
 
-  // Keep Swift worker strictly aligned with active provider/model (frees ~212 MB agy immediately when switched away!)
+  // Keep Swift worker strictly aligned with active provider/model (frees ~212 MB agy & MLX immediately when switched away!)
   useEffect(() => {
     postHost({
       type: "syncProvider",
@@ -681,25 +833,35 @@ export function GlassPanelApp() {
     if (settings.provider === "ollama" || settings.fallbackProvider === "ollama") {
       controlOllama("status");
     }
+    if (settings.provider === "mlx-local" || settings.fallbackProvider === "mlx-local") {
+      controlMlx("status");
+    }
   }, [settings.provider, settings.model, settings.fallbackProvider]);
 
-  // Poll CPU/RAM metrics ONLY while Usage or Settings tab is visible (zero idle background work!)
+  // Poll CPU/RAM metrics ONLY while GlassPanel is OPEN and Usage/Settings tab is visible (0 background work when closed!)
   useEffect(() => {
-    if (tab !== "usage" && tab !== "settings") return;
+    if (!glassVisible || (tab !== "usage" && tab !== "settings")) return;
     refreshMetrics();
     const id = window.setInterval(refreshMetrics, 3000);
     return () => window.clearInterval(id);
-  }, [tab]);
+  }, [tab, glassVisible]);
 
   // Initial system info + usage load + auto-connect Antigravity login when available
   useEffect(() => {
     invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }).then((info) => {
       if (info && info.ok) {
         setSysInfo(info);
+        if (info.savedAccounts) setSavedAccounts(info.savedAccounts);
+        if (Array.isArray(info.mlxModels)) {
+          setMlx((prev) => ({
+            ...prev,
+            installed: Boolean(info.mlxInstalled),
+            models: info.mlxModels ?? prev.models,
+          }));
+        }
         if (settingsRef.current.provider === "local" && info.clis?.antigravity) {
           updateSettings({ provider: "antigravity-cli", model: DEFAULT_MODELS["antigravity-cli"] });
         }
-        // Auto-fallback voice engine cleanly if Piper isn't installed
         if (settingsRef.current.voiceEngine === "piper" && !info.localVoices?.piper) {
           updateSettings({ voiceEngine: "apple" });
         }
@@ -722,10 +884,27 @@ export function GlassPanelApp() {
         setTab("focus");
         refreshStudy();
       } else if (t === "opened") {
+        setGlassVisible(true);
         setTimeout(() => inputRef.current?.focus(), 60);
         refreshUsage();
         refreshStudy();
         refreshPermissions();
+      } else if (t === "closed") {
+        setGlassVisible(false);
+        setQuickModelOpen(false);
+      } else if (t === "actionApproval" && typeof ev.id === "string") {
+        const approval: PendingApproval = {
+          id: ev.id as string,
+          title: (ev.title as string) || "Confirm Action",
+          detail: (ev.detail as string) || "",
+          actionType: (ev.actionType as string) || "",
+        };
+        appendMessage({
+          id: `ask-${approval.id}`,
+          role: "assistant",
+          text: `Butuh persetujuanmu dulu, Gung: ${approval.title}`,
+          approval,
+        });
       } else if (t === "speechState") {
         const sp = Boolean(ev.speaking);
         setSpeaking(sp);
@@ -756,6 +935,9 @@ export function GlassPanelApp() {
       } else if (t === "accountUpdated") {
         if (typeof ev.agyAccount === "string") {
           setSysInfo((prev) => ({ ...prev, agyAccount: ev.agyAccount as string, agyWarm: true }));
+        }
+        if (ev.savedAccounts && typeof ev.savedAccounts === "object") {
+          setSavedAccounts(ev.savedAccounts as Record<string, string[]>);
         }
         refreshUsage(true);
       } else if (t === "toggleVoiceHotkey") {
@@ -937,9 +1119,16 @@ export function GlassPanelApp() {
     appendMessage(userMsg);
     setBusy(true);
 
-    // 1. Check instant personalized macOS / Visi voice commands first (zero latency!)
+    // 1. Check instant personalized macOS / Agent fast-path commands first (zero latency!)
     if (!useScreen) {
-      const vc = await invokeHost<{ ok?: boolean; handled?: boolean; reply?: string; personaId?: string | null }>({
+      const vc = await invokeHost<{
+        ok?: boolean;
+        handled?: boolean;
+        reply?: string;
+        permission?: PermissionKind | null;
+        pendingId?: string | null;
+        personaId?: string | null;
+      }>({
         type: "voiceCommand",
         text,
       });
@@ -950,8 +1139,17 @@ export function GlassPanelApp() {
           overridePersona = resolvePersona(vc.personaId, customPersonasRef.current);
           updateSettings({ voicePersonaId: overridePersona.id, omniInstruct: overridePersona.omniInstruct });
         }
-        appendMessage({ id: `vc-${Date.now()}`, role: "assistant", text: vc.reply!, expression: vc.personaId || "command" });
-        if (settingsRef.current.autoSpeak) {
+        // Don't double-post if an actionApproval card already rendered
+        if (!vc.pendingId) {
+          appendMessage({
+            id: `vc-${Date.now()}`,
+            role: "assistant",
+            text: vc.reply!,
+            expression: vc.personaId || "action",
+            permission: vc.permission || undefined,
+          });
+        }
+        if (settingsRef.current.autoSpeak && !vc.pendingId) {
           speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 }, overridePersona);
         }
         setBusy(false);
@@ -963,7 +1161,7 @@ export function GlassPanelApp() {
 
     try {
       const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
-      const { reply, expr, label, elapsedMs, usedBackup } = await runBrainTurn({
+      const { reply, expr, label, elapsedMs, usedBackup, actions, effectiveRole } = await runBrainTurn({
         userText: text,
         history: snap,
         settings: settingsRef.current,
@@ -974,16 +1172,42 @@ export function GlassPanelApp() {
       });
       if (turnSeqRef.current !== mySeq) return;
 
+      setActiveRole(effectiveRole);
       if (typeof elapsedMs === "number") setLastLatencyMs(elapsedMs);
       appendMessage({
         id: `a-${Date.now()}`,
         role: "assistant",
         text: reply,
-        expression: label,
+        expression: effectiveRole !== "companion" ? ROLE_META[effectiveRole].label : label,
         latencyMs: elapsedMs,
         usedBackup,
       });
       sendVisi({ pill: null });
+
+      // Execute any LLM-proposed typed macOS agent actions safely through Owner-Only AgentControlEngine!
+      if (actions && actions.length > 0) {
+        for (const act of actions) {
+          const out = await invokeHost<{
+            ok?: boolean;
+            message?: string;
+            permission?: PermissionKind | null;
+            pendingId?: string | null;
+          }>({
+            type: "executeAgentAction",
+            actionType: act.type,
+            args: act.args,
+            reason: act.reason || "",
+          });
+          if (out && !out.ok && out.message) {
+            appendMessage({
+              id: `acterr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              role: "assistant",
+              text: out.message,
+              permission: out.permission || undefined,
+            });
+          }
+        }
+      }
 
       if (expr) {
         if (expr.form) sendVisi({ form: expr.form });
@@ -1030,6 +1254,7 @@ export function GlassPanelApp() {
     "codex-cli": "ChatGPT",
     "gemini-cli": "Gemini",
     "claude-cli": "Claude",
+    "mlx-local": "M5 MLX",
     openai: "OpenAI",
     gemini: "Gemini API",
     anthropic: "Claude API",
@@ -1086,6 +1311,73 @@ export function GlassPanelApp() {
                   {opt.tier === "Medium" ? "Med" : opt.tier}
                 </button>
               ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (targetProvider === "mlx-local") {
+      const models = mlx.models.length > 0 ? mlx.models : (sysInfo.mlxModels ?? []);
+      return (
+        <div className={`model-picker ${compact ? "compact" : ""}`}>
+          <div className="ollama-bar">
+            <span className="well-meta">
+              {mlx.running
+                ? `M5 Metal 4 · Active`
+                : mlx.starting || mlxBusy
+                  ? "Loading M5 weights..."
+                  : mlx.installed || sysInfo.mlxInstalled
+                    ? `Stopped · 0 MB RAM`
+                    : "mlx_lm not found"}
+            </span>
+            <div className="pill-wrap compact-gap">
+              {mlx.running ? (
+                <button
+                  type="button"
+                  className="gpill xs danger-hover"
+                  disabled={mlxBusy}
+                  onClick={() => controlMlx("stop")}
+                >
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="gpill xs active"
+                  disabled={mlxBusy || !(mlx.installed || sysInfo.mlxInstalled)}
+                  onClick={() => controlMlx("start", currentModel || models[0])}
+                >
+                  {mlxBusy ? "Loading..." : "Start MLX"}
+                </button>
+              )}
+            </div>
+          </div>
+          {models.length > 0 && (
+            <div className="pill-wrap compact-gap">
+              {models.map((m) => {
+                const shortName = m
+                  .split("/")
+                  .pop()
+                  ?.replace(/-abliterated|-it-qat|-Instruct|-4bit|-lm/gi, "")
+                  .slice(0, 18) || m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`${chipCls} ${currentModel === m ? "active" : ""}`}
+                    onClick={() => {
+                      onPick(m);
+                      if (mlx.running && target === "primary") {
+                        controlMlx("start", m);
+                      }
+                    }}
+                    title={m}
+                  >
+                    {shortName}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1209,7 +1501,7 @@ export function GlassPanelApp() {
           </div>
           <div className="brand-text">
             <div className="brand-row">
-              <h1>Visi</h1>
+              <h1>{settings.companionName.trim() || "Visi"}</h1>
               <button
                 type="button"
                 className={`meta-pill clickable ${quickModelOpen ? "open" : ""}`}
@@ -1219,20 +1511,46 @@ export function GlassPanelApp() {
                     return !v;
                   });
                 }}
-                title="Quick switch AI model, tier, backup & voice cues"
+                title="Quick switch AI model, role mode, backup & voice cues"
               >
                 <span>{headerBadge}</span>
                 <Icon.ChevronDown />
               </button>
             </div>
             <span className="brand-sub">
-              {pet.activity} · {pet.fps} fps
+              {settings.agentMode !== "auto"
+                ? ROLE_META[settings.agentMode].label
+                : activeRole !== "companion"
+                  ? ROLE_META[activeRole].label
+                  : pet.activity}
+              {" · "}
+              {pet.fps} fps
               {metrics ? ` · ${metrics.appRamMB}MB` : ""}
             </span>
           </div>
         </div>
 
         <div className="header-actions">
+          {/* 1-Click Zero-Waste Voice On/Off Toggle Right in Header! */}
+          <button
+            type="button"
+            className={`gpill icon-only ${settings.autoSpeak ? "active" : "quiet-trigger"}`}
+            onClick={() => {
+              const next = !settings.autoSpeak;
+              updateSettings({
+                autoSpeak: next,
+                ...(next ? {} : { agentVoiceCues: false }),
+              });
+              if (!next) postHost({ type: "stopSpeak" });
+            }}
+            title={
+              settings.autoSpeak
+                ? "Voice ON — click to turn OFF (frees TTS RAM & CoreAudio)"
+                : "Voice OFF (0 MB RAM) — click to turn ON"
+            }
+          >
+            {settings.autoSpeak ? <Icon.VolumeOn /> : <Icon.VolumeOff />}
+          </button>
           {study.active ? (
             <button
               type="button"
@@ -1326,6 +1644,26 @@ export function GlassPanelApp() {
             "primary",
             true,
           )}
+          <div className="seg-mini cols-5">
+            {(
+              [
+                ["auto", "Auto"],
+                ["companion", "Buddy"],
+                ["ta-defense", "TA"],
+                ["dsa-mentor", "DSA"],
+                ["manager", "Mgr"],
+              ] as [AgentMode, string][]
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                className={settings.agentMode === m ? "active" : ""}
+                onClick={() => updateSettings({ agentMode: m })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1413,11 +1751,39 @@ export function GlassPanelApp() {
                   <button
                     type="button"
                     className="gpill sm perm-action"
-                    onClick={() => postHost({ type: "openSystemSettings", pane: m.permission })}
+                    onClick={() => {
+                      if (m.permission === "policy") {
+                        setTab("settings");
+                        setSettingsSub("agent");
+                      } else {
+                        postHost({ type: "openSystemSettings", pane: m.permission });
+                      }
+                    }}
                   >
                     <span>{PERMISSION_CTA[m.permission]}</span>
                     <Icon.External />
                   </button>
+                )}
+                {m.approval && (
+                  <div className="approval-card">
+                    <div className="approval-detail">{m.approval.detail}</div>
+                    <div className="pill-wrap compact-gap">
+                      <button
+                        type="button"
+                        className="gpill xs emerald"
+                        onClick={() => void handleApproveAction(m.approval!, m.id)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="gpill xs danger-hover"
+                        onClick={() => handleRejectAction(m.approval!, m.id)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
                 )}
                 {(m.expression || typeof m.latencyMs === "number" || m.usedBackup) && (
                   <div className="msg-tag">
@@ -1503,7 +1869,7 @@ export function GlassPanelApp() {
                 if (e.target.value.length > 0 && pet.activity === "idle") sendVisi({ activity: "listening" });
                 else if (e.target.value.length === 0 && pet.activity === "listening") sendVisi({ activity: "idle" });
               }}
-              placeholder={listening ? "Listening..." : includeScreen ? "Ask about screen..." : "Ask Visi..."}
+              placeholder={listening ? "Listening..." : includeScreen ? "Ask about screen..." : `Ask ${settings.companionName.trim() || "Visi"}...`}
             />
             {busy ? (
               <button
@@ -1733,6 +2099,15 @@ export function GlassPanelApp() {
               </div>
 
               <div className="well">
+                <div className="toggle-row">
+                  <span className="toggle-label">Auto mood color</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.autoMoodColor}
+                    onChange={(e) => updateSettings({ autoMoodColor: e.target.checked })}
+                  />
+                </div>
                 <span className="well-title">Gestures</span>
                 <div className="pill-wrap compact-gap">
                   {QUICK_ACCENTS.map((acc) => (
@@ -1825,6 +2200,44 @@ export function GlassPanelApp() {
                       type="button"
                       className={settings.moveMode === m ? "active" : ""}
                       onClick={() => updateSettings({ moveMode: m })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="well-head" style={{ marginTop: 2 }}>
+                  <span className="well-meta">Move animation</span>
+                  <div className="seg-mini cols-2" style={{ width: 156 }}>
+                    <button
+                      type="button"
+                      className={settings.moveAnimation === "glide" ? "active" : ""}
+                      onClick={() => updateSettings({ moveAnimation: "glide" })}
+                    >
+                      Glide
+                    </button>
+                    <button
+                      type="button"
+                      className={settings.moveAnimation === "teleport" ? "active" : ""}
+                      onClick={() => updateSettings({ moveAnimation: "teleport" })}
+                    >
+                      Teleport
+                    </button>
+                  </div>
+                </div>
+                <div className="pill-wrap compact-gap">
+                  {(
+                    [
+                      ["left", "Left"],
+                      ["notch", "Notch"],
+                      ["center", "Center"],
+                      ["right", "Right"],
+                    ] as const
+                  ).map(([spot, label]) => (
+                    <button
+                      key={spot}
+                      type="button"
+                      className="gpill xs"
+                      onClick={() => postHost({ type: "petMove", spot, style: settings.moveAnimation })}
                     >
                       {label}
                     </button>
@@ -2169,13 +2582,16 @@ export function GlassPanelApp() {
                     </div>
                     <div className="worker-strip">
                       <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
-                        Agy · {metrics.agyRunning ? `${metrics.agyRamMB} MB` : "Off"}
+                        Agy · {metrics.agyRunning ? `${metrics.agyRamMB}MB` : "Off"}
+                      </span>
+                      <span className={`worker-chip ${metrics.mlxRunning ? "on" : ""}`}>
+                        M5 MLX · {metrics.mlxRunning ? `${metrics.mlxRamMB}MB` : "Off"}
                       </span>
                       <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
-                        TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB} MB` : "Off"}
+                        TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB}MB` : "Off"}
                       </span>
                       <span className={`worker-chip ${metrics.ollamaRunning ? "on" : ""}`}>
-                        Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB} MB` : "Off"}
+                        Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB}MB` : "Off"}
                       </span>
                     </div>
                   </>
@@ -2267,13 +2683,14 @@ export function GlassPanelApp() {
       {/* FOCUS STUDIO (Study Block, Pomodoro, Weekly Pillars, Alarms) */}
       {tab === "focus" && <FocusStudio snapshot={study} />}
 
-      {/* SETTINGS (Compact 3-Section Split: AI · Voice · System — Zero Marathon Scrolling!) */}
+      {/* SETTINGS (Compact 4-Section Split: AI · Agent · Voice · System — Zero Marathon Scrolling!) */}
       {tab === "settings" && (
         <div className="body-scroll">
-          <div className="seg-mini cols-3">
+          <div className="seg-mini cols-4">
             {(
               [
                 ["ai", "AI"],
+                ["agent", "Agent"],
                 ["voice", "Voice"],
                 ["system", "System"],
               ] as [SettingsSub, string][]
@@ -2314,12 +2731,15 @@ export function GlassPanelApp() {
                     <option value="gemini-cli">Google Gemini Login{sysInfo.clis.gemini ? " ✓" : ""}</option>
                     <option value="claude-cli">Claude Login{sysInfo.clis.claude ? " ✓" : ""}</option>
                   </optgroup>
-                  <optgroup label="Direct API & Local">
+                  <optgroup label="Apple Silicon M5 Local">
+                    <option value="mlx-local">M5 MLX Local{sysInfo.mlxInstalled ? " ✓" : ""}</option>
+                    <option value="ollama">Ollama Local</option>
+                    <option value="local">Offline Pet</option>
+                  </optgroup>
+                  <optgroup label="Direct API">
                     <option value="openai">OpenAI API</option>
                     <option value="gemini">Gemini API</option>
                     <option value="anthropic">Anthropic API</option>
-                    <option value="ollama">Ollama Local</option>
-                    <option value="local">Offline Pet</option>
                   </optgroup>
                 </select>
               </div>
@@ -2435,6 +2855,7 @@ export function GlassPanelApp() {
                         <option value="codex-cli">ChatGPT Login</option>
                         <option value="gemini-cli">Gemini Login</option>
                         <option value="claude-cli">Claude Login</option>
+                        <option value="mlx-local">M5 MLX Local</option>
                         <option value="openai">OpenAI API</option>
                         <option value="gemini">Gemini API</option>
                         <option value="anthropic">Claude API</option>
@@ -2455,41 +2876,229 @@ export function GlassPanelApp() {
                 )}
               </div>
 
-              <div className="link-row">
-                {PROVIDER_LINKS[settings.provider].switchKey && (
-                  <button
-                    type="button"
-                    className="gpill xs"
-                    onClick={() =>
-                      postHost({
-                        type: "switchAccount",
-                        provider: PROVIDER_LINKS[settings.provider].switchKey,
-                      })
-                    }
-                  >
-                    Switch Account
-                  </button>
-                )}
-                {settings.provider === "antigravity-cli" && (
-                  <button
-                    type="button"
-                    className="gpill xs"
-                    onClick={() => postHost({ type: "switchAccount", provider: "reset-worker" })}
-                    title="Reconnect warm worker after switching account"
-                  >
-                    Refresh Login
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="gpill xs ext-pill"
-                  onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
-                >
-                  <span>{PROVIDER_LINKS[settings.provider].label}</span>
-                  <Icon.External />
-                </button>
-              </div>
+              {/* Saved Accounts Disclosure (Remembers recent emails for 1-click official switching!) */}
+              {PROVIDER_LINKS[settings.provider].switchKey && (() => {
+                const provKey = PROVIDER_LINKS[settings.provider].switchKey!;
+                const list = savedAccounts[provKey] ?? [];
+                return (
+                  <div className="persona-disclosure">
+                    <button
+                      type="button"
+                      className="persona-summary compact"
+                      onClick={() => setAccountsOpen((v) => !v)}
+                      aria-expanded={accountsOpen}
+                    >
+                      <span className="persona-summary-left">
+                        <span className="persona-kicker">Accounts</span>
+                        <span className="meta-pill">
+                          {provKey === "antigravity" && sysInfo.agyAccount
+                            ? sysInfo.agyAccount
+                            : list[0] || "Switch"}
+                        </span>
+                      </span>
+                      <span className={`persona-chev ${accountsOpen ? "open" : ""}`}>
+                        <Icon.ChevronDown />
+                      </span>
+                    </button>
+                    {accountsOpen && (
+                      <div className="persona-drawer">
+                        {list.length > 0 && (
+                          <div className="pill-wrap compact-gap">
+                            {list.map((acc) => {
+                              const isCurrent = provKey === "antigravity" && sysInfo.agyAccount?.toLowerCase() === acc.toLowerCase();
+                              return (
+                                <span key={acc} className="saved-acc-chip">
+                                  <button
+                                    type="button"
+                                    className={`gpill xs ${isCurrent ? "active" : ""}`}
+                                    onClick={() => postHost({ type: "switchAccount", provider: provKey, account: acc })}
+                                    title="Click to copy email & switch account"
+                                  >
+                                    {acc}
+                                  </button>
+                                  {!isCurrent && (
+                                    <button
+                                      type="button"
+                                      className="acc-rm"
+                                      onClick={() => handleRemoveAccount(provKey, acc)}
+                                      title="Remove saved account"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="alarm-add-row">
+                          <input
+                            type="text"
+                            className="focus-input"
+                            value={newAccountInput}
+                            onChange={(e) => setNewAccountInput(e.target.value)}
+                            placeholder="Save email (e.g. cokdiah@gmail.com)"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleSaveAccount();
+                              }
+                            }}
+                          />
+                          <button type="button" className="gpill xs" onClick={handleSaveAccount}>
+                            Save
+                          </button>
+                        </div>
+                        <div className="link-row">
+                          <button
+                            type="button"
+                            className="gpill xs"
+                            onClick={() => postHost({ type: "switchAccount", provider: provKey })}
+                          >
+                            Switch Account
+                          </button>
+                          {settings.provider === "antigravity-cli" && (
+                            <button
+                              type="button"
+                              className="gpill xs"
+                              onClick={() => postHost({ type: "switchAccount", provider: "reset-worker" })}
+                            >
+                              Refresh Login
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="gpill xs ext-pill"
+                            onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
+                          >
+                            <span>{PROVIDER_LINKS[settings.provider].label}</span>
+                            <Icon.External />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
+          )}
+
+          {settingsSub === "agent" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Identity &amp; Role</span>
+                  <span className="well-meta">Calls you Gung</span>
+                </div>
+                <div className="field">
+                  <label>Companion Name</label>
+                  <input
+                    type="text"
+                    value={settings.companionName}
+                    onChange={(e) => updateSettings({ companionName: e.target.value.slice(0, 20) })}
+                    placeholder="Visi"
+                  />
+                </div>
+                <div className="field">
+                  <label>Context Role</label>
+                  <div className="seg-mini cols-5">
+                    {(
+                      [
+                        ["auto", "Auto"],
+                        ["companion", "Buddy"],
+                        ["ta-defense", "TA"],
+                        ["dsa-mentor", "DSA"],
+                        ["manager", "Mgr"],
+                      ] as [AgentMode, string][]
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={settings.agentMode === m ? "active" : ""}
+                        onClick={() => updateSettings({ agentMode: m })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">Auto mood color</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.autoMoodColor}
+                    onChange={(e) => updateSettings({ autoMoodColor: e.target.checked })}
+                  />
+                </div>
+              </div>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Owner-Only Privacy Gate</span>
+                  <span className="meta-pill">{settings.agentMasterEnabled ? "Active" : "Locked"}</span>
+                </div>
+                <div className="toggle-row">
+                  <div className="perm-info">
+                    <span className="toggle-label">Agent Control (Gung Only)</span>
+                    <span className="perm-state">Master kill-switch for all OS actions</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.agentMasterEnabled}
+                    onChange={(e) => updateSettings({ agentMasterEnabled: e.target.checked })}
+                  />
+                </div>
+                {settings.agentMasterEnabled && (
+                  <>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Apps &amp; Window Tiling</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.agentAllowApps}
+                        onChange={(e) => updateSettings({ agentAllowApps: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Browser, YouTube &amp; Media</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.agentAllowBrowser}
+                        onChange={(e) => updateSettings({ agentAllowBrowser: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <div className="perm-info">
+                        <span className="toggle-label">Antigravity MCP Bridge</span>
+                        <span className="perm-state">
+                          {sysInfo.mcps && sysInfo.mcps.length > 0
+                            ? `${sysInfo.mcps.length} MCP (${sysInfo.mcps.map((x) => x.name).join(", ")})`
+                            : "Delegate via agy when local tool unavailable"}
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.agentAllowAntigravityMcp}
+                        onChange={(e) => updateSettings({ agentAllowAntigravityMcp: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Confirm risky / MCP actions</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.agentConfirmRisky}
+                        onChange={(e) => updateSettings({ agentConfirmRisky: e.target.checked })}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
           )}
 
           {settingsSub === "voice" && (
@@ -2748,6 +3357,9 @@ export function GlassPanelApp() {
                     <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
                       Agy · {metrics.agyRunning ? `${metrics.agyRamMB}MB` : "Off"}
                     </span>
+                    <span className={`worker-chip ${metrics.mlxRunning ? "on" : ""}`}>
+                      M5 MLX · {metrics.mlxRunning ? `${metrics.mlxRamMB}MB` : "Off"}
+                    </span>
                     <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
                       TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB}MB` : "Off"}
                     </span>
@@ -2767,6 +3379,7 @@ export function GlassPanelApp() {
                 </div>
                 {(
                   [
+                    ["accessibility", "Accessibility (Move Window)", sysInfo.permissions?.accessibility],
                     ["screen", "Screen Recording", sysInfo.permissions?.screen],
                     ["microphone", "Microphone", sysInfo.permissions?.microphone],
                     ["speech", "Speech Recognition", sysInfo.permissions?.speech],

@@ -22,6 +22,14 @@ enum CliBridge {
     private static let modelsCacheLock = NSLock()
     private static var cachedAgyModels: [[String: String]] = []
     private static var cachedAgyModelsAt: Date = .distantPast
+    private static var cachedAgyEmail: String? = nil
+
+    // On-Demand Apple Silicon M5 Native MLX Local LLM (`mlx_lm server`, 0 MB RAM until started!)
+    private static let mlxLock = NSLock()
+    private static var mlxProc: Process?
+    private static var mlxModelId: String = ""
+    private static var mlxLastUsedAt: Date = .distantPast
+    static let mlxPort: Int = 11435
 
     static let defaultAntigravityModel = "gemini-helium-low"
 
@@ -153,6 +161,281 @@ enum CliBridge {
             return parsed
         }
         return snap
+    }
+
+    // MARK: - On-Demand Apple Silicon M5 Native MLX Local LLM (`mlx_lm server`, 0 MB idle!)
+    private static var voiceLabVenvBin: String {
+        let base = ProcessInfo.processInfo.environment["VISIPET_VOICE_LAB"]
+            ?? (NSHomeDirectory() + "/Documents/CodingProject/TugasAkhirKIOSK/voice-lab")
+        return base + "/.venv/bin"
+    }
+
+    static func findMlxBinary() -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            voiceLabVenvBin + "/mlx_lm",
+            "/opt/homebrew/bin/mlx_lm",
+            "/usr/local/bin/mlx_lm",
+            NSHomeDirectory() + "/.local/bin/mlx_lm"
+        ]
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    static func cachedMlxModels() -> [String] {
+        let fm = FileManager.default
+        let hub = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cache/huggingface/hub")
+        guard let entries = try? fm.contentsOfDirectory(atPath: hub.path) else { return [] }
+        let skipHints = ["omnivoice", "irodori", "tts", "whisper", "stt", "embed", "megadescriptor", "miewid"]
+        var found: [String] = []
+        for name in entries where name.hasPrefix("models--") {
+            let low = name.lowercased()
+            if skipHints.contains(where: { low.contains($0) }) { continue }
+            guard low.contains("mlx") || low.contains("qwen") || low.contains("gemma") || low.contains("llama") else { continue }
+            let parts = name.dropFirst("models--".count).components(separatedBy: "--")
+            guard parts.count >= 2 else { continue }
+            let repoId = parts[0] + "/" + parts.dropFirst().joined(separator: "--")
+            // Verify snapshots dir has files
+            let snapDir = hub.appendingPathComponent(name).appendingPathComponent("snapshots")
+            if let snaps = try? fm.contentsOfDirectory(atPath: snapDir.path), !snaps.isEmpty {
+                found.append(repoId)
+            }
+        }
+        // Prefer clean Qwen3 / Gemma / Llama ordering (fast 4B/8B first for M5!)
+        return found.sorted { a, b in
+            let rank: (String) -> Int = { s in
+                let l = s.lowercased()
+                if l.contains("qwen3.5-4b") { return 0 }
+                if l.contains("qwen3-4b") && !l.contains("abliterated") { return 1 }
+                if l.contains("qwen3.5-9b") { return 2 }
+                if l.contains("qwen3-8b") && !l.contains("abliterated") { return 3 }
+                if l.contains("llama-3.2-3b") { return 4 }
+                if l.contains("gemma-3-12b") { return 5 }
+                if l.contains("qwen3-14b") { return 6 }
+                return 10
+            }
+            let ra = rank(a), rb = rank(b)
+            return ra != rb ? ra < rb : a < b
+        }
+    }
+
+    static func mlxWorkerPid() -> Int32? {
+        mlxLock.lock()
+        defer { mlxLock.unlock() }
+        guard let p = mlxProc, p.isRunning else { return nil }
+        return p.processIdentifier
+    }
+
+    static func touchMlxActivity() {
+        mlxLock.lock()
+        mlxLastUsedAt = Date()
+        mlxLock.unlock()
+    }
+
+    static func reclaimIdleMlx(maxIdleSec: TimeInterval = 360) {
+        mlxLock.lock()
+        let running = mlxProc?.isRunning == true
+        let idle = Date().timeIntervalSince(mlxLastUsedAt)
+        mlxLock.unlock()
+        if running && idle >= maxIdleSec {
+            stopMlxServer { _ in }
+        }
+    }
+
+    static func checkMlxStatus(completion: @escaping ([String: Any]) -> Void) {
+        let installed = findMlxBinary() != nil
+        let models = cachedMlxModels()
+        let baseUrl = "http://127.0.0.1:\(mlxPort)"
+        mlxLock.lock()
+        let managedRunning = mlxProc?.isRunning == true
+        let activeModel = mlxModelId
+        mlxLock.unlock()
+
+        guard let url = URL(string: "\(baseUrl)/v1/models") else {
+            completion(["ok": true, "installed": installed, "running": false, "activeModel": "", "models": models, "baseUrl": baseUrl])
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.2
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let reachable = err == nil && (200..<300).contains(code)
+            var liveModel = activeModel
+            if reachable, let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let arr = obj["data"] as? [[String: Any]],
+               let firstId = arr.first?["id"] as? String, !firstId.isEmpty {
+                liveModel = firstId
+            }
+            completion([
+                "ok": true,
+                "installed": installed,
+                "running": reachable,
+                "starting": managedRunning && !reachable,
+                "activeModel": liveModel,
+                "models": models,
+                "baseUrl": baseUrl
+            ])
+        }.resume()
+    }
+
+    static func startMlxServer(model: String, completion: @escaping ([String: Any]) -> Void) {
+        guard let bin = findMlxBinary() else {
+            completion(["ok": false, "installed": false, "running": false, "models": cachedMlxModels(), "error": "mlx_lm tidak ditemukan di Mac ini."])
+            return
+        }
+        let targetModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (cachedMlxModels().first ?? "mlx-community/Qwen3-4B-4bit")
+            : model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        mlxLock.lock()
+        if let p = mlxProc, p.isRunning, mlxModelId == targetModel {
+            mlxLastUsedAt = Date()
+            mlxLock.unlock()
+            checkMlxStatus(completion: completion)
+            return
+        }
+        if let old = mlxProc, old.isRunning { old.terminate() }
+        mlxProc = nil
+        mlxModelId = ""
+        mlxLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["server", "--model", targetModel, "--host", "127.0.0.1", "--port", "\(mlxPort)"]
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = voiceLabVenvBin + ":" + searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
+            proc.environment = env
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+            } catch {
+                completion(["ok": false, "installed": true, "running": false, "models": cachedMlxModels(), "error": "Gagal start MLX server: \(error.localizedDescription)"])
+                return
+            }
+
+            mlxLock.lock()
+            mlxProc = proc
+            mlxModelId = targetModel
+            mlxLastUsedAt = Date()
+            mlxLock.unlock()
+
+            // Poll /v1/models gently up to 22s until MLX finishes mapping Metal 4 weights into unified memory
+            let deadline = Date().addingTimeInterval(22.0)
+            func waitReady() {
+                checkMlxStatus { res in
+                    if (res["running"] as? Bool) == true || Date() >= deadline || !proc.isRunning {
+                        completion(res)
+                    } else {
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.7) {
+                            waitReady()
+                        }
+                    }
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                waitReady()
+            }
+        }
+    }
+
+    static func stopMlxServer(completion: @escaping ([String: Any]) -> Void) {
+        mlxLock.lock()
+        let p = mlxProc
+        mlxProc = nil
+        mlxModelId = ""
+        mlxLock.unlock()
+        if let p = p, p.isRunning {
+            p.terminate()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+            checkMlxStatus(completion: completion)
+        }
+    }
+
+    // MARK: - Owner-Gated Antigravity MCP Delegation & MCP Discovery
+    static func listAntigravityMcps() -> [[String: String]] {
+        guard let bin = findBinary("agy") else { return [] }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: bin)
+        proc.arguments = ["mcp", "list"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { return [] }
+        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: killer)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        killer.cancel()
+
+        let text = String(data: data, encoding: .utf8) ?? ""
+        var list: [[String: String]] = []
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("NAME") { continue }
+            let cols = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard cols.count >= 3 else { continue }
+            list.append([
+                "name": String(cols[0]),
+                "type": String(cols[1]),
+                "status": String(cols[2])
+            ])
+        }
+        return list
+    }
+
+    static func runAntigravityAgentTask(
+        task: String,
+        model: String? = nil,
+        completion: @escaping (_ ok: Bool, _ output: String, _ error: String?) -> Void
+    ) {
+        guard let binPath = findBinary("agy") else {
+            completion(false, "", "Antigravity CLI (agy) tidak ditemukan.")
+            return
+        }
+        let effModel = cleanAgyModel(model)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: binPath)
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
+            env["NO_COLOR"] = "1"
+            proc.environment = env
+            proc.arguments = [
+                "--model", effModel,
+                "--mode", "accept-edits",
+                "--print-timeout", "60s",
+                "--output-format", "text",
+                "--print=\(task)"
+            ]
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+            proc.standardInput = Pipe()
+            do { try proc.run() } catch {
+                completion(false, "", "Gagal menjalankan agy MCP: \(error.localizedDescription)")
+                return
+            }
+            let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 65, execute: killer)
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            killer.cancel()
+            let out = (String(data: outData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let err = (String(data: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if proc.terminationStatus == 0 && !out.isEmpty {
+                completion(true, out, nil)
+            } else {
+                completion(false, out, err.isEmpty ? "Antigravity MCP keluar kode \(proc.terminationStatus)." : String(err.prefix(320)))
+            }
+        }
     }
 
     // MARK: - On-Demand Ollama Manager (NEVER auto-starts in background unless explicitly requested!)
@@ -519,14 +802,16 @@ enum CliBridge {
 
             let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 55, execute: killer)
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             killer.cancel()
             procLock.lock()
             activeProcs.removeValue(forKey: key)
             procLock.unlock()
 
-            let out = (String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let err = (String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let out = (String(data: outData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let err = (String(data: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
             if proc.terminationStatus == 0 && !out.isEmpty {
                 completion(true, out, nil, elapsed)
@@ -536,14 +821,27 @@ enum CliBridge {
         }
     }
 
-    static func antigravityAccountEmail() -> String {
+    static func clearCachedAccountEmail() {
+        modelsCacheLock.lock()
+        cachedAgyEmail = nil
+        modelsCacheLock.unlock()
+    }
+
+    static func antigravityAccountEmail(forceRefresh: Bool = false) -> String {
+        modelsCacheLock.lock()
+        if !forceRefresh, let cached = cachedAgyEmail {
+            modelsCacheLock.unlock()
+            return cached
+        }
+        modelsCacheLock.unlock()
+
         guard let binPath = findBinary("agy") else { return "" }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binPath)
         proc.arguments = ["login", "--status"]
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
         } catch {
@@ -551,24 +849,45 @@ enum CliBridge {
         }
         let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: killer)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         killer.cancel()
-        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let text = String(data: data, encoding: .utf8) ?? ""
+        var email = ""
         if let range = text.range(of: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, options: .regularExpression) {
-            return String(text[range])
+            email = String(text[range])
         }
-        return ""
+        modelsCacheLock.lock()
+        cachedAgyEmail = email
+        modelsCacheLock.unlock()
+        if !email.isEmpty {
+            SavedAccountsStore.remember(provider: "antigravity", account: email)
+        }
+        return email
     }
 
-    // Account Switcher helpers (uses official interactive apps/CLIs — never touches tokens directly!)
-    static func switchAccount(provider: String) {
+    // Account Switcher helpers (remembers last accounts & copies target email to clipboard for 1-click official login!)
+    static func switchAccount(provider: String, targetAccount: String? = nil) {
+        let target = (targetAccount ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !target.isEmpty {
+            SavedAccountsStore.remember(provider: provider, account: target)
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(target, forType: .string)
+            }
+        }
         switch provider {
         case "antigravity":
+            clearCachedAccountEmail()
             resetAntigravityWorker(rewarm: false)
             let agyBin = findBinary("agy") ?? "/Applications/Gemini.app/Contents/Helpers/agy"
-            let cmd = "\"\(agyBin)\" logout; \"\(agyBin)\" login && curl -s -X POST http://127.0.0.1:4789/reset-worker >/dev/null && echo 'VisiPet synced with new Antigravity account!'"
+            let banner = target.isEmpty
+                ? "echo 'Switching Antigravity account...'"
+                : "echo 'Switching Antigravity -> \(target) (copied to clipboard!)'"
+            let cmd = "\(banner); \"\(agyBin)\" logout; \"\(agyBin)\" login && curl -s -X POST http://127.0.0.1:4789/reset-worker >/dev/null && echo 'VisiPet synced!'"
             openAppOrScript(appPath: nil, terminalCmd: cmd)
         case "reset-worker":
+            clearCachedAccountEmail()
             resetAntigravityWorker(rewarm: true)
         case "codex":
             openAppOrScript(appPath: nil, terminalCmd: "codex logout; codex login")
@@ -577,7 +896,8 @@ enum CliBridge {
         case "claude":
             openAppOrScript(appPath: nil, terminalCmd: "claude /login")
         case "github":
-            openAppOrScript(appPath: nil, terminalCmd: "gh auth switch || gh auth login")
+            let cmd = target.isEmpty ? "gh auth switch || gh auth login" : "gh auth switch -u \"\(target)\" || gh auth login"
+            openAppOrScript(appPath: nil, terminalCmd: cmd)
         default:
             break
         }

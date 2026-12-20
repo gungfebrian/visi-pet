@@ -241,3 +241,87 @@ body,
   pointer-events: none;
   z-index: 0;
 }
+
+/* ============================================================
+   3-Phase Liquid Glass Portal Teleport FX (GPU Composited!)
+   ============================================================ */
+.pet-avatar-wrap {
+  will-change: transform, opacity, filter;
+  transition: filter 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-avatar-wrap.portal-depart {
+  animation: portalDepart 0.22s cubic-bezier(0.55, 0, 1, 0.45) forwards;
+}
+
+.pet-avatar-wrap.portal-arrive {
+  animation: portalArrive 0.32s cubic-bezier(0.22, 1.25, 0.36, 1) forwards;
+}
+
+@keyframes portalDepart {
+  0% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.14) rotate(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes portalArrive {
+  0% {
+    transform: scale(0.16) rotate(14deg);
+    opacity: 0;
+  }
+  72% {
+    transform: scale(1.07) rotate(-2deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.portal-ring {
+  position: absolute;
+  inset: 10%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 4;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 0 18px rgba(255, 255, 255, 0.55),
+    inset 0 0 14px rgba(110, 235, 165, 0.45);
+}
+
+.portal-ring.depart {
+  animation: ringImplode 0.22s ease-in forwards;
+}
+
+.portal-ring.arrive {
+  animation: ringExplode 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes ringImplode {
+  0% {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(0.12);
+    opacity: 0;
+  }
+}
+
+@keyframes ringExplode {
+  0% {
+    transform: scale(0.2);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}

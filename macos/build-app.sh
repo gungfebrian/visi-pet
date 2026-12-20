@@ -26,12 +26,14 @@ swiftc -O \
   -framework Accelerate \
   -framework Speech \
   -framework CoreGraphics \
+  -framework ApplicationServices \
   -framework Carbon \
   "$ROOT/macos/AudioVoiceEngine.swift" \
   "$ROOT/macos/WindowBehavior.swift" \
   "$ROOT/macos/CliBridge.swift" \
   "$ROOT/macos/UsageBridge.swift" \
   "$ROOT/macos/SystemMetricsBridge.swift" \
+  "$ROOT/macos/AgentControlEngine.swift" \
   "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \
   "$ROOT/macos/VisiPet.swift" \

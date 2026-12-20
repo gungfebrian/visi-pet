@@ -35,6 +35,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var smoothedRms: Float = 0
     private var lastSentRms: Float = -1
     private var rmsTimer: Timer?
+    private var idleEngineTimer: Timer?
     private var isSpeakingFlag = false
     var volumeBoost: Float = 1.4 // 0.5 ... 2.5 (50% - 250% Volume Booster with soft-clip limiter)
 
@@ -70,7 +71,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     override init() {
         super.init()
-        setupPlayEngine()
+        // Zero-Waste Architecture: DO NOT initialize CoreAudio HAL or install bus-0 tap at launch!
+        // AVAudioEngine is lazily initialized on first actual speak and torn down 2.5s after silence.
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: playEngine,
@@ -79,8 +81,18 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             guard let self = self else { return }
             self.stopSpeaking()
             self.resetPlayEngineGraph()
-            self.setupPlayEngine()
         }
+    }
+
+    func powerDownForVoiceOff() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.idleEngineTimer?.invalidate()
+            self.idleEngineTimer = nil
+            self.stopSpeaking()
+            self.resetPlayEngineGraph()
+        }
+        shutdownLocalWorker()
     }
 
     private func resetPlayEngineGraph() {
@@ -262,6 +274,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                     self.finishPlayback(token: token)
                     return
                 }
+                self.idleEngineTimer?.invalidate()
+                self.idleEngineTimer = nil
                 self.activeTempFile = finalURL
 
                 // Stop engine cleanly before reconnecting format (fixes Piper 22050Hz <-> OmniVoice/Apple 24000Hz & CoreAudio -10877!)
@@ -632,6 +646,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             onSpeechState?(false)
         }
         onVoiceStatus?("idle", nil)
+        // Zero-Waste Audio: tear down CoreAudio output IOProc & bus-0 tap 2.5s after silence -> 0 Hz idle CPU!
+        idleEngineTimer?.invalidate()
+        idleEngineTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            guard let self = self, !self.isSpeakingFlag, self.activeSpeakToken == nil else { return }
+            self.resetPlayEngineGraph()
+        }
     }
 
     // MARK: - Engine 1: Fixed Apple Native (`say` -> Float32 WAV -> AVAudioPlayerNode)

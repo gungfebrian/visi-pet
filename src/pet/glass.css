@@ -566,6 +566,7 @@ body,
 .seg-mini.cols-2 { grid-template-columns: repeat(2, 1fr); }
 .seg-mini.cols-3 { grid-template-columns: repeat(3, 1fr); }
 .seg-mini.cols-4 { grid-template-columns: repeat(4, 1fr); }
+.seg-mini.cols-5 { grid-template-columns: repeat(5, 1fr); }
 
 .seg-mini button {
   appearance: none;
@@ -1574,4 +1575,46 @@ input[type="range"] {
 .study-live-ribbon.is-paused .study-ribbon-fill {
   background: rgba(255, 255, 255, 0.4);
   box-shadow: none;
+}
+
+/* ============================================================
+   Owner Approval Card & Saved Account Chips
+   ============================================================ */
+.approval-card {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 88%;
+}
+
+.approval-detail {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.saved-acc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.acc-rm {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.acc-rm:hover {
+  color: #f87171;
 }

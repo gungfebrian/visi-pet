@@ -1,3 +1,4 @@
+import ApplicationServices
 import Cocoa
 import WebKit
 import Network
@@ -80,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private let voiceEngine = AudioVoiceEngine()
     private let behaviorEngine = WindowBehaviorEngine()
     private let studyEngine = StudyEngine()
+    private let agentEngine = AgentControlEngine()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
@@ -91,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         wireVoiceEngine()
         wireBehaviorEngine()
         wireStudyEngine()
+        wireAgentEngine()
         registerGlobalHotkey()
         // Auto-hide GlassPanel cleanly like a native macOS popover when clicking another app!
         appResignObserver = NotificationCenter.default.addObserver(
@@ -102,12 +105,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             self.setGlassOpen(false)
         }
         startLocalServerAndLoad()
-        startGlobalGazeTimer()
+        syncGazeTimer()
         SystemMetricsBridge.cleanupStaleTempFiles()
-        // Reclaim idle background workers (agy > 8 min, local Python TTS > 5 min) so VisiPet stays featherlight!
+        // Reclaim idle background workers (agy > 8m, MLX > 6m, local Python TTS > 5m) so VisiPet stays featherlight!
         idleSweepTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             CliBridge.reclaimIdleAntigravity(maxIdleSec: 480)
+            CliBridge.reclaimIdleMlx(maxIdleSec: 360)
             self.voiceEngine.reclaimIdleWorkerIfNeeded(maxIdleSec: 300)
         }
     }
@@ -121,8 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
-        voiceEngine.shutdownLocalWorker()
+        voiceEngine.powerDownForVoiceOff()
         CliBridge.resetAntigravityWorker(rewarm: false)
+        CliBridge.stopMlxServer { _ in }
         SystemMetricsBridge.cleanupStaleTempFiles()
         httpListener?.cancel()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
@@ -340,10 +345,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let tab = tab {
                 sendGlassEvent(["type": "setTab", "tab": tab])
             }
+            if activeProvider == "antigravity-cli" && !CliBridge.isAntigravityWarm() {
+                CliBridge.warmAntigravity(model: activeModel)
+            }
             sendGlassEvent(["type": "studyState", "snapshot": studyEngine.snapshotDict()])
             sendGlassEvent(["type": "opened"])
         } else {
             glassPanel.orderOut(nil)
+            // Notify GlassPanel so 3s RAM/CPU metrics polling halts immediately when closed!
+            sendGlassEvent(["type": "closed"])
         }
     }
 
@@ -410,7 +420,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.onDodgeReaction = { [weak self] in
             self?.sendPetCommand(["feeling": "startled", "hold": 1.6, "accent": "glance"])
         }
+        behaviorEngine.onPortalFx = { [weak self] phase in
+            self?.sendPetCommand(["portalFx": phase])
+        }
         behaviorEngine.start()
+    }
+
+    private func wireAgentEngine() {
+        agentEngine.onPetMove = { [weak self] spot, style in
+            self?.behaviorEngine.moveToNamedSpot(spot, style: style)
+        }
+        agentEngine.onPendingApproval = { [weak self] id, title, detail, actionType in
+            self?.sendPetCommand(["feeling": "curious", "hold": 4.0, "pill": "Approve?", "pillDuration": 4500])
+            self?.sendGlassEvent([
+                "type": "actionApproval",
+                "id": id,
+                "title": title,
+                "detail": detail,
+                "actionType": actionType
+            ])
+        }
     }
 
     private func formatPersonaAnnouncement(
@@ -723,23 +752,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         updateStudyMenuBar(from: studyEngine.snapshotDict())
     }
 
-    // Only polls mouse when gazeMode == "mouse" (ZERO work in Page / Wander / Still modes!)
-    private func startGlobalGazeTimer() {
-        gazeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
-            guard let self = self,
-                  self.petPanel.isVisible,
-                  !self.isDragging,
-                  !self.isSnoozed,
-                  self.behaviorEngine.config.gazeMode == "mouse" else { return }
-            let mouse = NSEvent.mouseLocation
-            if abs(mouse.x - self.lastMousePoint.x) < 1.0 && abs(mouse.y - self.lastMousePoint.y) < 1.0 {
+    // Dynamic Gaze Timer: ONLY runs 24Hz cursor polling when gazeMode == "mouse" (ZERO CPU in Page/Wander/Still!)
+    private func syncGazeTimer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let wantTimer = (self.behaviorEngine.config.gazeMode == "mouse") && !self.isSnoozed
+            if !wantTimer {
+                self.gazeTimer?.invalidate()
+                self.gazeTimer = nil
                 return
             }
-            self.lastMousePoint = mouse
-            let frame = self.petPanel.frame
-            let localX = mouse.x - frame.minX
-            let localY = frame.maxY - mouse.y
-            self.petWebView.evaluateJavaScript("window.__visiGaze && window.__visiGaze(\(localX),\(localY));", completionHandler: nil)
+            if self.gazeTimer != nil { return }
+            self.gazeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+                guard let self = self,
+                      self.petPanel.isVisible,
+                      !self.isDragging,
+                      !self.isSnoozed,
+                      self.behaviorEngine.config.gazeMode == "mouse" else { return }
+                let mouse = NSEvent.mouseLocation
+                if abs(mouse.x - self.lastMousePoint.x) < 1.0 && abs(mouse.y - self.lastMousePoint.y) < 1.0 {
+                    return
+                }
+                self.lastMousePoint = mouse
+                let frame = self.petPanel.frame
+                let localX = mouse.x - frame.minX
+                let localY = frame.maxY - mouse.y
+                self.petWebView.evaluateJavaScript("window.__visiGaze && window.__visiGaze(\(localX),\(localY));", completionHandler: nil)
+            }
         }
     }
 
@@ -816,7 +855,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let res = VoiceCommandRouter.tryHandle(text)
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    if let res = res {
+                        if let res = res {
+                        if let act = res.agentAction {
+                            self.agentEngine.handle(act) { [weak self] outcome in
+                                guard let self = self else { return }
+                                if let cmd = res.visiCmd, outcome.ok {
+                                    self.sendPetCommand(cmd)
+                                }
+                                let stylized = VoiceCommandRouter.stylizeReply(
+                                    outcome.message,
+                                    personaId: self.voicePrefs.personaId,
+                                    alreadyStyled: false
+                                )
+                                self.resolveProxy(on: senderWebView, id: id, payload: [
+                                    "ok": true,
+                                    "handled": true,
+                                    "reply": stylized,
+                                    "permission": outcome.permission ?? NSNull(),
+                                    "pendingId": outcome.pendingId ?? NSNull(),
+                                    "personaId": NSNull()
+                                ])
+                            }
+                            return
+                        }
                         var finalReply = res.reply
                         if let cmd = res.visiCmd {
                             if let g = cmd["gazeMode"] as? String {
@@ -899,6 +960,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 var next = behaviorEngine.config
                 let prevMove = next.moveMode
                 if let m = cfg["moveMode"] as? String { next.moveMode = m }
+                if let ma = cfg["moveAnimation"] as? String { next.moveAnimation = ma }
                 if let g = cfg["gazeMode"] as? String { next.gazeMode = g }
                 if let ct = cfg["clickThrough"] as? Bool {
                     next.clickThrough = ct
@@ -925,8 +987,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 petPanel.level = lvl
                 glassPanel.level = next.alwaysOnTop ? .floating : .normal
                 behaviorEngine.applyConfig(next)
+                syncGazeTimer()
                 sendPetCommand(["gazeMode": next.gazeMode, "appAdaptive": next.appAdaptive])
             }
+        case "petMove":
+            let spot = (body["spot"] as? String) ?? "right"
+            let style = body["style"] as? String
+            behaviorEngine.moveToNamedSpot(spot, style: style)
+        case "syncAgentPolicy":
+            if let policy = body["policy"] as? [String: Any] {
+                agentEngine.updatePolicy(policy)
+            }
+        case "executeAgentAction":
+            let id = (body["id"] as? String) ?? ""
+            let actType = (body["actionType"] as? String) ?? ""
+            let rawArgs = (body["args"] as? [String: Any]) ?? [:]
+            var strArgs: [String: String] = [:]
+            for (k, v) in rawArgs { strArgs[k] = "\(v)" }
+            let reason = (body["reason"] as? String) ?? ""
+            let req = AgentActionRequest(type: actType, args: strArgs, reason: reason)
+            agentEngine.handle(req) { [weak self] outcome in
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": outcome.ok,
+                    "message": outcome.message,
+                    "permission": outcome.permission ?? NSNull(),
+                    "pendingId": outcome.pendingId ?? NSNull(),
+                    "pendingTitle": outcome.pendingTitle ?? NSNull(),
+                    "pendingDetail": outcome.pendingDetail ?? NSNull()
+                ])
+            }
+        case "approveAgentAction":
+            let id = (body["id"] as? String) ?? ""
+            let pendingId = (body["pendingId"] as? String) ?? ""
+            agentEngine.approve(id: pendingId) { [weak self] outcome in
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": outcome.ok,
+                    "message": outcome.message,
+                    "permission": outcome.permission ?? NSNull()
+                ])
+            }
+        case "rejectAgentAction":
+            let pendingId = (body["pendingId"] as? String) ?? ""
+            agentEngine.reject(id: pendingId)
+        case "getSavedAccounts":
+            let id = (body["id"] as? String) ?? ""
+            resolveProxy(on: senderWebView, id: id, payload: [
+                "ok": true,
+                "accounts": SavedAccountsStore.loadAll()
+            ])
+        case "saveAccount":
+            let id = (body["id"] as? String) ?? ""
+            let prov = (body["provider"] as? String) ?? "antigravity"
+            let acc = (body["account"] as? String) ?? ""
+            let updated = SavedAccountsStore.remember(provider: prov, account: acc)
+            resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "accounts": updated])
+        case "removeAccount":
+            let id = (body["id"] as? String) ?? ""
+            let prov = (body["provider"] as? String) ?? "antigravity"
+            let acc = (body["account"] as? String) ?? ""
+            let updated = SavedAccountsStore.remove(provider: prov, account: acc)
+            resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "accounts": updated])
         case "setLoginItem":
             let enable = (body["enabled"] as? Bool) ?? false
             let active = UsageAndSystemBridge.setLaunchAtLogin(enable)
@@ -1059,8 +1179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voicePrefs.volume = clamped
                 voiceEngine.volumeBoost = clamped
             }
-            // Free local Python TTS worker immediately when user switches away from Piper/OmniVoice!
-            if (prevEngine == "piper" || prevEngine == "omnivoice") &&
+            // Zero-Waste Voice: if BOTH autoSpeak & agentVoiceCues are OFF, immediately release CoreAudio + Python TTS (0 MB / 0% CPU)!
+            if !voicePrefs.autoSpeak && !voicePrefs.agentVoiceCues {
+                voiceEngine.powerDownForVoiceOff()
+            } else if (prevEngine == "piper" || prevEngine == "omnivoice") &&
                (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") {
                 voiceEngine.shutdownLocalWorker()
             }
@@ -1071,10 +1193,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             activeProvider = provider
             activeModel = model.isEmpty ? CliBridge.defaultAntigravityModel : model
             if provider == "antigravity-cli" {
-                CliBridge.warmAntigravity(model: activeModel)
+                // Lazy warm: only warm when GlassPanel is actually open (0 MB agy worker at boot until needed!)
+                if isGlassOpen {
+                    CliBridge.warmAntigravity(model: activeModel)
+                }
             } else {
                 // Immediately release ~212 MB Antigravity worker when user is on another provider!
                 CliBridge.resetAntigravityWorker(rewarm: false)
+            }
+            if provider != "mlx-local" {
+                CliBridge.stopMlxServer { _ in }
+            }
+        case "mlxControl":
+            let id = (body["id"] as? String) ?? ""
+            let action = (body["action"] as? String) ?? "status"
+            let model = (body["model"] as? String) ?? ""
+            let done: ([String: Any]) -> Void = { [weak self] res in
+                self?.resolveProxy(on: senderWebView, id: id, payload: res)
+            }
+            switch action {
+            case "start":
+                CliBridge.startMlxServer(model: model, completion: done)
+            case "stop":
+                CliBridge.stopMlxServer(completion: done)
+            default:
+                CliBridge.checkMlxStatus(completion: done)
             }
         case "getAvailableModels":
             let id = (body["id"] as? String) ?? ""
@@ -1118,20 +1261,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let id = (body["id"] as? String) ?? ""
             SystemMetricsBridge.collectMetrics(
                 agyPid: CliBridge.antigravityWorkerPid(),
-                ttsPid: voiceEngine.localWorkerPid()
+                ttsPid: voiceEngine.localWorkerPid(),
+                mlxPid: CliBridge.mlxWorkerPid()
             ) { [weak self] metrics in
                 self?.resolveProxy(on: senderWebView, id: id, payload: metrics)
             }
         case "freeMemory":
             let id = (body["id"] as? String) ?? ""
             CliBridge.resetAntigravityWorker(rewarm: false)
-            voiceEngine.shutdownLocalWorker()
+            CliBridge.stopMlxServer { _ in }
+            voiceEngine.powerDownForVoiceOff()
             SystemMetricsBridge.cleanupStaleTempFiles()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.40) { [weak self] in
                 guard let self = self else { return }
                 SystemMetricsBridge.collectMetrics(
                     agyPid: CliBridge.antigravityWorkerPid(),
-                    ttsPid: self.voiceEngine.localWorkerPid()
+                    ttsPid: self.voiceEngine.localWorkerPid(),
+                    mlxPid: CliBridge.mlxWorkerPid()
                 ) { metrics in
                     self.resolveProxy(on: senderWebView, id: id, payload: metrics)
                 }
@@ -1235,7 +1381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         case "switchAccount":
             let provider = (body["provider"] as? String) ?? "antigravity"
-            CliBridge.switchAccount(provider: provider)
+            let targetAccount = body["account"] as? String
+            CliBridge.switchAccount(provider: provider, targetAccount: targetAccount)
         case "warmBrain":
             let model = (body["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             CliBridge.warmAntigravity(model: (model?.isEmpty == false) ? model : nil)
@@ -1273,6 +1420,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let voices = voiceEngine.availableAppleVoices()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let agyEmail = CliBridge.antigravityAccountEmail()
+                let mcps = CliBridge.listAntigravityMcps()
+                let savedAccs = SavedAccountsStore.loadAll()
+                let mlxModels = CliBridge.cachedMlxModels()
                 self?.resolveProxy(
                     on: senderWebView,
                     id: id,
@@ -1285,6 +1435,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         "permissions": perms,
                         "agyWarm": CliBridge.isAntigravityWarm(),
                         "agyAccount": agyEmail,
+                        "savedAccounts": savedAccs,
+                        "mcps": mcps,
+                        "mlxInstalled": CliBridge.findMlxBinary() != nil,
+                        "mlxModels": mlxModels,
                         "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
                         "liquidGlass": isLiquidGlass,
                         "voices": voices
@@ -1338,6 +1492,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
+        if urlStr.contains("127.0.0.1:\(CliBridge.mlxPort)") || urlStr.contains("localhost:\(CliBridge.mlxPort)") {
+            CliBridge.touchMlxActivity()
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 45
@@ -1372,7 +1529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         [
             "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             "speech": SFSpeechRecognizer.authorizationStatus() == .authorized,
-            "screen": CGPreflightScreenCaptureAccess()
+            "screen": CGPreflightScreenCaptureAccess(),
+            "accessibility": AXIsProcessTrusted()
         ]
     }
 
@@ -1743,10 +1901,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         if method == "POST" && path == "/reset-worker" {
             UsageAndSystemBridge.clearAntigravityCache()
+            CliBridge.clearCachedAccountEmail()
             CliBridge.resetAntigravityWorker(rewarm: true)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let email = CliBridge.antigravityAccountEmail()
-                self?.sendGlassEvent(["type": "accountUpdated", "agyAccount": email])
+                let email = CliBridge.antigravityAccountEmail(forceRefresh: true)
+                let saved = SavedAccountsStore.loadAll()
+                self?.sendGlassEvent(["type": "accountUpdated", "agyAccount": email, "savedAccounts": saved])
                 let body = "{\"ok\":true,\"account\":\"\(email)\"}"
                 self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data(body.utf8))
             }
@@ -1769,7 +1929,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if method == "GET" && path == "/metrics" {
             SystemMetricsBridge.collectMetrics(
                 agyPid: CliBridge.antigravityWorkerPid(),
-                ttsPid: voiceEngine.localWorkerPid()
+                ttsPid: voiceEngine.localWorkerPid(),
+                mlxPid: CliBridge.mlxWorkerPid()
             ) { [weak self] snap in
                 let data = (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{\"ok\":false}".utf8)
                 self?.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: data)

@@ -2,9 +2,10 @@ import Cocoa
 import CoreGraphics
 
 struct BehaviorConfig {
-    var moveMode: String = "notch"    // "notch" | "perch" | "pinned" | "roam"
-    var gazeMode: String = "page"     // "page" | "mouse" | "wander" | "still"
-    var clickThrough: Bool = false    // Full Ghost Click-Through (hold ⌥ Option to grab)
+    var moveMode: String = "notch"       // "notch" | "perch" | "pinned" | "roam"
+    var moveAnimation: String = "glide"  // "glide" | "teleport"
+    var gazeMode: String = "page"        // "page" | "mouse" | "wander" | "still"
+    var clickThrough: Bool = false       // Full Ghost Click-Through (hold ⌥ Option to grab)
     var cursorDodge: Bool = false
     var proximityFade: Bool = true
     var appAdaptive: Bool = true
@@ -29,6 +30,19 @@ final class WindowBehaviorEngine {
     var onPageTarget: ((_ x: Double, _ y: Double) -> Void)?
     var onPowerState: ((_ paused: Bool) -> Void)?
     var onDodgeReaction: (() -> Void)?
+    var onPortalFx: ((_ phase: String) -> Void)?
+
+    private struct GlideAnim {
+        let from: NSPoint
+        let to: NSPoint
+        let startTime: CFTimeInterval
+        let duration: CFTimeInterval
+    }
+
+    private var activeGlide: GlideAnim?
+    private var isTeleporting = false
+    private var lastFrameOrigin: NSPoint = NSPoint(x: -9999, y: -9999)
+    private var idleTickDiv = 0
 
     private let trackQueue = DispatchQueue(label: "visipet.window.tracker", qos: .utility)
     private var isTrackingWindow = false
@@ -99,7 +113,12 @@ final class WindowBehaviorEngine {
         let prevMode = config.moveMode
         config = next
         if next.moveMode == "notch" {
-            updateNotchTarget()
+            let dest = computeNotchOrigin(for: getPetFrame())
+            if prevMode != "notch" {
+                animateMove(to: dest)
+            } else {
+                targetOrigin = dest
+            }
         } else if next.moveMode == "perch" || next.gazeMode == "page" {
             lastPageLook = NSPoint(x: 99, y: 99)
             syncActiveWindowAsync()
@@ -115,6 +134,84 @@ final class WindowBehaviorEngine {
             stealthActive = false
             setStealthHidden(false)
         }
+    }
+
+    // Framerate-independent Smooth Glide OR 3-Phase Liquid Glass Portal Teleport!
+    func animateMove(to dest: NSPoint, forceStyle: String? = nil) {
+        let style = (forceStyle ?? config.moveAnimation).lowercased()
+        let start = getPetFrame().origin
+        let dist = hypot(dest.x - start.x, dest.y - start.y)
+        guard dist > 4 else {
+            setPetOrigin(dest)
+            return
+        }
+
+        targetOrigin = nil
+        activeGlide = nil
+
+        if style == "teleport" {
+            guard !isTeleporting else { return }
+            isTeleporting = true
+            onPortalFx?("depart")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) { [weak self] in
+                guard let self = self else { return }
+                self.setPetAlpha(0.0)
+                self.setPetOrigin(dest)
+                self.lastFrameOrigin = dest
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                    guard let self = self else { return }
+                    self.currentAlpha = 1.0
+                    self.setPetAlpha(1.0)
+                    self.onPortalFx?("arrive")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                        self?.isTeleporting = false
+                    }
+                }
+            }
+        } else {
+            let dur = min(0.55, max(0.28, Double(dist) / 1400.0))
+            activeGlide = GlideAnim(from: start, to: dest, startTime: CACurrentMediaTime(), duration: dur)
+        }
+    }
+
+    func moveToNamedSpot(_ spot: String, style: String? = nil) {
+        let frame = getPetFrame()
+        let screens = NSScreen.screens
+        let currentScreen = screens.first(where: { $0.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) }) ?? NSScreen.main ?? screens.first
+        guard let sc = currentScreen else { return }
+        let vis = sc.visibleFrame
+        let m: CGFloat = 18
+        let dest: NSPoint
+
+        switch spot.lowercased() {
+        case "notch", "top":
+            dest = computeNotchOrigin(for: frame, on: sc)
+        case "left", "kiri", "bottom-left":
+            dest = NSPoint(x: vis.minX + m, y: vis.minY + m)
+        case "right", "kanan", "bottom-right":
+            dest = NSPoint(x: vis.maxX - frame.width - m, y: vis.minY + m)
+        case "top-left":
+            dest = NSPoint(x: vis.minX + m, y: vis.maxY - frame.height - m)
+        case "top-right":
+            dest = NSPoint(x: vis.maxX - frame.width - m, y: vis.maxY - frame.height - m)
+        case "center", "tengah":
+            dest = NSPoint(x: vis.midX - frame.width * 0.5, y: vis.midY - frame.height * 0.5)
+        case "next-display", "monitor":
+            if screens.count > 1, let idx = screens.firstIndex(of: sc) {
+                let nextSc = screens[(idx + 1) % screens.count]
+                dest = computeNotchOrigin(for: frame, on: nextSc)
+            } else {
+                dest = NSPoint(x: vis.maxX - frame.width - m, y: vis.minY + m)
+            }
+        default:
+            dest = NSPoint(x: vis.maxX - frame.width - m, y: vis.minY + m)
+        }
+
+        // Switch away from notch/perch lock if user explicitly asks Visi to move to a custom corner!
+        if spot.lowercased() != "notch" && (config.moveMode == "notch" || config.moveMode == "perch") {
+            config.moveMode = "pinned"
+        }
+        animateMove(to: dest, forceStyle: style)
     }
 
     // Computes a non-intrusive Top-Bar / MacBook Notch anchor so Visi NEVER covers app content!
@@ -259,7 +356,13 @@ final class WindowBehaviorEngine {
                         self.onPageTarget?(Double(look.x), Double(look.y))
                     }
                     if let pt = computedPerch, self.config.moveMode == "perch" {
-                        self.targetOrigin = pt
+                        let curr = self.getPetFrame().origin
+                        let jumpDist = hypot(pt.x - curr.x, pt.y - curr.y)
+                        if self.config.moveAnimation == "teleport" && jumpDist > 140 {
+                            self.animateMove(to: pt, forceStyle: "teleport")
+                        } else if jumpDist > 2.0 {
+                            self.targetOrigin = pt
+                        }
                     }
                 }
                 return
@@ -287,11 +390,13 @@ final class WindowBehaviorEngine {
             return
         }
 
-        // Circular Silhouette Hit-Test: ONLY Visi's actual body captures clicks; transparent margins ALWAYS pass clicks through!
+        // Circular Silhouette Hit-Test + Floating Study Bar hit-rect so clicking Study Bar NEVER passes through!
         let avatarSize = max(60, frame.width - 28)
         let bodyCenter = NSPoint(x: frame.midX, y: frame.minY + 10 + avatarSize * 0.5)
         let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
-        let shouldIgnore = dist > avatarSize * 0.44
+        let inBody = dist <= avatarSize * 0.44
+        let inTopBar = abs(mouse.x - frame.midX) <= 68 && mouse.y >= frame.maxY - 34 && mouse.y <= frame.maxY
+        let shouldIgnore = !(inBody || inTopBar)
         if lastIgnoresMouse != shouldIgnore {
             lastIgnoresMouse = shouldIgnore
             setIgnoresMouseEvents(shouldIgnore)
@@ -300,10 +405,19 @@ final class WindowBehaviorEngine {
 
     private func tickMotion() {
         let paused = isPausedByInteraction()
+        if isTeleporting { return }
+
+        let isAnimating = (activeGlide != nil) || (targetOrigin != nil) || (config.moveMode == "roam") || (currentAlpha < 0.995)
+        if !isAnimating && !paused {
+            // Lightweight ~12Hz hover check when completely stationary -> eliminates idle 60Hz CPU wakeups!
+            idleTickDiv = (idleTickDiv + 1) % 5
+            if idleTickDiv != 0 { return }
+        }
+
         let frame = getPetFrame()
         let mouse = NSEvent.mouseLocation
 
-        // Always keep transparent margins & Ghost Click-Through responsive!
+        // Always keep transparent margins, top study bar & Ghost Click-Through responsive!
         updateMousePassthrough(frame: frame, mouse: mouse, paused: paused)
 
         if paused && currentAlpha >= 0.995 { return }
@@ -313,7 +427,7 @@ final class WindowBehaviorEngine {
         let distToCenter = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
         let hoverRadius = avatarSize * 0.56
 
-        // 1. Silky 60Hz Proximity X-Ray Fade (stronger fade in Ghost mode so text behind Visi stays 100% readable)
+        // 1. Silky Proximity X-Ray Fade
         if (config.proximityFade || config.clickThrough) && !paused && distToCenter < hoverRadius {
             if hoverStart == nil { hoverStart = Date() }
             let targetAlpha: CGFloat = config.clickThrough ? 0.16 : 0.30
@@ -329,7 +443,7 @@ final class WindowBehaviorEngine {
                 lastDodgeAt = Date()
                 let pushDir: CGFloat = mouse.x < bodyCenter.x ? 1 : -1
                 let nextX = max(screen.minX + 16, min(frame.minX + pushDir * 120, screen.maxX - frame.width - 16))
-                targetOrigin = NSPoint(x: nextX, y: frame.minY)
+                animateMove(to: NSPoint(x: nextX, y: frame.minY))
                 onDodgeReaction?()
             }
         } else {
@@ -343,15 +457,37 @@ final class WindowBehaviorEngine {
 
         if paused { return }
 
-        // 2. Silky 60Hz Damped Glide toward targetOrigin (Notch / Perch / Dodge)
+        // 2. Framerate-independent Cubic Ease-In-Out Glide Animation
+        if let g = activeGlide {
+            let rawT = min(1.0, max(0.0, (CACurrentMediaTime() - g.startTime) / g.duration))
+            let ease = rawT < 0.5
+                ? 4.0 * rawT * rawT * rawT
+                : 1.0 - pow(-2.0 * rawT + 2.0, 3.0) / 2.0
+            let nextPt = NSPoint(
+                x: g.from.x + (g.to.x - g.from.x) * CGFloat(ease),
+                y: g.from.y + (g.to.y - g.from.y) * CGFloat(ease)
+            )
+            setPetOrigin(nextPt)
+            lastFrameOrigin = nextPt
+            if rawT >= 1.0 { activeGlide = nil }
+            return
+        }
+
+        // 3. Silky Damped Glide toward targetOrigin — ZERO WindowServer IPC spam once settled!
         if let target = targetOrigin {
             let dx = target.x - frame.origin.x
             let dy = target.y - frame.origin.y
-            if hypot(dx, dy) < 0.6 {
-                setPetOrigin(target)
-                if config.moveMode != "perch" && config.moveMode != "notch" { targetOrigin = nil }
+            let dist = hypot(dx, dy)
+            if dist < 0.6 {
+                if hypot(target.x - lastFrameOrigin.x, target.y - lastFrameOrigin.y) > 0.35 {
+                    setPetOrigin(target)
+                    lastFrameOrigin = target
+                }
+                targetOrigin = nil
             } else {
-                setPetOrigin(NSPoint(x: frame.origin.x + dx * 0.11, y: frame.origin.y + dy * 0.11))
+                let nextPt = NSPoint(x: frame.origin.x + dx * 0.13, y: frame.origin.y + dy * 0.13)
+                setPetOrigin(nextPt)
+                lastFrameOrigin = nextPt
             }
             return
         }
