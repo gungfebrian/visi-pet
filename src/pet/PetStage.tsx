@@ -29,21 +29,35 @@ type PetStudyBar = {
   track: string;
   paused: boolean;
   remainingSec: number;
+  elapsedSec?: number;
+  plannedMin?: number;
   totalSec: number;
 };
 
 function formatMiniClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function formatTotalBadge(totalSec: number): string {
+  const mins = Math.max(1, Math.round(totalSec / 60));
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `${h}h` : `${h}h${rem}m`;
 }
 
 function shortTrackName(track: string): string {
   const clean = track.trim();
   if (!clean) return "Focus";
   const first = clean.split("·")[0].trim();
-  return first.length > 10 ? `${first.slice(0, 9)}…` : first;
+  return first.length > 9 ? `${first.slice(0, 8)}…` : first;
 }
 
 type HostWindow = Window & {
@@ -711,33 +725,8 @@ export function PetStage() {
       : 0;
 
   return (
-    <div className="stage-shell">
-      {pill ? (
-        <div className="micro-pill">{pill}</div>
-      ) : studyBar ? (
-        <button
-          type="button"
-          className={`study-micro-bar ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            postHost({ type: "openFocus" });
-          }}
-          title={`${studyBar.track} — klik untuk buka Focus Studio`}
-        >
-          <span className="study-micro-label">
-            {studyBar.paused
-              ? "Paused"
-              : studyBar.phase === "break"
-                ? "Break"
-                : shortTrackName(studyBar.track)}
-          </span>
-          <span className="study-micro-time">{formatMiniClock(studyBar.remainingSec)}</span>
-          <span className="study-micro-track" aria-hidden="true">
-            <span className="study-micro-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
-          </span>
-        </button>
-      ) : null}
+    <div className={`stage-shell ${studyBar ? "has-timer" : ""}`}>
+      {pill && <div className="micro-pill">{pill}</div>}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
         style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
@@ -753,6 +742,35 @@ export function PetStage() {
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
+      {studyBar && (
+        <button
+          type="button"
+          className={`study-dock-below ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            postHost({ type: "openFocus" });
+          }}
+          title={`${studyBar.track} (${formatTotalBadge(studyBar.totalSec)}) — klik untuk buka Focus Studio`}
+        >
+          <span className="study-dock-row">
+            <span className="study-dock-label">
+              {studyBar.paused
+                ? "Paused"
+                : studyBar.phase === "break"
+                  ? "Break"
+                  : shortTrackName(studyBar.track)}
+            </span>
+            <span className="study-dock-clock">
+              <strong>{formatMiniClock(studyBar.remainingSec)}</strong>
+              <span className="study-dock-total">/{formatTotalBadge(studyBar.totalSec)}</span>
+            </span>
+          </span>
+          <span className="study-dock-track" aria-hidden="true">
+            <span className="study-dock-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
+          </span>
+        </button>
+      )}
     </div>
   );
 }

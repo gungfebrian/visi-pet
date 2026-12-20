@@ -44,6 +44,11 @@ struct AlarmItem: Codable {
     var minute: Int
     var enabled: Bool
     var repeatDaily: Bool
+    var repeatDays: [Int]? // 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat (empty/nil = Once or Daily)
+    var sound: String? // "Glass" | "Hero" | "Ping" | "Purr" | "Funk" | "Submarine" | "Silent"
+    var speakAlert: Bool? // Default true: speak alarm alert using active persona
+    var customMessage: String? // Optional custom spoken message
+    var snoozeMin: Int? // Default 5 (5 | 10 | 15)
     var oneShotEpochMs: Int64?
     var lastFiredDate: String?
 }
@@ -119,6 +124,11 @@ final class StudyEngine {
                 minute: 0,
                 enabled: false,
                 repeatDaily: true,
+                repeatDays: nil,
+                sound: "Glass",
+                speakAlert: true,
+                customMessage: nil,
+                snoozeMin: 10,
                 oneShotEpochMs: nil,
                 lastFiredDate: nil
             )
@@ -178,7 +188,7 @@ final class StudyEngine {
         let cleanTrack = track.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTrack = cleanTrack.isEmpty ? "Deep Work" : cleanTrack
         let cleanObjective = objective.trimmingCharacters(in: .whitespacesAndNewlines)
-        let clampedPlan = max(1, min(180, plannedMin))
+        let clampedPlan = max(1, min(360, plannedMin))
         let clampedBreak = max(0, min(60, breakMin))
 
         store.active = ActiveStudySession(
@@ -277,10 +287,28 @@ final class StudyEngine {
 
     // MARK: - Alarms & Weekly Pillars
 
-    func addAlarm(label: String, hour: Int, minute: Int, repeatDaily: Bool, inMinutes: Int?) {
+    func addAlarm(
+        label: String,
+        hour: Int,
+        minute: Int,
+        repeatDaily: Bool,
+        inMinutes: Int?,
+        repeatDays: [Int]? = nil,
+        sound: String? = nil,
+        speakAlert: Bool? = nil,
+        customMessage: String? = nil,
+        snoozeMin: Int? = nil
+    ) {
         var snap: [String: Any] = [:]
         lock.lock()
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDays = (repeatDays ?? []).filter { (1...7).contains($0) }.sorted()
+        let effDays: [Int]? = cleanDays.isEmpty ? nil : Array(Set(cleanDays)).sorted()
+        let effSound = (sound?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Glass"
+        let effSpeak = speakAlert ?? true
+        let cleanMsg = customMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effMsg: String? = (cleanMsg?.isEmpty == false) ? cleanMsg : nil
+        let effSnooze = max(1, min(60, snoozeMin ?? 5))
         let nowDate = Date()
         let item: AlarmItem
         if let mins = inMinutes, mins > 0 {
@@ -295,6 +323,11 @@ final class StudyEngine {
                 minute: comps.minute ?? max(0, min(59, minute)),
                 enabled: true,
                 repeatDaily: false,
+                repeatDays: nil,
+                sound: effSound,
+                speakAlert: effSpeak,
+                customMessage: effMsg,
+                snoozeMin: effSnooze,
                 oneShotEpochMs: targetMs,
                 lastFiredDate: nil
             )
@@ -308,7 +341,12 @@ final class StudyEngine {
                 hour: h,
                 minute: m,
                 enabled: true,
-                repeatDaily: repeatDaily,
+                repeatDaily: effDays == nil ? repeatDaily : false,
+                repeatDays: effDays,
+                sound: effSound,
+                speakAlert: effSpeak,
+                customMessage: effMsg,
+                snoozeMin: effSnooze,
                 oneShotEpochMs: nil,
                 lastFiredDate: nil
             )
@@ -319,6 +357,78 @@ final class StudyEngine {
         snap = snapshotDictLocked(now: Self.nowMs())
         lock.unlock()
         emitStateChange(snap)
+    }
+
+    func updateAlarm(
+        id: String,
+        label: String?,
+        hour: Int?,
+        minute: Int?,
+        repeatDaily: Bool?,
+        repeatDays: [Int]?,
+        sound: String?,
+        speakAlert: Bool?,
+        customMessage: String?,
+        snoozeMin: Int?,
+        enabled: Bool?
+    ) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        if let idx = store.alarms.firstIndex(where: { $0.id == id }) {
+            var item = store.alarms[idx]
+            if let l = label {
+                let c = l.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty { item.label = c }
+            }
+            if let h = hour { item.hour = max(0, min(23, h)) }
+            if let m = minute { item.minute = max(0, min(59, m)) }
+            if let days = repeatDays {
+                let cleanDays = Array(Set(days.filter { (1...7).contains($0) })).sorted()
+                item.repeatDays = cleanDays.isEmpty ? nil : cleanDays
+                if !cleanDays.isEmpty { item.repeatDaily = false }
+            }
+            if let rd = repeatDaily, item.repeatDays == nil {
+                item.repeatDaily = rd
+            }
+            if let snd = sound {
+                let c = snd.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty { item.sound = c }
+            }
+            if let sp = speakAlert { item.speakAlert = sp }
+            if let msg = customMessage {
+                let c = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                item.customMessage = c.isEmpty ? nil : c
+            }
+            if let sn = snoozeMin { item.snoozeMin = max(1, min(60, sn)) }
+            if let en = enabled { item.enabled = en }
+            // Editing converts one-shot timers cleanly to scheduled alarm time
+            item.oneShotEpochMs = nil
+            item.lastFiredDate = nil
+            store.alarms[idx] = item
+            store.alarms.sort { ($0.hour, $0.minute, $0.label) < ($1.hour, $1.minute, $1.label) }
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func snoozeAlarm(label: String, minutes: Int, sound: String?, speakAlert: Bool?, customMessage: String?) {
+        let mins = max(1, min(60, minutes))
+        addAlarm(
+            label: "\(label) (Snooze)",
+            hour: 0,
+            minute: 0,
+            repeatDaily: false,
+            inMinutes: mins,
+            repeatDays: nil,
+            sound: sound ?? "Glass",
+            speakAlert: speakAlert ?? true,
+            customMessage: customMessage,
+            snoozeMin: mins
+        )
     }
 
     func toggleAlarm(id: String, enabled: Bool) {
@@ -523,11 +633,12 @@ final class StudyEngine {
             }
         }
 
-        // 2. Evaluate enabled alarms
+        // 2. Evaluate enabled alarms (supports Once, Daily, Custom Weekdays, and One-Shot countdowns!)
         let todayStr = Self.dateString(from: nowDate)
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: nowDate)
+        let comps = Calendar.current.dateComponents([.hour, .minute, .weekday], from: nowDate)
         let curHour = comps.hour ?? 0
         let curMin = comps.minute ?? 0
+        let curWeekday = comps.weekday ?? 1 // 1=Sun ... 7=Sat
         var removeIds = Set<String>()
 
         for i in store.alarms.indices {
@@ -542,8 +653,12 @@ final class StudyEngine {
             } else if store.alarms[i].hour == curHour &&
                       store.alarms[i].minute == curMin &&
                       store.alarms[i].lastFiredDate != todayStr {
+                let customDays = store.alarms[i].repeatDays ?? []
+                if !customDays.isEmpty && !customDays.contains(curWeekday) {
+                    continue
+                }
                 store.alarms[i].lastFiredDate = todayStr
-                if !store.alarms[i].repeatDaily {
+                if !store.alarms[i].repeatDaily && customDays.isEmpty {
                     store.alarms[i].enabled = false
                 }
                 firedAlarms.append(store.alarms[i])
@@ -706,6 +821,11 @@ final class StudyEngine {
                 "minute": a.minute,
                 "enabled": a.enabled,
                 "repeatDaily": a.repeatDaily,
+                "repeatDays": a.repeatDays ?? [],
+                "sound": a.sound ?? "Glass",
+                "speakAlert": a.speakAlert ?? true,
+                "customMessage": a.customMessage ?? "",
+                "snoozeMin": a.snoozeMin ?? 5,
                 "oneShotEpochMs": a.oneShotEpochMs != nil ? a.oneShotEpochMs! : NSNull(),
                 "lastFiredDate": a.lastFiredDate != nil ? a.lastFiredDate! : NSNull()
             ]

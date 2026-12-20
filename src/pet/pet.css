@@ -36,6 +36,11 @@ body,
   background: transparent;
 }
 
+/* When timer is active, Swift adds +38px bottom clearance -> dock sits cleanly BELOW Visi with zero cropping! */
+.stage-shell.has-timer {
+  padding: 36px 14px 48px;
+}
+
 /* Sleek centered Liquid Glass micro-pill floating above Visi's crown */
 .micro-pill {
   position: absolute;
@@ -103,45 +108,52 @@ body,
   }
 }
 
-/* Live Floating Study Block Mini Progress Bar (sits cleanly in 36px crown space) */
-.study-micro-bar {
+/* Sleek Floating Liquid Glass Timer Dock Anchored Directly BELOW Visi (never blocked by Notch or top pill!) */
+.study-dock-below {
   position: absolute;
-  top: 4px;
+  bottom: 4px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
   appearance: none;
   border: none;
-  max-width: calc(100% - 12px);
-  min-width: 96px;
-  padding: 4px 10px 7px;
-  border-radius: 9999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  width: min(calc(100% - 12px), 178px);
+  min-width: 146px;
+  padding: 6px 10px 7px;
+  border-radius: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   overflow: hidden;
   cursor: pointer;
   background: linear-gradient(
     -75deg,
-    rgba(14, 15, 20, 0.88),
-    rgba(34, 36, 44, 0.82),
-    rgba(14, 15, 20, 0.88)
+    rgba(12, 13, 18, 0.9),
+    rgba(30, 32, 42, 0.84),
+    rgba(12, 13, 18, 0.9)
   );
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.14),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.2),
-    0 6px 16px rgba(0, 0, 0, 0.45);
+    inset 0 1px 1px rgba(255, 255, 255, 0.16),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.22),
+    0 8px 20px rgba(0, 0, 0, 0.48);
   color: #ffffff;
-  font-size: 10.5px;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
   pointer-events: auto;
-  animation: pillFloatIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: dockSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   transition: transform 0.2s ease, opacity 0.2s ease;
 }
 
-.study-micro-bar::after {
+@keyframes dockSlideUp {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.study-dock-below::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -149,11 +161,11 @@ body,
   padding: 1px;
   background: conic-gradient(
     from var(--glass-angle-1) at 50% 50%,
-    rgba(255, 255, 255, 0.68),
+    rgba(255, 255, 255, 0.72),
     transparent 8% 42%,
-    rgba(255, 255, 255, 0.62) 50%,
+    rgba(255, 255, 255, 0.64) 50%,
     transparent 58% 92%,
-    rgba(255, 255, 255, 0.68)
+    rgba(255, 255, 255, 0.72)
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -162,56 +174,78 @@ body,
   pointer-events: none;
 }
 
-.study-micro-bar:hover {
+.study-dock-below:hover {
   transform: translateX(-50%) scale(1.03);
 }
 
-.study-micro-bar.is-paused {
-  opacity: 0.78;
+.study-dock-below.is-paused {
+  opacity: 0.8;
 }
 
-.study-micro-label {
+.study-dock-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  line-height: 1.1;
+}
+
+.study-dock-label {
+  font-size: 10.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.8);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.study-micro-time {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: #ffffff;
+.study-dock-clock {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.study-micro-track {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 2.5px;
-  height: 2.5px;
+.study-dock-clock strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+.study-dock-total {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.study-dock-track {
+  position: relative;
+  width: 100%;
+  height: 4.5px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.16);
   overflow: hidden;
 }
 
-.study-micro-fill {
+.study-dock-fill {
   display: block;
   height: 100%;
   border-radius: 9999px;
-  background: #ffffff;
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.55);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.82), #ffffff);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.65);
   transition: width 0.8s linear;
 }
 
-.study-micro-bar.is-break .study-micro-fill {
-  background: #6eeba5;
-  box-shadow: 0 0 6px rgba(110, 235, 165, 0.6);
+.study-dock-below.is-break .study-dock-fill {
+  background: linear-gradient(90deg, #3ddc84, #6eeba5);
+  box-shadow: 0 0 8px rgba(110, 235, 165, 0.7);
 }
 
-.study-micro-bar.is-paused .study-micro-fill {
-  background: rgba(255, 255, 255, 0.45);
+.study-dock-below.is-paused .study-dock-fill {
+  background: rgba(255, 255, 255, 0.42);
   box-shadow: none;
 }
 

@@ -448,6 +448,14 @@ export function GlassPanelApp() {
   const [pad, setPad] = useState<Pad>({ pleasure: 0.7, arousal: -1, dominance: 0.4 });
   const [activeApp, setActiveApp] = useState("macOS");
   const [study, setStudy] = useState<StudySnapshot>(DEFAULT_STUDY_SNAPSHOT);
+  const [firedAlarm, setFiredAlarm] = useState<{
+    id: string;
+    label: string;
+    sound: string;
+    speakAlert: boolean;
+    customMessage: string;
+    snoozeMin: number;
+  } | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     const bootName = loadSettings().companionName.trim() || "Visi";
@@ -938,7 +946,18 @@ export function GlassPanelApp() {
         }
         if (st === "idle") setVoiceHint("");
       } else if (t === "focusState") refreshStudy();
-      else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
+      else if (t === "alarmFired" && ev.alarm && typeof ev.alarm === "object") {
+        const al = ev.alarm as Record<string, unknown>;
+        setFiredAlarm({
+          id: String(al.id ?? ""),
+          label: String(al.label ?? "Alarm"),
+          sound: String(al.sound ?? "Glass"),
+          speakAlert: al.speakAlert !== false,
+          customMessage: String(al.customMessage ?? ""),
+          snoozeMin: typeof al.snoozeMin === "number" ? al.snoozeMin : 5,
+        });
+        refreshStudy();
+      } else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
       } else if (t === "gazeModeChanged" && typeof ev.gazeMode === "string") {
@@ -1756,6 +1775,42 @@ export function GlassPanelApp() {
           </button>
         ))}
       </nav>
+
+      {/* Active Ringing Alarm Banner (Snooze + Dismiss!) */}
+      {firedAlarm && (
+        <div className="alarm-fired-banner">
+          <div className="alarm-fired-info">
+            <Icon.Timer />
+            <span>{firedAlarm.label}</span>
+          </div>
+          <div className="pill-wrap compact-gap">
+            <button
+              type="button"
+              className="gpill xs"
+              onClick={() => {
+                postHost({
+                  type: "alarmSnooze",
+                  label: firedAlarm.label,
+                  minutes: firedAlarm.snoozeMin,
+                  sound: firedAlarm.sound,
+                  speakAlert: firedAlarm.speakAlert,
+                  customMessage: firedAlarm.customMessage,
+                });
+                setFiredAlarm(null);
+              }}
+            >
+              +{firedAlarm.snoozeMin}m
+            </button>
+            <button
+              type="button"
+              className="gpill xs active"
+              onClick={() => setFiredAlarm(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Compact Live Study Block Progress Bar (visible on Chat/Look/Life/Usage/Settings while a block runs!) */}
       {study.active && tab !== "focus" && (() => {

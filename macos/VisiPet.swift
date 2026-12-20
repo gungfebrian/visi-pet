@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var webRoot: URL!
     private var userPetSize: CGFloat = 180
     private var petSize: CGFloat = 180
+    private var hasActiveStudyBar = false
     private var isGlassOpen = false
     private var isSnoozed = false
     private var isDragging = false
@@ -301,8 +302,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func petWindowSize() -> NSSize {
-        // Exact 1:1 match with pet.css padding (36px top crown headroom + 10px bottom, 14px left/right) -> ZERO face cropping!
-        NSSize(width: petSize + 28, height: petSize + 46)
+        // Exact 1:1 match with pet.css padding:
+        //   Idle: 36px crown headroom + 10px bottom, 14px left/right -> ZERO face cropping!
+        //   Timer Active: adds +38px bottom dock clearance & min width 182px so hours + progress bar stay crystal clear even in Notch mode!
+        if hasActiveStudyBar {
+            return NSSize(width: max(petSize + 28, 182), height: petSize + 84)
+        }
+        return NSSize(width: petSize + 28, height: petSize + 46)
+    }
+
+    private func syncPetFrameForStudyBar(active: Bool) {
+        guard active != hasActiveStudyBar else { return }
+        hasActiveStudyBar = active
+        let old = petPanel.frame
+        let nextSize = petWindowSize()
+        // Keep Visi's top/head pinned in place while the sleek bottom Timer Dock opens or closes smoothly!
+        let nextOrigin = NSPoint(
+            x: old.midX - nextSize.width * 0.5,
+            y: old.maxY - nextSize.height
+        )
+        petPanel.setFrame(NSRect(origin: nextOrigin, size: nextSize), display: true, animate: false)
+        if isGlassOpen { positionGlassNearPet() }
     }
 
     private func positionGlassNearPet() {
@@ -633,6 +653,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func formatClockString(_ totalSec: Int) -> String {
+        let s = max(0, totalSec)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let r = s % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, r)
+        }
+        return String(format: "%02d:%02d", m, r)
+    }
+
     private func updateStudyMenuBar(from snap: [String: Any]) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -641,16 +672,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let track = (active["track"] as? String) ?? "Study"
                 let paused = (active["paused"] as? Bool) ?? false
                 let remSec = (active["remainingSec"] as? Int) ?? 0
-                let mmss = String(format: "%02d:%02d", remSec / 60, remSec % 60)
+                let clk = self.formatClockString(remSec)
                 if paused {
-                    self.studyStatusMenuItem?.title = "Study: Paused · \(track) (\(mmss))"
-                    self.statusItem?.button?.title = " \(mmss)"
+                    self.studyStatusMenuItem?.title = "Study: Paused · \(track) (\(clk))"
+                    self.statusItem?.button?.title = " \(clk)"
                 } else if phase == "break" {
-                    self.studyStatusMenuItem?.title = "Study: Break (\(mmss))"
-                    self.statusItem?.button?.title = " Break \(max(1, (remSec + 59) / 60))m"
+                    self.studyStatusMenuItem?.title = "Study: Break (\(clk))"
+                    self.statusItem?.button?.title = " Break \(clk)"
                 } else {
-                    self.studyStatusMenuItem?.title = "Study: \(track) (\(mmss))"
-                    self.statusItem?.button?.title = " \(mmss)"
+                    self.studyStatusMenuItem?.title = "Study: \(track) (\(clk))"
+                    self.statusItem?.button?.title = " \(clk)"
                 }
             } else {
                 let todayNet = (snap["todayNetMin"] as? Int) ?? 0
@@ -666,6 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let track = (active["track"] as? String) ?? "Focus"
         let paused = (active["paused"] as? Bool) ?? false
         let remainingSec = (active["remainingSec"] as? Int) ?? 0
+        let elapsedSec = (active["elapsedNetSec"] as? Int) ?? 0
         let plannedMin = max(1, (active["plannedMin"] as? Int) ?? 25)
         let breakMin = max(1, (active["breakMin"] as? Int) ?? 5)
         let totalSec = (phase == "break" ? breakMin : plannedMin) * 60
@@ -675,6 +707,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "track": track,
             "paused": paused,
             "remainingSec": remainingSec,
+            "elapsedSec": elapsedSec,
+            "plannedMin": plannedMin,
             "totalSec": totalSec
         ]
     }
@@ -682,6 +716,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func wireStudyEngine() {
         studyEngine.onStateChange = { [weak self] snap in
             guard let self = self else { return }
+            let isTimerActive = (snap["active"] as? [String: Any]) != nil
+            DispatchQueue.main.async {
+                self.syncPetFrameForStudyBar(active: isTimerActive)
+            }
             self.sendGlassEvent(["type": "studyState", "snapshot": snap])
             self.sendPetCommand(["studyBar": self.studyBarPayload(from: snap)])
             self.updateStudyMenuBar(from: snap)
@@ -729,7 +767,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         studyEngine.onAlarmFired = { [weak self] alarm in
             guard let self = self else { return }
-            NSSound(named: NSSound.Name("Glass"))?.play()
+            let chosenSound = (alarm.sound ?? "Glass").trimmingCharacters(in: .whitespacesAndNewlines)
+            if chosenSound.lowercased() != "silent" && !chosenSound.isEmpty {
+                NSSound(named: NSSound.Name(chosenSound))?.play()
+            }
             if self.isSnoozed || !self.petPanel.isVisible {
                 self.isSnoozed = false
                 self.snoozeItem.state = .off
@@ -741,7 +782,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 "hold": 5,
                 "accent": "up-nod",
                 "pill": alarm.label,
-                "pillDuration": 7000
+                "pillDuration": 8000
             ])
             self.sendGlassEvent([
                 "type": "alarmFired",
@@ -749,12 +790,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     "id": alarm.id,
                     "label": alarm.label,
                     "hour": alarm.hour,
-                    "minute": alarm.minute
+                    "minute": alarm.minute,
+                    "sound": chosenSound,
+                    "speakAlert": alarm.speakAlert ?? true,
+                    "customMessage": alarm.customMessage ?? "",
+                    "snoozeMin": alarm.snoozeMin ?? 5
                 ]
             ])
-            self.speakAnnouncement(self.formatPersonaAnnouncement(kind: "alarm", label: alarm.label))
+            if alarm.speakAlert ?? true {
+                let custom = (alarm.customMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let spoken = custom.isEmpty
+                    ? self.formatPersonaAnnouncement(kind: "alarm", label: alarm.label)
+                    : custom
+                self.speakAnnouncement(spoken)
+            }
         }
-        updateStudyMenuBar(from: studyEngine.snapshotDict())
+        let initSnap = studyEngine.snapshotDict()
+        syncPetFrameForStudyBar(active: (initSnap["active"] as? [String: Any]) != nil)
+        updateStudyMenuBar(from: initSnap)
     }
 
     // Dynamic Gaze Timer: ONLY runs 24Hz cursor polling when gazeMode == "mouse" (ZERO CPU in Page/Wander/Still!)
@@ -806,7 +859,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 next.gazeMode = g
                 behaviorEngine.applyConfig(next)
             }
-            sendPetCommand(["studyBar": studyBarPayload(from: studyEngine.snapshotDict())])
+            let snap = studyEngine.snapshotDict()
+            syncPetFrameForStudyBar(active: (snap["active"] as? [String: Any]) != nil)
+            sendPetCommand(["studyBar": studyBarPayload(from: snap)])
         case "openFocus":
             triggerFocusHotkey()
         case "toggleGlass":
@@ -1076,10 +1131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "studyStart":
             let track = (body["track"] as? String) ?? "Deep Work"
             let objective = (body["objective"] as? String) ?? ""
-            let plannedMin = max(1, min(180, intVal(body["plannedMin"]) ?? intVal(body["minutes"]) ?? 50))
+            let plannedMin = max(1, min(360, intVal(body["plannedMin"]) ?? intVal(body["minutes"]) ?? 50))
             let breakMin = max(0, min(60, intVal(body["breakMin"]) ?? 10))
             studyEngine.startBlock(track: track, objective: objective, plannedMin: plannedMin, breakMin: breakMin)
-            sendPetCommand(["activity": "working", "feeling": "calm", "pill": "\(track) · \(plannedMin)m", "pillDuration": 3000])
+            let durLabel = plannedMin >= 60
+                ? (plannedMin % 60 == 0 ? "\(plannedMin / 60)h" : "\(plannedMin / 60)h \(plannedMin % 60)m")
+                : "\(plannedMin)m"
+            sendPetCommand(["activity": "working", "feeling": "calm", "pill": "\(track) · \(durLabel)", "pillDuration": 3000])
             if let id = body["id"] as? String {
                 resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
             }
@@ -1117,10 +1175,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let hour = intVal(body["hour"]) ?? 23
             let minute = intVal(body["minute"]) ?? 0
             let repeatDaily = (body["repeatDaily"] as? Bool) ?? false
+            let repeatDays = (body["repeatDays"] as? [Any])?.compactMap { intVal($0) }
+            let sound = body["sound"] as? String
+            let speakAlert = body["speakAlert"] as? Bool
+            let customMessage = body["customMessage"] as? String
+            let snoozeMin = intVal(body["snoozeMin"])
             let inMinutes = intVal(body["inMinutes"])
-            studyEngine.addAlarm(label: label, hour: hour, minute: minute, repeatDaily: repeatDaily, inMinutes: inMinutes)
+            studyEngine.addAlarm(
+                label: label,
+                hour: hour,
+                minute: minute,
+                repeatDaily: repeatDaily,
+                inMinutes: inMinutes,
+                repeatDays: repeatDays,
+                sound: sound,
+                speakAlert: speakAlert,
+                customMessage: customMessage,
+                snoozeMin: snoozeMin
+            )
             if let id = body["id"] as? String {
                 resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "alarmUpdate":
+            let alarmId = (body["alarmId"] as? String) ?? ""
+            if !alarmId.isEmpty {
+                let repeatDays = (body["repeatDays"] as? [Any])?.compactMap { intVal($0) }
+                studyEngine.updateAlarm(
+                    id: alarmId,
+                    label: body["label"] as? String,
+                    hour: intVal(body["hour"]),
+                    minute: intVal(body["minute"]),
+                    repeatDaily: body["repeatDaily"] as? Bool,
+                    repeatDays: repeatDays,
+                    sound: body["sound"] as? String,
+                    speakAlert: body["speakAlert"] as? Bool,
+                    customMessage: body["customMessage"] as? String,
+                    snoozeMin: intVal(body["snoozeMin"]),
+                    enabled: body["enabled"] as? Bool
+                )
+            }
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "alarmSnooze":
+            let label = (body["label"] as? String) ?? "Alarm"
+            let mins = intVal(body["minutes"]) ?? 5
+            let sound = body["sound"] as? String
+            let speakAlert = body["speakAlert"] as? Bool
+            let customMessage = body["customMessage"] as? String
+            studyEngine.snoozeAlarm(label: label, minutes: mins, sound: sound, speakAlert: speakAlert, customMessage: customMessage)
+            sendPetCommand(["feeling": "calm", "hold": 2.5, "pill": "Snoozed +\(mins)m", "pillDuration": 2600])
+        case "previewAlarmSound":
+            let snd = ((body["sound"] as? String) ?? "Glass").trimmingCharacters(in: .whitespacesAndNewlines)
+            if snd.lowercased() != "silent" && !snd.isEmpty {
+                NSSound(named: NSSound.Name(snd))?.play()
             }
         case "alarmToggle":
             let alarmId = (body["alarmId"] as? String) ?? (body["id"] as? String) ?? ""

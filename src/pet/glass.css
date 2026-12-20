@@ -1425,6 +1425,132 @@ input[type="range"] {
   opacity: 0.56;
 }
 
+.alarm-row.editing {
+  border-color: rgba(255, 255, 255, 0.36);
+  background: rgba(255, 255, 255, 0.085);
+}
+
+.alarm-info.clickable {
+  cursor: pointer;
+  flex: 1;
+}
+
+.alarm-sched-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.alarm-custom-box {
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.weekday-row {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.weekday-pill {
+  appearance: none;
+  height: 28px;
+  border-radius: 9999px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.16s ease, border-color 0.18s ease;
+}
+
+.weekday-pill:hover {
+  color: var(--ink);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.weekday-pill.active {
+  background: #ffffff;
+  color: #121212;
+  border-color: #ffffff;
+}
+
+.sound-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sound-pick-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.custom-dur-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.custom-dur-unit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.custom-dur-unit input {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.custom-dur-unit span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.micro-btn.active {
+  background: #ffffff;
+  color: #121212;
+  border-color: #ffffff;
+}
+
+.alarm-fired-banner {
+  margin: 0 12px 8px;
+  padding: 7px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 18px rgba(0, 0, 0, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.alarm-fired-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.alarm-fired-info span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .alarm-info {
   display: flex;
   flex-direction: column;
