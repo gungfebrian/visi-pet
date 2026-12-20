@@ -31,8 +31,8 @@ export type ModelOption = {
   tier: string;
 };
 
-export type VoiceHotkeyPreset = "ctrl_opt_space" | "ctrl_shift_space" | "opt_shift_v" | "fn_space" | "right_opt_double";
-export type ChatHotkeyPreset = "ctrl_opt_tab" | "ctrl_opt_v" | "opt_shift_space" | "fn_tab";
+export type VoiceHotkeyPreset = "opt_space" | "right_opt_double" | "ctrl_opt_space" | "ctrl_shift_space" | "opt_shift_v" | "fn_space";
+export type ChatHotkeyPreset = "opt_tab" | "ctrl_opt_tab" | "ctrl_opt_v" | "opt_shift_space" | "fn_tab";
 
 export type AppSettings = {
   // Identity & Role
@@ -306,8 +306,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   companionName: "Visi",
   agentMode: "auto",
   autoMoodColor: true,
-  voiceHotkey: "ctrl_opt_space",
-  chatHotkey: "ctrl_opt_tab",
+  voiceHotkey: "opt_space",
+  chatHotkey: "opt_tab",
   provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",

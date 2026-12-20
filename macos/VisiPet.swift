@@ -72,8 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var rightOptDown = false
     private var rightOptOtherKey = false
     private var lastRightOptTapAt: TimeInterval = 0
-    private var voiceHotkeyPreset: String = "ctrl_opt_space"
-    private var chatHotkeyPreset: String = "ctrl_opt_tab"
+    private var voiceHotkeyPreset: String = "opt_space"
+    private var chatHotkeyPreset: String = "opt_tab"
     private var appResignObserver: NSObjectProtocol?
     private var workspaceActivateObserver: NSObjectProtocol?
     private let serverPort: UInt16 = 4789
@@ -192,11 +192,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private static func hotkeyLabel(_ preset: String) -> String {
         switch preset {
+        case "opt_space": return "⌥Space"
+        case "right_opt_double": return "Right ⌥ ×2"
         case "ctrl_opt_space": return "⌃⌥Space"
         case "ctrl_shift_space": return "⌃⇧Space"
         case "opt_shift_v": return "⌥⇧V"
         case "fn_space": return "Fn+Space"
-        case "right_opt_double": return "Right ⌥ ×2"
+        case "opt_tab": return "⌥Tab"
         case "ctrl_opt_tab": return "⌃⌥Tab"
         case "ctrl_opt_v": return "⌃⌥V"
         case "opt_shift_space": return "⌥⇧Space"
@@ -254,6 +256,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         // 1. Open/Toggle Chat Hotkey (id 1 = primary, id 5 = legacy ⌃⌥V if not duplicate)
         switch chatPreset {
+        case "opt_tab":
+            RegisterEventHotKey(UInt32(kVK_Tab), UInt32(optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
         case "ctrl_opt_v":
             RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
         case "opt_shift_space":
@@ -269,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         // 2. Voice Command Hotkey (id 2 = primary, id 4 = legacy ⌃⌥M)
         switch voicePreset {
+        case "opt_space":
+            RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
         case "ctrl_shift_space":
             RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
         case "opt_shift_v":

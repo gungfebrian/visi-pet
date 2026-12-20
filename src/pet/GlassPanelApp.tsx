@@ -57,11 +57,21 @@ import {
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
-type Tab = "chat" | "look" | "life" | "usage" | "settings" | "focus";
+type Tab = "chat" | "tasks" | "look" | "life" | "usage" | "settings" | "focus";
 type LookSub = "style" | "mood";
 type LifeSub = "behavior" | "window";
 type SettingsSub = "ai" | "agent" | "voice" | "system";
 type UsageSub = "quotas" | "system";
+
+type TaskEntry = {
+  id: string;
+  title: string;
+  detail?: string;
+  source: "visi" | "antigravity" | "action";
+  status: "running" | "waiting" | "done" | "error";
+  startedAt: number;
+  finishedAt?: number;
+};
 
 type PetSnapshot = {
   head: HeadName;
@@ -204,15 +214,17 @@ type GlassWindow = Window & {
 };
 
 const VOICE_HOTKEY_OPTIONS: { id: VoiceHotkeyPreset; label: string; hint: string }[] = [
-  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Default · zero conflict" },
-  { id: "ctrl_shift_space", label: "⌃⇧Space", hint: "Left-hand chord" },
+  { id: "opt_space", label: "⌥Space", hint: "Easiest · one-hand thumb + index!" },
   { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option" },
-  { id: "fn_space", label: "Fn + Space", hint: "Needs Accessibility" },
+  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Classic zero-conflict chord" },
+  { id: "ctrl_shift_space", label: "⌃⇧Space", hint: "Left-hand chord" },
   { id: "opt_shift_v", label: "⌥⇧V", hint: "Compact chord" },
+  { id: "fn_space", label: "Fn + Space", hint: "Needs Accessibility" },
 ];
 
 const CHAT_HOTKEY_OPTIONS: { id: ChatHotkeyPreset; label: string; hint: string }[] = [
-  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "Default · zero conflict" },
+  { id: "opt_tab", label: "⌥Tab", hint: "Easiest · left hand, zero conflict with ⌘Tab!" },
+  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "3-key chord" },
   { id: "fn_tab", label: "Fn + Tab", hint: "Needs Accessibility" },
   { id: "ctrl_opt_v", label: "⌃⌥V", hint: "Classic Visi" },
   { id: "opt_shift_space", label: "⌥⇧Space", hint: "Quick open" },
@@ -357,6 +369,12 @@ const Icon = {
       <path d="M7 5.5v13l11-6.5-11-6.5z" />
     </svg>
   ),
+  Tasks: () => (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
+    </svg>
+  ),
 };
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
@@ -450,6 +468,18 @@ export function GlassPanelApp() {
   const [calendarSummary, setCalendarSummary] = useState("");
   const calendarSummaryRef = useRef("");
   calendarSummaryRef.current = calendarSummary;
+  const [tasks, setTasks] = useState<TaskEntry[]>([]);
+  const agyTaskIdRef = useRef<string | null>(null);
+
+  function addTask(entry: Omit<TaskEntry, "startedAt">) {
+    setTasks((prev) => [{ ...entry, startedAt: Date.now() }, ...prev].slice(0, 40));
+  }
+
+  function updateTask(id: string, patch: Partial<TaskEntry>) {
+    setTasks((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+
+  const activeTaskCount = tasks.filter((t) => t.status === "running" || t.status === "waiting").length;
   const [mlx, setMlx] = useState<MlxStatus>({
     installed: false,
     running: false,
@@ -494,12 +524,15 @@ export function GlassPanelApp() {
   } | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const bootName = loadSettings().companionName.trim() || "Visi";
+    const boot = loadSettings();
+    const bootName = boot.companionName.trim() || "Visi";
+    const vLbl = VOICE_HOTKEY_OPTIONS.find((x) => x.id === boot.voiceHotkey)?.label ?? "⌥Space";
+    const cLbl = CHAT_HOTKEY_OPTIONS.find((x) => x.id === boot.chatHotkey)?.label ?? "⌥Tab";
     return [
       {
         id: "welcome",
         role: "assistant",
-        text: `Halo Gung, aku ${bootName}. Tekan ⌃⌥M untuk voice command, ⌃⌥F untuk Focus Studio, atau suruh aku buka app, atur jendela, YouTube, atau latihan TA/DSA.`,
+        text: `Halo Gung, aku ${bootName}. Tekan ${vLbl} untuk ngobrol suara, ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, dan ⌃⌥F untuk Focus Studio.`,
       },
     ];
   });
@@ -643,12 +676,18 @@ export function GlassPanelApp() {
 
   async function handleApproveAction(approval: PendingApproval, msgId: string) {
     setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, approval: undefined } : m)));
-    sendVisi({ activity: "working", pill: "Running...", pillDuration: 0 });
+    updateTask(`pend-${approval.id}`, { status: "running", detail: "Running approved action..." });
+    sendVisi({ activity: "working", thinkingBar: approval.title, pill: null });
     const res = await invokeHost<{ ok?: boolean; message?: string; permission?: PermissionKind | null }>({
       type: "approveAgentAction",
       pendingId: approval.id,
     });
-    sendVisi({ activity: "idle", pill: null, feeling: res?.ok ? "delighted" : "unsure", hold: 2.5 });
+    updateTask(`pend-${approval.id}`, {
+      status: res?.ok ? "done" : "error",
+      detail: res?.message || (res?.ok ? "Completed" : "Failed"),
+      finishedAt: Date.now(),
+    });
+    sendVisi({ activity: "idle", thinkingBar: null, pill: null, feeling: res?.ok ? "delighted" : "unsure", hold: 2.5 });
     appendMessage({
       id: `ap-${Date.now()}`,
       role: "assistant",
@@ -660,6 +699,7 @@ export function GlassPanelApp() {
   function handleRejectAction(approval: PendingApproval, msgId: string) {
     postHost({ type: "rejectAgentAction", pendingId: approval.id });
     setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, approval: undefined } : m)));
+    updateTask(`pend-${approval.id}`, { status: "error", detail: "Cancelled by Gung", finishedAt: Date.now() });
     appendMessage({ id: `rj-${Date.now()}`, role: "assistant", text: "Oke, aksi dibatalkan, Gung." });
   }
 
@@ -983,12 +1023,43 @@ export function GlassPanelApp() {
           detail: (ev.detail as string) || "",
           actionType: (ev.actionType as string) || "",
         };
+        addTask({
+          id: `pend-${approval.id}`,
+          title: approval.title,
+          detail: approval.detail,
+          source: "action",
+          status: "waiting",
+        });
         appendMessage({
           id: `ask-${approval.id}`,
           role: "assistant",
           text: `Butuh persetujuanmu dulu, Gung: ${approval.title}`,
           approval,
         });
+      } else if (t === "agentEvent") {
+        const hookEv = typeof ev.hookEvent === "string" ? ev.hookEvent : "";
+        const pillTxt = typeof ev.thinkingBar === "string" ? ev.thinkingBar : (typeof ev.pill === "string" ? ev.pill : "");
+        const isErr = Boolean(ev.hookError);
+        if (hookEv === "PreInvocation") {
+          const tid = `agy-${Date.now()}`;
+          agyTaskIdRef.current = tid;
+          addTask({ id: tid, title: "Antigravity Agent", detail: pillTxt || "Thinking...", source: "antigravity", status: "running" });
+        } else if (hookEv === "PostToolUse") {
+          const curId = agyTaskIdRef.current;
+          if (curId) {
+            updateTask(curId, { detail: pillTxt || "Running tool...", status: isErr ? "error" : "running" });
+          } else {
+            const tid = `agy-${Date.now()}`;
+            agyTaskIdRef.current = tid;
+            addTask({ id: tid, title: "Antigravity Tool", detail: pillTxt || "Running tool...", source: "antigravity", status: isErr ? "error" : "running" });
+          }
+        } else if (hookEv === "Stop") {
+          const curId = agyTaskIdRef.current;
+          if (curId) {
+            updateTask(curId, { detail: isErr ? "Stopped with error" : "Completed", status: isErr ? "error" : "done", finishedAt: Date.now() });
+            agyTaskIdRef.current = null;
+          }
+        }
       } else if (t === "speechState") {
         const sp = Boolean(ev.speaking);
         setSpeaking(sp);
@@ -1310,6 +1381,14 @@ export function GlassPanelApp() {
     const initStage = useScreen ? "Reading screen..." : "Thinking...";
     setThinkingStage(initStage);
     sendVisi({ activity: "thinking", thinkingBar: initStage, pill: null });
+    const turnTaskId = `turn-${Date.now()}`;
+    addTask({
+      id: turnTaskId,
+      title: text.length > 46 ? `${text.slice(0, 45)}…` : text,
+      detail: initStage,
+      source: "visi",
+      status: "running",
+    });
 
     try {
       const wantsCalendar = /(calendar|kalender|schedule|jadwal|plan|rencana|agenda|meeting|rapat|besok|tomorrow|today|hari ini|next|selanjutnya)/i.test(text);
@@ -1340,7 +1419,10 @@ export function GlassPanelApp() {
         liveContext: buildLiveContext(freshCalSummary),
         persona: activePersona,
       });
-      if (turnSeqRef.current !== mySeq) return;
+      if (turnSeqRef.current !== mySeq) {
+        updateTask(turnTaskId, { status: "error", detail: "Cancelled", finishedAt: Date.now() });
+        return;
+      }
 
       setActiveRole(effectiveRole);
       if (typeof elapsedMs === "number") setLastLatencyMs(elapsedMs);
@@ -1374,6 +1456,14 @@ export function GlassPanelApp() {
                           : `Running ${act.type.replace(/_/g, " ")}...`;
           setThinkingStage(actStage);
           sendVisi({ thinkingBar: actStage });
+          const actTaskId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          addTask({
+            id: actTaskId,
+            title: act.type.replace(/_/g, " "),
+            detail: act.reason || Object.values(act.args).filter(Boolean).join(" · ") || actStage,
+            source: "action",
+            status: "running",
+          });
           const out = await invokeHost<{
             ok?: boolean;
             message?: string;
@@ -1384,6 +1474,11 @@ export function GlassPanelApp() {
             actionType: act.type,
             args: act.args,
             reason: act.reason || "",
+          });
+          updateTask(actTaskId, {
+            status: out?.pendingId ? "waiting" : out?.ok ? "done" : "error",
+            detail: out?.message || (out?.ok ? "Done" : "Failed"),
+            finishedAt: out?.pendingId ? undefined : Date.now(),
           });
           if (
             out &&
@@ -1412,6 +1507,11 @@ export function GlassPanelApp() {
         }
       }
 
+      updateTask(turnTaskId, {
+        status: "done",
+        detail: reply.length > 72 ? `${reply.slice(0, 71)}…` : reply,
+        finishedAt: Date.now(),
+      });
       sendVisi({ thinkingBar: null, pill: null });
 
       if (expr) {
@@ -1440,6 +1540,7 @@ export function GlassPanelApp() {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const isScreenPerm = rawMsg.startsWith("PERMISSION_SCREEN:");
       const cleanMsg = isScreenPerm ? rawMsg.replace("PERMISSION_SCREEN:", "").trim() : rawMsg;
+      updateTask(turnTaskId, { status: "error", detail: cleanMsg, finishedAt: Date.now() });
       sendVisi({ activity: "idle", feeling: "unsure", hold: 3, thinkingBar: null, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
       appendMessage({
         id: `e-${Date.now()}`,
@@ -1760,6 +1861,16 @@ export function GlassPanelApp() {
         </div>
 
         <div className="header-actions">
+          {/* Task Activity Pad (View all running & recent tasks like ChatGPT Activity / Codex Pad!) */}
+          <button
+            type="button"
+            className={`gpill ${activeTaskCount > 0 ? "sm active" : "icon-only quiet-trigger"} ${tab === "tasks" ? "active" : ""}`}
+            onClick={() => setTab((t) => (t === "tasks" ? "chat" : "tasks"))}
+            title={`Task Pad (${activeTaskCount} active · ${tasks.length} total)`}
+          >
+            <Icon.Tasks />
+            {activeTaskCount > 0 && <span>{activeTaskCount}</span>}
+          </button>
           {/* 1-Click Zero-Waste Voice On/Off Toggle Right in Header! */}
           <button
             type="button"
@@ -2023,6 +2134,114 @@ export function GlassPanelApp() {
           </div>
         );
       })()}
+
+      {/* TAB: TASK ACTIVITY PAD (View all running & completed Visi + Antigravity jobs in one place!) */}
+      {tab === "tasks" && (
+        <div className="body-scroll">
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">Task Pad ({activeTaskCount} active)</span>
+              <div className="pill-wrap compact-gap">
+                {busy && (
+                  <button type="button" className="gpill xs danger-hover" onClick={cancelBrain}>
+                    Stop
+                  </button>
+                )}
+                {tasks.length > 0 && (
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() => setTasks((prev) => prev.filter((x) => x.status === "running" || x.status === "waiting"))}
+                  >
+                    Clear Done
+                  </button>
+                )}
+              </div>
+            </div>
+            {study.active && (
+              <div
+                className="task-card is-running"
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setTab("focus");
+                  refreshStudy();
+                }}
+              >
+                <div className="task-card-top">
+                  <span className="task-title">Focus · {study.active.track}</span>
+                  <span className="task-badge">{study.active.paused ? "Paused" : formatClock(study.active.remainingSec)}</span>
+                </div>
+                <span className="task-detail">Active study timer (click to open Focus Studio)</span>
+              </div>
+            )}
+            {tasks.length === 0 && !study.active ? (
+              <span className="well-meta">
+                Belum ada kerjaan berjalan. Semua perintah chat, aksi Spotify/Calendar/Terminal, dan hook Antigravity otomatis tercatat real-time di sini.
+              </span>
+            ) : (
+              <div className="task-list">
+                {tasks.map((item) => {
+                  const sec = Math.max(
+                    0,
+                    Math.round(((item.finishedAt ?? Date.now()) - item.startedAt) / 1000),
+                  );
+                  return (
+                    <div key={item.id} className={`task-card is-${item.status}`}>
+                      <div className="task-card-top">
+                        <span className="task-title">{item.title}</span>
+                        <span className="task-badge">
+                          {item.status === "running"
+                            ? "Running"
+                            : item.status === "waiting"
+                              ? "Approve"
+                              : item.status === "done"
+                                ? `Done · ${sec}s`
+                                : "Error"}
+                        </span>
+                      </div>
+                      {item.detail && <span className="task-detail">{item.detail}</span>}
+                      <div className="task-card-foot">
+                        <span>{item.source === "antigravity" ? "Antigravity" : item.source === "action" ? "Mac Action" : settings.companionName.trim() || "Visi"}</span>
+                        {item.status !== "running" && (
+                          <button
+                            type="button"
+                            className="micro-btn"
+                            onClick={() => setTasks((prev) => prev.filter((x) => x.id !== item.id))}
+                            title="Remove"
+                          >
+                            <Icon.Close />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {study.todos && study.todos.filter((t) => !t.done).length > 0 && (
+            <div className="well">
+              <div className="well-head">
+                <span className="well-title">Open To-Dos ({study.todos.filter((t) => !t.done).length})</span>
+                <button type="button" className="gpill xs" onClick={() => setTab("focus")}>
+                  Focus Studio
+                </button>
+              </div>
+              <div className="task-list">
+                {study.todos.filter((t) => !t.done).slice(0, 5).map((td) => (
+                  <div key={td.id} className="task-card">
+                    <div className="task-card-top">
+                      <span className="task-title">{td.text}</span>
+                      <span className="task-badge">To-Do</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* TAB 1: CHAT */}
       {tab === "chat" && (
