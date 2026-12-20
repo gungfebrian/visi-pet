@@ -36,9 +36,20 @@ body,
   background: transparent;
 }
 
-/* When timer is active, Swift adds +50px bottom clearance -> 2-mode Dynamic Island timer fits cleanly BELOW Visi with zero cropping! */
+/* When timer is active below Visi (Pinned/Roam) */
 .stage-shell.has-timer {
   padding: 38px 14px 60px;
+}
+
+/* When perched/notched: timer sits cleanly to the LEFT of Visi (zero downward overhang over page!) */
+.stage-shell.has-timer-left {
+  padding: 38px 14px 10px 186px;
+}
+
+/* Keep crown pill centered over Visi's avatar slot (not the left timer zone!) */
+.stage-shell.has-timer-left .micro-pill {
+  left: calc(50% + 86px);
+  max-width: calc(100% - 182px);
 }
 
 /* Sleek centered Liquid Glass micro-pill floating above Visi's crown */
@@ -362,6 +373,37 @@ body,
     inset 0 1px 1px rgba(255, 255, 255, 0.20),
     inset 0 -1px 1px rgba(255, 255, 255, 0.22),
     0 8px 22px rgba(0, 0, 0, 0.48);
+}
+
+/* Side-Left placement when Visi is perched/notched on top of the screen or active window! */
+.study-dock-below.is-side-left {
+  left: auto;
+  right: calc(100% - 172px);
+  bottom: auto;
+  top: calc(50% + 14px);
+  transform: translateY(-50%);
+  width: 72px;
+  animation: dockSlideLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-shell.is-hovered .study-dock-below.is-side-left {
+  bottom: auto;
+  top: calc(50% + 14px);
+  width: 164px;
+  padding: 6px 9px 7px;
+  border-radius: 14px;
+  gap: 5px;
+}
+
+@keyframes dockSlideLeft {
+  from {
+    opacity: 0;
+    transform: translate(6px, -50%) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%) scale(1);
+  }
 }
 
 @keyframes dockSlideUp {

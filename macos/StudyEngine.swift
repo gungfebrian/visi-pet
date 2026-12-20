@@ -196,7 +196,7 @@ final class StudyEngine {
         }
 
         let cleanTrack = track.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTrack = cleanTrack.isEmpty ? "Deep Work" : cleanTrack
+        let finalTrack = cleanTrack.isEmpty ? "Timer" : cleanTrack
         let cleanObjective = objective.trimmingCharacters(in: .whitespacesAndNewlines)
         let clampedPlan = max(1, min(360, plannedMin))
         let clampedBreak = max(0, min(60, breakMin))
@@ -287,6 +287,33 @@ final class StudyEngine {
         if let s = store.active, s.phase == "break" {
             let now = Self.nowMs()
             store.active = nil
+            saveLocked()
+            snap = snapshotDictLocked(now: now)
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    /// Dynamically adds or subtracts minutes on the active timer (or break!) while running.
+    func adjustActive(deltaMin: Int) {
+        guard deltaMin != 0 else { return }
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        if var s = store.active {
+            let now = Self.nowMs()
+            if s.phase == "break" {
+                let nextBreak = max(1, min(120, s.breakMin + deltaMin))
+                s.breakMin = nextBreak
+            } else {
+                let livePause = (s.paused && s.pausedAt != nil) ? max(0, now - s.pausedAt!) : 0
+                let elapsedMin = Int(max(0, (now - s.startedAt) - (s.excludedBreakMs + livePause)) / 60_000)
+                let minAllowed = max(1, elapsedMin + 1)
+                let nextPlan = max(minAllowed, min(360, s.plannedMin + deltaMin))
+                s.plannedMin = nextPlan
+            }
+            store.active = s
             saveLocked()
             snap = snapshotDictLocked(now: now)
             changed = true

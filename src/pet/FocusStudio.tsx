@@ -113,27 +113,29 @@ export const DEFAULT_STUDY_SNAPSHOT: StudySnapshot = {
 
 type SubView = "timer" | "plan";
 
-const TRACK_PRESETS: { name: string; defaultMin: number }[] = [
-  { name: "Deep Work", defaultMin: 60 },
-  { name: "TA · Avatar", defaultMin: 50 },
-  { name: "Swift DSA", defaultMin: 50 },
-  { name: "Go Backend", defaultMin: 60 },
-  { name: "iOS · Swift", defaultMin: 50 },
+const LABEL_PRESETS: string[] = ["Timer", "Study", "Work", "Coding", "Break", "Workout"];
+
+const ADD_MIN_STEPS: { delta: number; label: string }[] = [
+  { delta: 1, label: "+1m" },
+  { delta: 2, label: "+2m" },
+  { delta: 5, label: "+5m" },
+  { delta: 10, label: "+10m" },
+  { delta: 35, label: "+35m" },
+  { delta: 60, label: "+1h" },
 ];
 
-const DURATION_OPTIONS: { min: number; label: string }[] = [
-  { min: 25, label: "25m" },
-  { min: 50, label: "50m" },
-  { min: 60, label: "1h" },
-  { min: 90, label: "1.5h" },
-  { min: 120, label: "2h" },
+const SUB_MIN_STEPS: { delta: number; label: string }[] = [
+  { delta: -1, label: "-1m" },
+  { delta: -5, label: "-5m" },
+  { delta: -10, label: "-10m" },
 ];
 
-const BREAK_OPTIONS: { min: number; label: string }[] = [
-  { min: 5, label: "5m" },
-  { min: 10, label: "10m" },
-  { min: 15, label: "15m" },
-  { min: 0, label: "Off" },
+const LIVE_ADJUST_STEPS: { delta: number; label: string }[] = [
+  { delta: -5, label: "-5m" },
+  { delta: -1, label: "-1m" },
+  { delta: 1, label: "+1m" },
+  { delta: 5, label: "+5m" },
+  { delta: 10, label: "+10m" },
 ];
 
 const VISIBILITY_KEY = "visipet_focus_visibility_v1";
@@ -236,14 +238,11 @@ const StudioIcon = {
 export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
   const [subView, setSubView] = useState<SubView>("timer");
 
-  // Obvious Timer state (fast & tactile)
-  const [track, setTrack] = useState<string>(TRACK_PRESETS[0].name);
+  // Flexible additive/subtractive Timer builder (works for anything, not just Deep Work!)
+  const [track, setTrack] = useState<string>("Timer");
   const [objective, setObjective] = useState<string>("");
-  const [plannedMin, setPlannedMin] = useState<number>(TRACK_PRESETS[0].defaultMin);
-  const [customDurOpen, setCustomDurOpen] = useState<boolean>(false);
-  const [customHours, setCustomHours] = useState<number>(1);
-  const [customMins, setCustomMins] = useState<number>(30);
-  const [breakMin, setBreakMin] = useState<number>(10);
+  const [plannedMin, setPlannedMin] = useState<number>(25);
+  const [breakMin, setBreakMin] = useState<number>(5);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
   // Plan Tab: Hideable sections, To-Do, Customizable Weekly Goals, Clearable Recent Blocks
@@ -279,15 +278,21 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
   const goals = snapshot.customGoals ?? [];
   const todos = snapshot.todos ?? [];
 
-  const effectivePreviewMin = customDurOpen
-    ? Math.max(1, Math.min(360, customHours * 60 + customMins))
-    : plannedMin;
+  const effectivePreviewMin = Math.max(1, Math.min(360, plannedMin));
+
+  function adjustPlanned(delta: number) {
+    setPlannedMin((prev) => Math.max(1, Math.min(360, prev + delta)));
+  }
+
+  function adjustBreak(delta: number) {
+    setBreakMin((prev) => Math.max(0, Math.min(60, prev + delta)));
+  }
 
   function handleStartBlock(e?: React.FormEvent) {
     if (e) e.preventDefault();
     postHost({
       type: "studyStart",
-      track,
+      track: track.trim() || "Timer",
       objective: objective.trim(),
       plannedMin: effectivePreviewMin,
       breakMin,
@@ -333,11 +338,11 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
     progressPct = Math.min(100, Math.max(0, (elapsedInPhase / totalPhaseSec) * 100));
     const netMin = Math.floor(active.elapsedNetSec / 60);
     if (active.paused) {
-      phaseLabel = active.phase === "break" ? "Paused · Break" : `Paused · Net ${formatDurationShort(netMin)}`;
+      phaseLabel = active.phase === "break" ? "Paused · Break" : `Paused · ${formatDurationShort(netMin)}`;
     } else if (active.phase === "break") {
-      phaseLabel = `Break · Net ${formatDurationShort(netMin)}`;
+      phaseLabel = `Break · ${formatDurationShort(netMin)}`;
     } else {
-      phaseLabel = `Focusing · Net ${formatDurationShort(netMin)}`;
+      phaseLabel = `Running · ${formatDurationShort(netMin)}`;
     }
   }
 
@@ -359,14 +364,14 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
         </div>
       </div>
 
-      {/* 2 Clean Sub-Views: Timer (Obvious) vs Plan (Goals · To-Do · History) — Zero Alarm Bloat! */}
+      {/* 2 Clean Sub-Views: Timer (Obvious) vs Plan & To-Do */}
       <div className="seg-mini cols-2">
         <button
           type="button"
           className={subView === "timer" ? "active" : ""}
           onClick={() => setSubView("timer")}
         >
-          Focus Timer
+          Timer
         </button>
         <button
           type="button"
@@ -377,91 +382,90 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
         </button>
       </div>
 
-      {/* SUB-VIEW 1: OBVIOUS TIMER */}
+      {/* SUB-VIEW 1: GENERAL-PURPOSE ADDITIVE TIMER */}
       {subView === "timer" && !active && (
         <form className="well focus-hero-well" onSubmit={handleStartBlock}>
-          {/* OBVIOUS: Big crisp duration display + 1-tap presets + 1 Emerald CTA */}
           <div className="focus-hero-top">
-            <span className="focus-hero-track">{track}</span>
-            <span className="well-meta">{breakMin > 0 ? `+ ${breakMin}m break` : "No break"}</span>
+            <span className="focus-hero-track">{track.trim() || "Timer"}</span>
+            <div className="pill-wrap compact-gap">
+              <button
+                type="button"
+                className="gpill xs"
+                onClick={() => setPlannedMin(1)}
+                title="Reset to 1m so you can stack exact minutes"
+              >
+                1m
+              </button>
+              <button
+                type="button"
+                className="gpill xs"
+                onClick={() => setPlannedMin(25)}
+                title="Reset to 25m"
+              >
+                Reset
+              </button>
+            </div>
           </div>
 
           <div className="focus-clock idle">{formatDurationShort(effectivePreviewMin)}</div>
 
-          {!customDurOpen ? (
-            <div className="seg-mini cols-5">
-              {DURATION_OPTIONS.map((opt) => (
+          {/* Additive time builder: tap to stack any combination (+1m, +2m, +5m, +10m, +35m, +1h) */}
+          <div className="timer-step-grid cols-6">
+            {ADD_MIN_STEPS.map((s) => (
+              <button
+                key={s.label}
+                type="button"
+                className="gpill xs"
+                onClick={() => adjustPlanned(s.delta)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="timer-sub-row">
+            <div className="pill-wrap compact-gap">
+              {SUB_MIN_STEPS.map((s) => (
                 <button
-                  key={opt.min}
+                  key={s.label}
                   type="button"
-                  className={plannedMin === opt.min ? "active" : ""}
-                  onClick={() => setPlannedMin(opt.min)}
+                  className="gpill xs"
+                  disabled={plannedMin <= 1}
+                  onClick={() => adjustPlanned(s.delta)}
                 >
-                  {opt.label}
+                  {s.label}
                 </button>
               ))}
             </div>
-          ) : (
-            <div className="custom-dur-row">
-              <div className="custom-dur-unit">
-                <input
-                  type="number"
-                  min={0}
-                  max={6}
-                  className="focus-input"
-                  value={customHours}
-                  onChange={(e) => setCustomHours(Math.max(0, Math.min(6, Number(e.target.value) || 0)))}
-                />
-                <span>hr</span>
-              </div>
-              <div className="custom-dur-unit">
-                <input
-                  type="number"
-                  min={0}
-                  max={59}
-                  className="focus-input"
-                  value={customMins}
-                  onChange={(e) => setCustomMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))}
-                />
-                <span>min</span>
-              </div>
+            <div className="timer-exact-wrap">
+              <input
+                type="number"
+                min={1}
+                max={360}
+                className="timer-exact-input"
+                value={plannedMin}
+                onChange={(e) => setPlannedMin(Math.max(1, Math.min(360, Number(e.target.value) || 1)))}
+                title="Exact minutes (1-360)"
+              />
+              <span className="well-meta">min</span>
             </div>
-          )}
-
-          {/* IMPORTANT: Compact track chips */}
-          <div className="pill-wrap compact-gap">
-            {TRACK_PRESETS.map((preset) => (
-              <button
-                key={preset.name}
-                type="button"
-                className={`gpill xs ${track === preset.name ? "active" : ""}`}
-                onClick={() => {
-                  setTrack(preset.name);
-                  setPlannedMin(preset.defaultMin);
-                  setCustomDurOpen(false);
-                }}
-              >
-                {preset.name}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`gpill xs ${customDurOpen ? "active" : ""}`}
-              onClick={() => {
-                setCustomDurOpen((v) => {
-                  if (!v) {
-                    setCustomHours(Math.floor(plannedMin / 60));
-                    setCustomMins(plannedMin % 60);
-                  }
-                  return !v;
-                });
-              }}
-            >
-              Custom
-            </button>
           </div>
 
-          {/* UNIMPORTANT: Collapsed Objective & Break fine-tuning */}
+          {/* Break adjustment row: easily add, subtract, or turn off */}
+          <div className="timer-break-bar">
+            <span className="well-meta">Break · <strong>{breakMin > 0 ? `${breakMin}m` : "Off"}</strong></span>
+            <div className="pill-wrap compact-gap">
+              <button type="button" className="gpill xs" disabled={breakMin <= 0} onClick={() => adjustBreak(-5)}>-5</button>
+              <button type="button" className="gpill xs" disabled={breakMin <= 0} onClick={() => adjustBreak(-1)}>-1</button>
+              <button type="button" className="gpill xs" disabled={breakMin >= 60} onClick={() => adjustBreak(1)}>+1</button>
+              <button type="button" className="gpill xs" disabled={breakMin >= 60} onClick={() => adjustBreak(5)}>+5</button>
+              {breakMin > 0 && (
+                <button type="button" className="gpill xs" onClick={() => setBreakMin(0)}>Off</button>
+              )}
+            </div>
+          </div>
+
+          {/* UNIMPORTANT: Collapsed optional label & note */}
           <div className="persona-disclosure">
             <button
               type="button"
@@ -470,7 +474,7 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
               aria-expanded={detailsOpen}
             >
               <span className="persona-kicker">
-                {objective.trim() ? `Goal: ${objective.trim()}` : "Optional: objective & break"}
+                {objective.trim() ? `Note: ${objective.trim()}` : "Optional: label & note"}
               </span>
               <span className={`persona-chev ${detailsOpen ? "open" : ""}`}>
                 <StudioIcon.Chevron />
@@ -478,31 +482,38 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
             </button>
             {detailsOpen && (
               <div className="persona-drawer">
+                <div className="pill-wrap compact-gap">
+                  {LABEL_PRESETS.map((lbl) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      className={`gpill xs ${track === lbl ? "active" : ""}`}
+                      onClick={() => setTrack(lbl)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  className="focus-input"
+                  value={track}
+                  onChange={(e) => setTrack(e.target.value.slice(0, 28))}
+                  placeholder="Timer label (e.g. Timer, Study, Laundry...)"
+                />
                 <input
                   type="text"
                   className="focus-input"
                   value={objective}
                   onChange={(e) => setObjective(e.target.value)}
-                  placeholder="One clear objective for this block..."
+                  placeholder="Optional note..."
                 />
-                <div className="seg-mini cols-4">
-                  {BREAK_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.min}
-                      type="button"
-                      className={breakMin === opt.min ? "active" : ""}
-                      onClick={() => setBreakMin(opt.min)}
-                    >
-                      {opt.label === "Off" ? "No brk" : `${opt.label} brk`}
-                    </button>
-                  ))}
-                </div>
               </div>
             )}
           </div>
 
           <button type="submit" className="gpill emerald focus-cta">
-            Start {formatDurationShort(effectivePreviewMin)} Focus
+            Start {formatDurationShort(effectivePreviewMin)} Timer
           </button>
         </form>
       )}
@@ -526,6 +537,21 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
             />
           </div>
 
+          {/* Live +/- adjustment while timer or break is running! */}
+          <div className="timer-step-grid cols-5">
+            {LIVE_ADJUST_STEPS.map((s) => (
+              <button
+                key={s.label}
+                type="button"
+                className="gpill xs"
+                onClick={() => postHost({ type: "studyAdjust", deltaMin: s.delta })}
+                title={`${s.label} on active ${active.phase === "break" ? "break" : "timer"}`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
           <div className="focus-session-meta">
             <strong>{active.track}</strong>
             {active.objective && <span>{active.objective}</span>}
@@ -546,7 +572,7 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
                 className="gpill sm emerald"
                 onClick={() => postHost({ type: "studyFinish", cancelled: false })}
               >
-                Finish &amp; Log
+                Done
               </button>
             ) : (
               <button

@@ -32,6 +32,8 @@ final class WindowBehaviorEngine {
     var onDodgeReaction: (() -> Void)?
     var onPortalFx: ((_ phase: String) -> Void)?
     var onHoverChanged: ((_ hovered: Bool) -> Void)?
+    var hasLeftTimer: Bool = false
+    var leftTimerInset: CGFloat = 172
 
     private struct GlideAnim {
         let from: NSPoint
@@ -220,15 +222,16 @@ final class WindowBehaviorEngine {
     func computeNotchOrigin(for petFrame: NSRect, on screen: NSScreen? = NSScreen.main) -> NSPoint {
         guard let sc = screen ?? NSScreen.screens.first else { return petFrame.origin }
         let visible = sc.visibleFrame
+        let inset: CGFloat = hasLeftTimer ? leftTimerInset : 0
         let desiredX: CGFloat
         if #available(macOS 12.0, *), let rightArea = sc.auxiliaryTopRightArea, rightArea.width > 0 {
-            // Right next to the MacBook notch on the right flank (zero overlap with app menu items or traffic lights!)
-            desiredX = rightArea.minX + 6
+            // Keep Visi's avatar right next to the MacBook notch; if left timer is active, it extends cleanly leftward!
+            desiredX = rightArea.minX + 6 - inset
         } else {
-            // Non-notched display: neat top-center-right spot clear of app toolbars
+            // Non-notched display: neat top-right spot clear of app toolbars
             desiredX = visible.maxX - petFrame.width - 18
         }
-        // Align Visi's crown cleanly right below the macOS menu bar (32pt invisible headroom sits safely in bar area)
+        // Align Visi's crown cleanly right below the macOS menu bar (30pt invisible headroom sits safely in bar area)
         let desiredY = visible.maxY - petFrame.height + 30
         let clampedX = max(visible.minX + 12, min(desiredX, visible.maxX - petFrame.width - 12))
         return NSPoint(x: clampedX, y: desiredY)
@@ -374,14 +377,24 @@ final class WindowBehaviorEngine {
 
     private func updateMousePassthrough(frame: NSRect, mouse: NSPoint, paused: Bool) {
         // While dragging or GlassPanel is open, always accept mouse events cleanly
-        // Circular Silhouette Hit-Test + Top Pill + Bottom Pomodoro Bar hit-rect
-        let avatarSize = max(60, frame.width - 28)
-        let bodyCenter = NSPoint(x: frame.midX, y: frame.maxY - 38 - avatarSize * 0.5)
+        // Circular Silhouette Hit-Test + Top Pill + Timer Bar (Left when perched/notch, Below otherwise)
+        let leftInset: CGFloat = hasLeftTimer ? leftTimerInset : 0
+        let avatarSlotWidth = max(60, frame.width - leftInset)
+        let avatarSize = max(60, avatarSlotWidth - 28)
+        let bodyCenter = NSPoint(
+            x: frame.minX + leftInset + avatarSlotWidth * 0.5,
+            y: frame.maxY - 38 - avatarSize * 0.5
+        )
         let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
         let inBody = dist <= avatarSize * 0.48
-        let inTopBar = abs(mouse.x - frame.midX) <= 74 && mouse.y >= frame.maxY - 36 && mouse.y <= frame.maxY
-        let inBottomBar = abs(mouse.x - frame.midX) <= 92 && mouse.y >= frame.minY && mouse.y <= frame.minY + 62
-        let isHovering = inBody || inTopBar || inBottomBar
+        let inTopBar = abs(mouse.x - bodyCenter.x) <= 74 && mouse.y >= frame.maxY - 36 && mouse.y <= frame.maxY
+        let inTimerBar: Bool
+        if hasLeftTimer {
+            inTimerBar = mouse.x >= frame.minX && mouse.x <= frame.minX + leftInset + 10 && abs(mouse.y - bodyCenter.y) <= 38
+        } else {
+            inTimerBar = abs(mouse.x - bodyCenter.x) <= 92 && mouse.y >= frame.minY && mouse.y <= frame.minY + 62
+        }
+        let isHovering = inBody || inTopBar || inTimerBar
         if isHovering != lastHovered {
             lastHovered = isHovering
             onHoverChanged?(isHovering)
@@ -431,8 +444,13 @@ final class WindowBehaviorEngine {
 
         if paused && currentAlpha >= 0.995 { return }
 
-        let avatarSize = max(60, frame.width - 28)
-        let bodyCenter = NSPoint(x: frame.midX, y: frame.minY + 10 + avatarSize * 0.5)
+        let leftInset: CGFloat = hasLeftTimer ? leftTimerInset : 0
+        let avatarSlotWidth = max(60, frame.width - leftInset)
+        let avatarSize = max(60, avatarSlotWidth - 28)
+        let bodyCenter = NSPoint(
+            x: frame.minX + leftInset + avatarSlotWidth * 0.5,
+            y: frame.maxY - 38 - avatarSize * 0.5
+        )
         let distToCenter = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
         let hoverRadius = avatarSize * 0.56
 

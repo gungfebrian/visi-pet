@@ -428,6 +428,7 @@ export function PetStage() {
   const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
   const [petHovered, setPetHovered] = useState(false);
+  const [timerPlacement, setTimerPlacement] = useState<"left" | "below">("left");
   const [sttListening, setSttListening] = useState(false);
   const [sttText, setSttText] = useState("");
   const [sttLevel, setSttLevel] = useState(0);
@@ -732,6 +733,9 @@ export function PetStage() {
         if (typeof cmd.hovered === "boolean") {
           setPetHovered(cmd.hovered);
         }
+        if (cmd.timerPlacement === "left" || cmd.timerPlacement === "below") {
+          setTimerPlacement(cmd.timerPlacement);
+        }
 
         if (typeof cmd.auraHueDeg === "number") {
           setAuraHueDeg(cmd.auraHueDeg);
@@ -947,13 +951,14 @@ export function PetStage() {
       : 0;
 
   const hasBottomHud = Boolean(studyBar);
+  const isSideTimer = Boolean(studyBar && timerPlacement === "left");
   const topThinkingLabel = !sttListening && thinkingBar ? thinkingBar : null;
   const topPillLabel = !sttListening && !topThinkingLabel && pill ? pill : null;
   const isLongCaption = sttText.length > 14;
 
   return (
     <div
-      className={`stage-shell ${hasBottomHud ? "has-timer" : ""} ${petHovered ? "is-hovered" : ""}`}
+      className={`stage-shell ${hasBottomHud ? (isSideTimer ? "has-timer-left" : "has-timer") : ""} ${petHovered ? "is-hovered" : ""}`}
       onPointerEnter={() => setPetHovered(true)}
       onPointerLeave={() => setPetHovered(false)}
     >
@@ -1052,7 +1057,7 @@ export function PetStage() {
       </div>
       {studyBar && (
         <div
-          className={`study-dock-below ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
+          className={`study-dock-below ${isSideTimer ? "is-side-left" : ""} ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
@@ -1060,7 +1065,7 @@ export function PetStage() {
           }}
           role="button"
           tabIndex={0}
-          title={`${studyBar.track} (${formatTotalBadge(studyBar.totalSec)}) — hover untuk detail, klik untuk Focus Studio`}
+          title={`${studyBar.track} (${formatTotalBadge(studyBar.totalSec)}) — hover untuk detail, klik untuk Timer`}
         >
           <span className="study-dock-row">
             <span className="study-dock-label">
@@ -1101,9 +1106,9 @@ export function PetStage() {
                   e.stopPropagation();
                   postHost({ type: "openFocus" });
                 }}
-                title="Open Focus Studio"
+                title="Open Timer"
               >
-                Focus
+                Timer
               </button>
             </span>
           </span>

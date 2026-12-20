@@ -594,7 +594,7 @@ export function GlassPanelApp() {
       {
         id: "welcome",
         role: "assistant",
-        text: `Halo Gung, aku ${bootName}. ${vLbl} untuk Voice Command di background (tanpa buka chat), ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, ⌃⌥F Focus Studio.`,
+        text: `Halo Gung, aku ${bootName}. ${vLbl} untuk Voice Command di background (tanpa buka chat), ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, ⌃⌥F Timer.`,
       },
     ];
   });
@@ -2105,7 +2105,7 @@ export function GlassPanelApp() {
         {(
           [
             ["chat", "Chat", Icon.Chat, null],
-            ["focus", study.active ? formatClock(study.active.remainingSec) : "Focus", Icon.Timer, null],
+            ["focus", study.active ? formatClock(study.active.remainingSec) : "Timer", Icon.Timer, null],
             ["tasks", "Tasks", Icon.Tasks, activeTaskCount > 0 ? String(activeTaskCount) : null],
             ["studio", "Studio", Icon.Gear, null],
           ] as const
@@ -2256,10 +2256,10 @@ export function GlassPanelApp() {
                 }}
               >
                 <div className="task-card-top">
-                  <span className="task-title">Focus · {study.active.track}</span>
+                  <span className="task-title">Timer · {study.active.track}</span>
                   <span className="task-badge">{study.active.paused ? "Paused" : formatClock(study.active.remainingSec)}</span>
                 </div>
-                <span className="task-detail">Active study timer (click to open Focus Studio)</span>
+                <span className="task-detail">Active timer (click to open Timer)</span>
               </div>
             )}
             {tasks.length === 0 && !study.active ? (
@@ -2330,7 +2330,7 @@ export function GlassPanelApp() {
               <div className="well-head">
                 <span className="well-title">Open To-Dos ({study.todos.filter((t) => !t.done).length})</span>
                 <button type="button" className="gpill xs" onClick={() => setTab("focus")}>
-                  Focus Studio
+                  Timer
                 </button>
               </div>
               <div className="task-list">
@@ -3824,7 +3824,7 @@ export function GlassPanelApp() {
                         ))}
                       </div>
                     </div>
-                    <span className="well-meta">Cancel Voice: ` · Stop Task: ⌃⌥X · Mute: ⌃⌥S · Focus: ⌃⌥F</span>
+                    <span className="well-meta">Cancel Voice: ` · Stop Task: ⌃⌥X · Mute: ⌃⌥S · Timer: ⌃⌥F</span>
                     {fnNeedsAccess && (
                       <div className="perm-row">
                         <span className="perm-state">Fn+Space / Fn+Tab butuh izin Accessibility</span>

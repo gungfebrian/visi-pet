@@ -43,7 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var userPetSize: CGFloat = 180
     private var petSize: CGFloat = 180
     private var hasActiveStudyBar = false
+    private var lastSideTimerLayout = false
+    private let sideTimerWidth: CGFloat = 172
     private var hasBottomHud: Bool { hasActiveStudyBar }
+    private var isSideTimerLayout: Bool {
+        hasActiveStudyBar && (behaviorEngine.config.moveMode == "perch" || behaviorEngine.config.moveMode == "notch")
+    }
     private var isGlassOpen = false
     private var isSnoozed = false
     private var isDragging = false
@@ -611,26 +616,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func petWindowSize() -> NSSize {
         // Exact 1:1 match with pet.css padding:
-        //   Idle (and Thinking — thinking pill lives cleanly ON TOP of Visi's head!): 38px crown + 10px bottom, 14px sides!
-        //   Active Focus Timer only: adds +38px bottom dock clearance & min width 182px!
+        //   - Perched/Notch + Timer active: places timer to the LEFT of Visi (zero downward overhang over window!)
+        //   - Pinned/Roam + Timer active: places timer cleanly BELOW Visi (+50px bottom clearance)
+        //   - No active timer: compact 38px crown + 10px bottom, 14px sides
+        if isSideTimerLayout {
+            return NSSize(width: petSize + 28 + sideTimerWidth, height: petSize + 48)
+        }
         if hasBottomHud {
             return NSSize(width: max(petSize + 28, 186), height: petSize + 98)
         }
         return NSSize(width: petSize + 28, height: petSize + 48)
     }
 
-    private func syncPetFrameForBottomHud(studyActive: Bool? = nil) {
-        let prev = hasBottomHud
+    private func syncPetFrameForBottomHud(studyActive: Bool? = nil, force: Bool = false) {
+        let prevHud = hasBottomHud
+        let prevSide = lastSideTimerLayout
         if let s = studyActive { hasActiveStudyBar = s }
-        guard hasBottomHud != prev else { return }
+        let nextSide = isSideTimerLayout
+        behaviorEngine.hasLeftTimer = nextSide
+        behaviorEngine.leftTimerInset = sideTimerWidth
+        sendPetCommand(["timerPlacement": nextSide ? "left" : "below"])
+        guard force || hasBottomHud != prevHud || nextSide != prevSide else { return }
+        lastSideTimerLayout = nextSide
+
         let old = petPanel.frame
         let nextSize = petWindowSize()
-        // Keep Visi's top/head pinned in place while the sleek bottom HUD Dock opens or closes smoothly!
-        let nextOrigin = NSPoint(
-            x: old.midX - nextSize.width * 0.5,
-            y: old.maxY - nextSize.height
-        )
-        petPanel.setFrame(NSRect(origin: nextOrigin, size: nextSize), display: true, animate: false)
+        // Keep Visi's avatar pinned in place: anchor right edge when expanding/collapsing left side timer!
+        var nextX: CGFloat
+        if nextSide || prevSide {
+            nextX = old.maxX - nextSize.width
+        } else {
+            nextX = old.midX - nextSize.width * 0.5
+        }
+        let nextY = old.maxY - nextSize.height
+        if let vis = (petPanel.screen ?? NSScreen.main)?.visibleFrame {
+            nextX = max(vis.minX + 8, min(nextX, vis.maxX - nextSize.width - 8))
+        }
+        petPanel.setFrame(NSRect(origin: NSPoint(x: nextX, y: nextY), size: nextSize), display: true, animate: false)
         if isGlassOpen { positionGlassNearPet() }
     }
 
@@ -992,15 +1014,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     self.studyStatusMenuItem?.title = "Study: Paused · \(track) (\(clk))"
                     self.statusItem?.button?.title = " \(clk)"
                 } else if phase == "break" {
-                    self.studyStatusMenuItem?.title = "Study: Break (\(clk))"
+                    self.studyStatusMenuItem?.title = "Timer: Break (\(clk))"
                     self.statusItem?.button?.title = " Break \(clk)"
                 } else {
-                    self.studyStatusMenuItem?.title = "Study: \(track) (\(clk))"
+                    self.studyStatusMenuItem?.title = "Timer: \(track) (\(clk))"
                     self.statusItem?.button?.title = " \(clk)"
                 }
             } else {
                 let todayNet = (snap["todayNetMin"] as? Int) ?? 0
-                self.studyStatusMenuItem?.title = todayNet > 0 ? "Study: \(todayNet)m today" : "Study: Ready"
+                self.studyStatusMenuItem?.title = todayNet > 0 ? "Timer: \(todayNet)m today" : "Timer: Ready"
                 self.statusItem?.button?.title = ""
             }
         }
@@ -1373,6 +1395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 petPanel.level = lvl
                 glassPanel.level = next.alwaysOnTop ? .floating : .normal
                 behaviorEngine.applyConfig(next)
+                syncPetFrameForBottomHud(force: next.moveMode != prevMove)
                 syncGazeTimer()
                 sendPetCommand(["gazeMode": next.gazeMode, "appAdaptive": next.appAdaptive])
             }
@@ -1455,15 +1478,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 sendGlassEvent(["type": "studyState", "snapshot": snap])
             }
         case "studyStart":
-            let track = (body["track"] as? String) ?? "Deep Work"
+            let track = (body["track"] as? String) ?? "Timer"
             let objective = (body["objective"] as? String) ?? ""
-            let plannedMin = max(1, min(360, intVal(body["plannedMin"]) ?? intVal(body["minutes"]) ?? 50))
-            let breakMin = max(0, min(60, intVal(body["breakMin"]) ?? 10))
+            let plannedMin = max(1, min(360, intVal(body["plannedMin"]) ?? intVal(body["minutes"]) ?? 25))
+            let breakMin = max(0, min(60, intVal(body["breakMin"]) ?? 5))
             studyEngine.startBlock(track: track, objective: objective, plannedMin: plannedMin, breakMin: breakMin)
             let durLabel = plannedMin >= 60
                 ? (plannedMin % 60 == 0 ? "\(plannedMin / 60)h" : "\(plannedMin / 60)h \(plannedMin % 60)m")
                 : "\(plannedMin)m"
             sendPetCommand(["activity": "working", "feeling": "calm", "pill": "\(track) · \(durLabel)", "pillDuration": 3000])
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
+            }
+        case "studyAdjust":
+            let delta = intVal(body["deltaMin"]) ?? 0
+            if delta != 0 {
+                studyEngine.adjustActive(deltaMin: delta)
+            }
             if let id = body["id"] as? String {
                 resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
             }
@@ -2210,11 +2241,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         muteVoiceMenuItem = muteItem
         menu.addItem(muteItem)
         menu.addItem(withTitle: "Stop Running Task (⌃⌥X)", action: #selector(cancelBackgroundMenu), keyEquivalent: "")
-        menu.addItem(withTitle: "Focus Studio (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
-        studyStatusMenuItem = NSMenuItem(title: "Study: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
+        menu.addItem(withTitle: "Timer (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
+        studyStatusMenuItem = NSMenuItem(title: "Timer: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
         menu.addItem(studyStatusMenuItem)
         menu.addItem(withTitle: "Check Usage", action: #selector(openUsageMenu), keyEquivalent: "")
-        menu.addItem(withTitle: "Focus 25m", action: #selector(startFocusMenu), keyEquivalent: "")
+        menu.addItem(withTitle: "Quick Timer 25m", action: #selector(startFocusMenu), keyEquivalent: "")
         snoozeItem = NSMenuItem(title: "Snooze / Stealth", action: #selector(toggleSnooze), keyEquivalent: "")
         menu.addItem(snoozeItem)
         menu.addItem(.separator())
