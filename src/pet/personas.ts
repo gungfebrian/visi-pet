@@ -1,17 +1,22 @@
 export type VoiceFxType = "none" | "rocky-clone" | "rocky" | "jarvis" | "tars" | "baymax";
+export type VoiceLang = "id" | "en";
 
 export type VoicePersona = {
   id: string;
   name: string;
   source: string;
   tagline: string;
+  supportedLangs: VoiceLang[];
   voiceFx: VoiceFxType;
-  omniInstruct: string;
+  omniInstruct: string; // Official k2-fsa/OmniVoice comma-separated speaker attributes!
   appleVoice?: string;
+  appleVoiceId?: string;
+  appleVoiceEn?: string;
   appleRateWpm?: number;
   openaiVoice?: string;
   refAudioPath?: string;
   refAudioName?: string;
+  refAudioLang?: VoiceLang;
   refText?: string;
   promptStyle: string;
   sampleLineId: string;
@@ -23,11 +28,14 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "visi",
     name: "Visi",
-    source: "Default",
+    source: "Default · ID & EN",
     tagline: "Natural, warm & chill everyday companion",
+    supportedLangs: ["id", "en"],
     voiceFx: "none",
-    omniInstruct: "warm natural conversational voice, relaxed and clear",
+    omniInstruct: "female, young adult, moderate pitch",
     appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Samantha",
     appleRateWpm: 185,
     openaiVoice: "coral",
     promptStyle:
@@ -39,49 +47,58 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "rocky",
     name: "Rocky",
-    source: "Project Hail Mary · Natural",
-    tagline: "Cloned Rocky voice · warm, natural engineer buddy",
+    source: "Project Hail Mary · EN Clone",
+    tagline: "James Ortiz voice clone (English native)",
+    supportedLangs: ["en"],
     voiceFx: "rocky-clone",
-    omniInstruct: "warm expressive friendly voice with natural conversational cadence",
+    omniInstruct: "male, young adult, moderate pitch",
     appleVoice: "Daniel",
+    appleVoiceEn: "Daniel",
     appleRateWpm: 186,
     openaiVoice: "verse",
     refAudioPath: "builtin:rocky-james",
-    refAudioName: "RockyVoice-James.wav (OSS)",
+    refAudioName: "RockyVoice-James.wav (EN)",
+    refAudioLang: "en",
+    refText:
+      "Amaze, amaze, amaze! Good, proud. I am scary space monster. You are leaky space blob. Fist my bump.",
     promptStyle:
       "Have the warm, curious, loyal engineer-buddy spirit of Rocky from Project Hail Mary, but ALWAYS talk naturally and comfortably so it is fun to chat with. " +
-      "Keep sentences clear, direct, and genuinely conversational in whatever language Gung uses (casual Indonesian or natural English). " +
-      "DO NOT force broken grammar, DO NOT spam repeated words, and DO NOT tack catchphrases onto every reply. " +
-      "Only let a tiny subtle Rocky flavor slip in naturally on rare fitting moments (like an occasional warm 'amaze' or playful word repeat when genuinely excited, never forced).",
-    sampleLineId: "Halo Gung, Rocky di sini. Lagi ngerjain apa sekarang? Santai aja, kita obrolin pelan-pelan.",
-    sampleLineEn: "Hey Gung, Rocky here. What are we working on today? Take it easy, we will figure it out together.",
+      "Keep sentences clear, direct, and genuinely conversational. " +
+      "DO NOT force broken grammar, DO NOT spam repeated words, and DO NOT tack catchphrases onto every reply.",
+    sampleLineId: "Hey Gung, Rocky here. What are we working on today?",
+    sampleLineEn: "Hey Gung, Rocky here. What are we working on today? We will figure it out together.",
     builtin: true,
   },
   {
     id: "rocky-chords",
     name: "Rocky Chords",
-    source: "lahirumaramba/rocky · Eridian Synth",
-    tagline: "Subtle musical Eridian chord undertone",
+    source: "Eridian Synth · EN",
+    tagline: "Subtle musical Eridian chord undertone (English)",
+    supportedLangs: ["en"],
     voiceFx: "rocky",
-    omniInstruct: "warm friendly voice with natural expressive rhythm",
+    omniInstruct: "male, young adult, moderate pitch",
     appleVoice: "Daniel",
+    appleVoiceEn: "Daniel",
     appleRateWpm: 188,
     openaiVoice: "verse",
     promptStyle:
       "Talk naturally and warmly like a curious, supportive engineer friend inspired by Rocky. " +
-      "Stay conversational in Gung's language; keep sentences direct and helpful without forcing gimmicks or spamming catchphrases.",
-    sampleLineId: "Halo Gung, mode Rocky Chords aktif. Suaranya sekarang lebih santai dan enak diajak ngobrol.",
+      "Stay conversational; keep sentences direct and helpful without forcing gimmicks.",
+    sampleLineId: "Hey Gung, Rocky Chords mode is ready.",
     sampleLineEn: "Hey Gung, Rocky Chords mode is on. Relaxed, clear, and easy to chat with.",
     builtin: true,
   },
   {
     id: "jarvis",
     name: "J.A.R.V.I.S.",
-    source: "Calm Architect",
+    source: "Calm Architect · ID & EN",
     tagline: "Composed, articulate & understated",
+    supportedLangs: ["id", "en"],
     voiceFx: "jarvis",
-    omniInstruct: "calm articulate composed voice, natural and smooth",
-    appleVoice: "Daniel",
+    omniInstruct: "male, middle-aged, calm, low pitch",
+    appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Daniel",
     appleRateWpm: 180,
     openaiVoice: "ash",
     promptStyle:
@@ -94,11 +111,14 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "tars",
     name: "T.A.R.S.",
-    source: "Interstellar · Subtle",
+    source: "Interstellar · ID & EN",
     tagline: "Direct, grounded & lightly dry wit",
+    supportedLangs: ["id", "en"],
     voiceFx: "tars",
-    omniInstruct: "calm grounded voice with dry natural warmth",
-    appleVoice: "Daniel",
+    omniInstruct: "male, middle-aged, deep, low pitch",
+    appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Daniel",
     appleRateWpm: 178,
     openaiVoice: "echo",
     promptStyle:
@@ -111,12 +131,15 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "baymax",
     name: "Baymax",
-    source: "Care & Focus",
+    source: "Care & Focus · ID & EN",
     tagline: "Soft, calm & genuinely reassuring",
+    supportedLangs: ["id", "en"],
     voiceFx: "baymax",
-    omniInstruct: "soft gentle warm calm voice, natural soothing pace",
-    appleVoice: "Samantha",
-    appleRateWpm: 168,
+    omniInstruct: "male, young adult, gentle, low pitch",
+    appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Samantha",
+    appleRateWpm: 170,
     openaiVoice: "sage",
     promptStyle:
       "Be gentle, calm, and reassuring without sounding robotic. " +
@@ -128,11 +151,14 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "coach",
     name: "Coach",
-    source: "Study & Interview",
+    source: "Study & Mentor · ID & EN",
     tagline: "Clear, practical & focused",
+    supportedLangs: ["id", "en"],
     voiceFx: "none",
-    omniInstruct: "clear confident natural mentor voice",
+    omniInstruct: "male, young adult, clear, moderate pitch",
     appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Daniel",
     appleRateWpm: 190,
     openaiVoice: "nova",
     promptStyle:
@@ -142,6 +168,24 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
     builtin: true,
   },
 ];
+
+export function personaSupportsLang(persona: VoicePersona, lang: VoiceLang): boolean {
+  const langs = Array.isArray(persona.supportedLangs) && persona.supportedLangs.length > 0
+    ? persona.supportedLangs
+    : persona.refAudioLang
+      ? [persona.refAudioLang]
+      : (["id", "en"] as VoiceLang[]);
+  return langs.includes(lang);
+}
+
+export function resolveAppleVoiceForLang(persona: VoicePersona, lang: VoiceLang, fallbackUserVoice: string): string {
+  if (lang === "id") {
+    // Only Indonesian-capable Apple voice on macOS is Damayanti — never feed ID text to Daniel/Samantha!
+    return persona.appleVoiceId || "Damayanti";
+  }
+  const userIsIdOnly = fallbackUserVoice.toLowerCase().includes("damayanti");
+  return persona.appleVoiceEn || (!userIsIdOnly && fallbackUserVoice ? fallbackUserVoice : "Samantha");
+}
 
 const CUSTOM_PERSONAS_KEY = "visipet_v4_custom_personas";
 
@@ -198,13 +242,17 @@ export function parseImportedPersonaJson(raw: string): VoicePersona | null {
       name: name.slice(0, 32),
       source: typeof obj.source === "string" && obj.source.trim() ? obj.source.trim().slice(0, 32) : "Imported",
       tagline: typeof obj.tagline === "string" && obj.tagline.trim() ? obj.tagline.trim().slice(0, 64) : "Custom voice persona",
+      supportedLangs: Array.isArray(obj.supportedLangs) && obj.supportedLangs.length > 0
+        ? obj.supportedLangs.filter((x: unknown): x is VoiceLang => x === "id" || x === "en")
+        : ["id", "en"],
       voiceFx,
-      omniInstruct: typeof obj.omniInstruct === "string" ? obj.omniInstruct.trim() : "natural expressive voice",
+      omniInstruct: typeof obj.omniInstruct === "string" ? obj.omniInstruct.trim() : "female, young adult, moderate pitch",
       appleVoice: typeof obj.appleVoice === "string" ? obj.appleVoice.trim() : undefined,
       appleRateWpm: typeof obj.appleRateWpm === "number" ? obj.appleRateWpm : undefined,
       openaiVoice: typeof obj.openaiVoice === "string" ? obj.openaiVoice.trim() : undefined,
       refAudioPath: typeof obj.refAudioPath === "string" ? obj.refAudioPath.trim() : undefined,
       refAudioName: typeof obj.refAudioName === "string" ? obj.refAudioName.trim() : undefined,
+      refAudioLang: obj.refAudioLang === "id" || obj.refAudioLang === "en" ? obj.refAudioLang : undefined,
       refText: typeof obj.refText === "string" ? obj.refText.trim() : undefined,
       promptStyle:
         typeof obj.promptStyle === "string" && obj.promptStyle.trim()

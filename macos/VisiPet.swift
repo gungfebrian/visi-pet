@@ -65,9 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var fx: String = "none"
         var appleVoice: String = "Damayanti"
         var appleRateWpm: Int = 185
-        var omniInstruct: String = "warm friendly natural voice"
+        var omniInstruct: String = "female, young adult, moderate pitch"
         var refAudio: String = ""
         var refText: String = ""
+        var refLang: String = ""
         var language: String = "id"
         var openaiVoice: String = "coral"
         var openaiModel: String = "gpt-4o-mini-tts"
@@ -546,7 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 fx: fx,
                 volume: voicePrefs.volume
             )
-        } else if (eng == "piper" && local["piper"] == true) || (eng == "omnivoice" && local["omnivoice"] == true) {
+        } else if (eng == "piper" && local["piper"] == true && voicePrefs.language.lowercased().hasPrefix("id")) || (eng == "omnivoice" && local["omnivoice"] == true) {
             voiceEngine.speakLocalNeural(
                 engineName: eng,
                 text: trimmed,
@@ -555,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 fx: fx,
                 refAudio: voicePrefs.refAudio,
                 refText: voicePrefs.refText,
+                refLang: voicePrefs.refLang,
                 volume: voicePrefs.volume
             )
         } else {
@@ -563,7 +565,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voiceName: voicePrefs.appleVoice,
                 rateWpm: voicePrefs.appleRateWpm,
                 fx: fx,
-                volume: voicePrefs.volume
+                volume: voicePrefs.volume,
+                language: voicePrefs.language
             )
         }
     }
@@ -612,6 +615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     guard let self = self,
                           self.voicePrefs.agentVoiceCues,
                           !self.isSnoozed,
+                          !self.voiceEngine.isCurrentlySpeaking,
                           Date().timeIntervalSince(self.lastThinkingCueAt) >= 45.0 else { return }
                     self.lastThinkingCueAt = Date()
                     self.speakWithCurrentPrefs(self.formatAgentCue(kind: "thinking"))
@@ -621,6 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 self.stillThinkingTimer = nil
                 guard self.voicePrefs.agentVoiceCues,
                       !self.isSnoozed,
+                      !self.voiceEngine.isCurrentlySpeaking,
                       Date().timeIntervalSince(self.lastDoneCueAt) >= 12.0 else { return }
                 self.lastDoneCueAt = Date()
                 self.speakWithCurrentPrefs(self.formatAgentCue(kind: isError ? "error" : "done"))
@@ -1162,6 +1167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let i = body["omniInstruct"] as? String { voicePrefs.omniInstruct = i }
             if let ra = body["refAudio"] as? String { voicePrefs.refAudio = ra }
             if let rt = body["refText"] as? String { voicePrefs.refText = rt }
+            if let rl = body["refLang"] as? String { voicePrefs.refLang = rl }
             if let l = body["language"] as? String { voicePrefs.language = l }
             if let ov = body["openaiVoice"] as? String { voicePrefs.openaiVoice = ov }
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
@@ -1291,12 +1297,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let fx = (body["fx"] as? String) ?? "none"
             let refAudio = (body["refAudio"] as? String) ?? ""
             let refText = (body["refText"] as? String) ?? ""
+            let refLang = (body["refLang"] as? String) ?? ""
             let vol = (body["volume"] as? Double).map { Float(max(0.25, min(2.5, $0))) } ?? voicePrefs.volume
             if engineName == "openai" {
                 let apiKey = (body["apiKey"] as? String) ?? ""
                 let model = (body["model"] as? String) ?? "gpt-4o-mini-tts"
                 voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model, fx: fx, volume: vol)
-            } else if engineName == "piper" || engineName == "omnivoice" {
+            } else if (engineName == "piper" && language.lowercased().hasPrefix("id")) || engineName == "omnivoice" {
                 voiceEngine.speakLocalNeural(
                     engineName: engineName,
                     text: text,
@@ -1305,11 +1312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     fx: fx,
                     refAudio: refAudio,
                     refText: refText,
+                    refLang: refLang,
                     volume: vol
                 )
             } else {
                 let wpm = (body["rateWpm"] as? Int)
-                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm, fx: fx, volume: vol)
+                voiceEngine.speakApple(text: text, voiceName: voice, rateWpm: wpm, fx: fx, volume: vol, language: language)
             }
         case "pickVoiceAudio":
             let id = (body["id"] as? String) ?? ""
@@ -1888,7 +1896,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                                 volume: vol
                             )
                         } else {
-                            self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx, volume: vol)
+                            self?.voiceEngine.speakApple(text: speakText, voiceName: voiceName, rateWpm: nil, fx: fx, volume: vol, language: lang)
                         }
                     }
                 }

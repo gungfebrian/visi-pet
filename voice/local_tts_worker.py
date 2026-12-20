@@ -124,6 +124,12 @@ def synthesize_piper(text: str, out_path: str) -> None:
         wf.writeframes(pcm)
 
 
+ROCKY_BUILTIN_REF_TEXT = (
+    "Amaze, amaze, amaze! Good, proud. I am scary space monster. "
+    "You are leaky space blob. Fist my bump."
+)
+
+
 def synthesize_omnivoice(
     text: str,
     out_path: str,
@@ -131,6 +137,7 @@ def synthesize_omnivoice(
     instruct: str = "",
     ref_audio: str = "",
     ref_text: str = "",
+    ref_lang: str = "",
 ) -> None:
     global _omni_model
     import numpy as np
@@ -139,24 +146,33 @@ def synthesize_omnivoice(
         _omni_model = load_model(OMNIVOICE_DIR)
 
     lang = detect_speech_lang(text, language)
-    style = instruct.strip() if instruct and instruct.strip() else "natural warm friendly voice"
+    style = instruct.strip() if instruct and instruct.strip() else "female, young adult, moderate pitch"
     audio_parts = []
     sr = getattr(_omni_model, "sample_rate", 24000)
 
-    # Full 32 diffusion steps eliminates flow-matching background hiss completely (0.0000 floor!)
+    # Full 32 diffusion steps with official guidance_scale=2.0 eliminates hiss & artifacts cleanly
     gen_kwargs = {
         "text": text,
         "language": lang,
         "num_steps": 32,
-        "guidance_scale": 2.2,
+        "guidance_scale": 2.0,
     }
     resolved_ref = ref_audio
+    resolved_ref_text = (ref_text or "").strip()
+    resolved_ref_lang = (ref_lang or "").strip().lower()
     if resolved_ref == "builtin:rocky-james":
         resolved_ref = str(Path.home() / "Library/Application Support/VisiPet/voices/rocky-james.wav")
-    if resolved_ref and Path(resolved_ref).is_file():
+        if not resolved_ref_text:
+            resolved_ref_text = ROCKY_BUILTIN_REF_TEXT
+        resolved_ref_lang = "en"
+
+    # STRICT CAPABILITY & ALIGNMENT GUARD:
+    # 1) Never feed Indonesian text to an English voice clone (causes garble/overlap!).
+    # 2) MLX OmniVoice requires matching ref_text with ref_audio; without ref_text, use clean Voice Design instruct!
+    lang_matches_ref = (not resolved_ref_lang) or (resolved_ref_lang == lang)
+    if resolved_ref and Path(resolved_ref).is_file() and resolved_ref_text and lang_matches_ref:
         gen_kwargs["ref_audio"] = resolved_ref
-        if ref_text and ref_text.strip():
-            gen_kwargs["ref_text"] = ref_text.strip()
+        gen_kwargs["ref_text"] = resolved_ref_text
     else:
         gen_kwargs["instruct"] = style
 
@@ -196,6 +212,7 @@ def main() -> None:
             instruct = req.get("instruct", "")
             ref_audio = req.get("refAudio", "") or ""
             ref_text = req.get("refText", "") or ""
+            ref_lang = req.get("refLang", "") or ""
             if not text or not out_path:
                 raise ValueError("Missing text or out path")
 
@@ -208,8 +225,12 @@ def main() -> None:
                     instruct=instruct,
                     ref_audio=ref_audio,
                     ref_text=ref_text,
+                    ref_lang=ref_lang,
                 )
             else:
+                # Piper id_ID-news_tts-medium is strictly Indonesian-only!
+                if detect_speech_lang(text, language) == "en" and str(language).lower().startswith("en"):
+                    raise RuntimeError("piper_id_only")
                 synthesize_piper(text, out_path)
             ms = round((time.perf_counter() - t0) * 1000)
             emit({"id": req_id, "ok": True, "path": out_path, "ms": ms})

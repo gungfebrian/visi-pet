@@ -123,10 +123,24 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         ]
     }
 
+    var isCurrentlySpeaking: Bool {
+        isSpeakingFlag || activeSpeakToken != nil
+    }
+
+    // Curated natural human macOS voices only (excludes robotic/novelty voices like Albert, Boing, Bubbles, Zarvox, Bad News!)
+    private static let excludedAppleVoices: Set<String> = [
+        "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos",
+        "Wobble", "Good News", "Grandma", "Grandpa", "Jester", "Junior",
+        "Kathy", "Organ", "Ralph", "Superstar", "Trinoids", "Whisper", "Zarvox", "Fred"
+    ]
+
     func availableAppleVoices() -> [[String: String]] {
         let wanted = ["id-ID", "en-US", "en-GB", "en-AU"]
         let voices = AVSpeechSynthesisVoice.speechVoices()
-            .filter { v in wanted.contains(where: { v.language.hasPrefix($0) }) }
+            .filter { v in
+                wanted.contains(where: { v.language.hasPrefix($0) }) &&
+                !Self.excludedAppleVoices.contains(v.name)
+            }
             .sorted { a, b in
                 if a.quality.rawValue != b.quality.rawValue { return a.quality.rawValue > b.quality.rawValue }
                 if a.language != b.language { return a.language.hasPrefix("id") && !b.language.hasPrefix("id") }
@@ -139,10 +153,17 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             if seen.contains(key) { continue }
             seen.insert(key)
             let tier = v.quality == .premium ? " (Premium)" : (v.quality == .enhanced ? " (Enhanced)" : "")
-            out.append(["id": v.name, "name": "\(v.name)\(tier)", "lang": v.language])
+            let langShort = v.language.hasPrefix("id") ? "id" : "en"
+            out.append(["id": v.name, "name": "\(v.name)\(tier)", "lang": v.language, "langCode": langShort])
             if out.count >= 20 { break }
         }
         return out
+    }
+
+    private func isIndonesianAppleVoice(_ name: String) -> Bool {
+        AVSpeechSynthesisVoice.speechVoices().contains {
+            $0.name.lowercased() == name.lowercased() && $0.language.hasPrefix("id")
+        }
     }
 
     private func setupPlayEngine() {
@@ -655,7 +676,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     // MARK: - Engine 1: Fixed Apple Native (`say` -> Float32 WAV -> AVAudioPlayerNode)
-    func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none", volume: Float? = nil) {
+    func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none", volume: Float? = nil, language: String = "id") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -669,15 +690,20 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-say-\(token.uuidString).wav")
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             var args: [String] = []
             let cleanVoice = (voiceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanVoice.isEmpty && !cleanVoice.contains(".") {
-                args.append(contentsOf: ["-v", cleanVoice])
+            let isId = language.lowercased().hasPrefix("id")
+            // STRICT LANGUAGE GUARD: never let an English-only Apple voice (Daniel/Samantha) read Indonesian text!
+            let safeVoice: String
+            if isId {
+                safeVoice = (!cleanVoice.isEmpty && self.isIndonesianAppleVoice(cleanVoice)) ? cleanVoice : "Damayanti"
             } else {
-                args.append(contentsOf: ["-v", "Damayanti"])
+                safeVoice = (!cleanVoice.isEmpty && !cleanVoice.contains(".") && !self.isIndonesianAppleVoice(cleanVoice)) ? cleanVoice : "Samantha"
             }
+            args.append(contentsOf: ["-v", safeVoice])
             if let r = rateWpm, r >= 100 && r <= 320 {
                 args.append(contentsOf: ["-r", "\(r)"])
             }
@@ -689,11 +715,11 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 try proc.run()
                 proc.waitUntilExit()
             } catch {
-                DispatchQueue.main.async { self?.finishPlayback(token: token) }
+                DispatchQueue.main.async { self.finishPlayback(token: token) }
                 return
             }
             if proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path) {
-                self?.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
+                self.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
             } else {
                 // Retry with system default voice if named voice failed
                 let fallback = Process()
@@ -702,9 +728,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 try? fallback.run()
                 fallback.waitUntilExit()
                 if FileManager.default.fileExists(atPath: outURL.path) {
-                    self?.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
+                    self.playWavFile(outURL, token: token, fx: fx, text: trimmed, volume: volume)
                 } else {
-                    DispatchQueue.main.async { self?.finishPlayback(token: token) }
+                    DispatchQueue.main.async { self.finishPlayback(token: token) }
                 }
             }
         }
@@ -806,7 +832,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "", volume: Float? = nil) {
+    func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "", refLang: String = "", volume: Float? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isListening { stopListening() }
@@ -829,7 +855,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             let fallbackToApple: () -> Void = { [weak self] in
                 DispatchQueue.main.async {
                     guard let self = self, self.activeSpeakToken == token else { return }
-                    self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
+                    let fbVoice = language.lowercased().hasPrefix("id") ? "Damayanti" : "Samantha"
+                    self.speakApple(text: trimmed, voiceName: fbVoice, rateWpm: nil, fx: fx, volume: volume, language: language)
                 }
             }
 
@@ -864,7 +891,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 "language": language,
                 "instruct": instruct,
                 "refAudio": refAudio,
-                "refText": refText
+                "refText": refText,
+                "refLang": refLang
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: req),
                   var str = String(data: data, encoding: .utf8) else {

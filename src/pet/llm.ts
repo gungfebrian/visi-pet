@@ -317,7 +317,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appleRateWpm: 185,
   openaiVoice: "coral",
   openaiTtsModel: "gpt-4o-mini-tts",
-  omniInstruct: "warm friendly natural voice",
+  omniInstruct: "female, young adult, moderate pitch",
   sttLocale: "id-ID",
   aliveEnabled: true,
   moveMode: "notch",
@@ -356,17 +356,17 @@ export function saveSettings(s: AppSettings) {
   }
 }
 
-// Convert PAD coordinates into natural OmniVoice emotion instruct
+// Official k2-fsa/OmniVoice attribute instruct format (preserves speaker gender/age/pitch stability!)
 export function instructForExpression(expr?: ExpressionCommand, base?: string): string {
-  if (!expr) return base || "warm friendly natural voice";
+  const cleanBase =
+    base && base.includes(",") ? base.trim() : "female, young adult, moderate pitch";
+  if (!expr) return cleanBase;
   const p = expr.pleasure ?? 0;
   const a = expr.arousal ?? 0;
-  if (expr.feeling === "angry" || (p < -0.4 && a > 0.4)) return "firm intense frustrated voice";
-  if (expr.feeling === "deflated" || (p < -0.4 && a < -0.2)) return "soft gentle empathetic slow voice";
-  if (expr.feeling === "startled" || a > 0.75) return "surprised energetic expressive voice";
-  if (expr.feeling === "delighted" || (p > 0.6 && a > 0.3)) return "cheerful bright happy warm voice";
-  if (expr.feeling === "curious") return "curious engaged friendly voice";
-  return base || "warm friendly natural voice";
+  if (expr.feeling === "deflated" || (p < -0.4 && a < -0.2)) return `${cleanBase}, calm, soft`;
+  if (expr.feeling === "delighted" || (p > 0.65 && a > 0.4)) return `${cleanBase}, happy`;
+  if (expr.feeling === "startled" || a > 0.78) return `${cleanBase}, surprised`;
+  return cleanBase;
 }
 
 // MARK: - Swift Host Async Bridge

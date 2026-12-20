@@ -3,12 +3,15 @@ import { invokeHost, postHost } from "./llm";
 import {
   getAllPersonas,
   parseImportedPersonaJson,
+  personaSupportsLang,
   type VoiceFxType,
+  type VoiceLang,
   type VoicePersona,
 } from "./personas";
 
 type Props = {
   activeId: string;
+  activeLang: VoiceLang;
   customPersonas: VoicePersona[];
   onSelect: (persona: VoicePersona) => void;
   onSaveCustom: (nextList: VoicePersona[], selectId?: string) => void;
@@ -26,6 +29,7 @@ const FX_OPTIONS: { id: VoiceFxType; label: string }[] = [
 
 export function VoicePersonaDrawer({
   activeId,
+  activeLang,
   customPersonas,
   onSelect,
   onSaveCustom,
@@ -41,15 +45,18 @@ export function VoicePersonaDrawer({
   // Custom persona builder draft
   const [draftName, setDraftName] = useState("");
   const [draftStyle, setDraftStyle] = useState("");
-  const [draftInstruct, setDraftInstruct] = useState("expressive warm natural voice");
+  const [draftInstruct, setDraftInstruct] = useState("female, young adult, moderate pitch");
   const [draftFx, setDraftFx] = useState<VoiceFxType>("none");
+  const [draftLang, setDraftLang] = useState<VoiceLang>(activeLang);
   const [draftRefPath, setDraftRefPath] = useState("");
   const [draftRefName, setDraftRefName] = useState("");
   const [draftRefText, setDraftRefText] = useState("");
   const [jsonInput, setJsonInput] = useState("");
 
   const all = getAllPersonas(customPersonas);
-  const active = all.find((p) => p.id === activeId) ?? all[0];
+  const compatible = all.filter((p) => personaSupportsLang(p, activeLang));
+  const hiddenCount = all.length - compatible.length;
+  const active = compatible.find((p) => p.id === activeId) ?? compatible[0] ?? all[0];
 
   async function pickAudioSample() {
     const res = await invokeHost<{ ok?: boolean; path?: string; name?: string; error?: string }>({
@@ -67,12 +74,14 @@ export function VoicePersonaDrawer({
     const created: VoicePersona = {
       id: `custom-${Date.now().toString(36)}`,
       name: name.slice(0, 32),
-      source: draftRefPath ? "Cloned Voice" : "Custom",
+      source: draftRefPath ? `Cloned · ${draftLang.toUpperCase()}` : "Custom",
       tagline: draftStyle.trim().slice(0, 56) || "Custom personality & voice",
+      supportedLangs: draftRefPath ? [draftLang] : ["id", "en"],
       voiceFx: draftFx,
-      omniInstruct: draftInstruct.trim() || "natural expressive voice",
+      omniInstruct: draftInstruct.trim() || "female, young adult, moderate pitch",
       refAudioPath: draftRefPath || undefined,
       refAudioName: draftRefName || undefined,
+      refAudioLang: draftRefPath ? draftLang : undefined,
       refText: draftRefText.trim() || undefined,
       promptStyle: draftStyle.trim() || `Speak with the personality and cadence of ${name}.`,
       sampleLineId: `Halo Gung, aku ${name}. Suaraku sudah aktif sekarang.`,
@@ -153,18 +162,23 @@ export function VoicePersonaDrawer({
 
       {open && (
         <div className="persona-drawer">
-          <div className="pill-wrap">
-            {all.map((p) => (
+          <div className="pill-wrap compact-gap">
+            {compatible.map((p) => (
               <button
                 key={p.id}
                 type="button"
-                className={`gpill sm ${active.id === p.id ? "active" : ""}`}
+                className={`gpill xs ${active.id === p.id ? "active" : ""}`}
                 onClick={() => onSelect(p)}
               >
                 {p.name}
               </button>
             ))}
           </div>
+          {hiddenCount > 0 && activeLang === "id" && (
+            <span className="well-meta">
+              {hiddenCount} voice English-only (Rocky) disembunyikan di mode Indonesia agar tidak salah ucap/overlap.
+            </span>
+          )}
 
           <div className="persona-meta-row">
             <span className="well-meta">
@@ -274,13 +288,31 @@ export function VoicePersonaDrawer({
                   )}
                 </div>
                 {draftRefPath && (
-                  <input
-                    type="text"
-                    style={{ marginTop: 4 }}
-                    value={draftRefText}
-                    onChange={(e) => setDraftRefText(e.target.value)}
-                    placeholder="Optional transcript of imported audio clip..."
-                  />
+                  <>
+                    <div className="seg-mini cols-2" style={{ marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className={draftLang === "id" ? "active" : ""}
+                        onClick={() => setDraftLang("id")}
+                      >
+                        Audio ID
+                      </button>
+                      <button
+                        type="button"
+                        className={draftLang === "en" ? "active" : ""}
+                        onClick={() => setDraftLang("en")}
+                      >
+                        Audio EN
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      style={{ marginTop: 4 }}
+                      value={draftRefText}
+                      onChange={(e) => setDraftRefText(e.target.value)}
+                      placeholder="Transkrip persis isi audio (wajib agar clone stabil)"
+                    />
+                  </>
                 )}
               </div>
               <button

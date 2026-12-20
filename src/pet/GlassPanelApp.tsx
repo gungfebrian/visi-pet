@@ -43,9 +43,12 @@ import {
 } from "./FocusStudio";
 import {
   loadCustomPersonas,
+  personaSupportsLang,
+  resolveAppleVoiceForLang,
   resolvePersona,
   saveCustomPersonas,
   shapeSpokenDelivery,
+  type VoiceLang,
   type VoicePersona,
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
@@ -783,20 +786,28 @@ export function GlassPanelApp() {
 
   // Sync active voice & persona prefs to Swift so study announcements, alarms, voice commands, and speaking choreography ALWAYS match!
   useEffect(() => {
-    const persona = resolvePersona(settings.voicePersonaId, customPersonas);
-    const lang = settings.sttLocale.startsWith("id") ? "id" : "en";
+    const lang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
+    const rawPersona = resolvePersona(settings.voicePersonaId, customPersonas);
+    const persona = personaSupportsLang(rawPersona, lang) ? rawPersona : resolvePersona("visi", customPersonas);
     const openaiKey =
       settings.openaiTtsKey.trim() || (settings.provider === "openai" ? settings.apiKey.trim() : "");
+    const safeAppleVoice = resolveAppleVoiceForLang(persona, lang, settings.appleVoiceName);
+    const safeEngine =
+      settings.voiceEngine === "piper" && lang === "en"
+        ? (sysInfoRef.current.localVoices?.omnivoice ? "omnivoice" : "apple")
+        : settings.voiceEngine;
+    const allowRefClone = Boolean(persona.refAudioPath) && (!persona.refAudioLang || persona.refAudioLang === lang);
     postHost({
       type: "syncVoicePrefs",
       personaId: persona.id,
-      engine: settings.voiceEngine,
+      engine: safeEngine,
       fx: persona.voiceFx || "none",
-      appleVoice: persona.appleVoice || settings.appleVoiceName,
+      appleVoice: safeAppleVoice,
       appleRateWpm: persona.appleRateWpm ?? settings.appleRateWpm,
       omniInstruct: persona.omniInstruct || settings.omniInstruct,
-      refAudio: persona.refAudioPath || "",
-      refText: persona.refText || "",
+      refAudio: allowRefClone ? (persona.refAudioPath || "") : "",
+      refText: allowRefClone ? (persona.refText || "") : "",
+      refLang: allowRefClone ? (persona.refAudioLang || lang) : "",
       language: lang,
       openaiVoice: persona.openaiVoice || settings.openaiVoice,
       openaiModel: settings.openaiTtsModel,
@@ -1006,15 +1017,18 @@ export function GlassPanelApp() {
 
   function speakText(text: string, expr?: ExpressionCommand, overridePersona?: VoicePersona) {
     const s = settingsRef.current;
-    const persona = overridePersona ?? resolvePersona(s.voicePersonaId, customPersonasRef.current);
+    const lang: VoiceLang = s.sttLocale.startsWith("id") ? "id" : "en";
+    const rawPersona = overridePersona ?? resolvePersona(s.voicePersonaId, customPersonasRef.current);
+    const persona = personaSupportsLang(rawPersona, lang) ? rawPersona : resolvePersona("visi", customPersonasRef.current);
     const clean = shapeSpokenDelivery(text, persona);
     if (!clean) return;
-    const lang = s.sttLocale.startsWith("id") ? "id" : "en";
     const openaiKey = s.openaiTtsKey.trim() || (s.provider === "openai" ? s.apiKey.trim() : "");
     const fx = persona.voiceFx || "none";
     const localV = sysInfoRef.current.localVoices;
+    const safeAppleVoice = resolveAppleVoiceForLang(persona, lang, s.appleVoiceName);
+    const allowRefClone = Boolean(persona.refAudioPath) && (!persona.refAudioLang || persona.refAudioLang === lang);
 
-    // Strictly respect user's chosen Voice Engine (never hijack Apple/Piper into a 5s OmniVoice cold load!)
+    // Strictly respect user's chosen Voice Engine + Language Capability Guard (never feed ID to EN-only voices!)
     setVoiceStatus("generating");
     setVoiceHint("");
 
@@ -1027,6 +1041,7 @@ export function GlassPanelApp() {
           voice: persona.openaiVoice || s.openaiVoice,
           model: s.openaiTtsModel,
           apiKey: openaiKey,
+          language: lang,
           fx,
           volume: s.voiceVolume,
         });
@@ -1036,7 +1051,8 @@ export function GlassPanelApp() {
           type: "speak",
           engine: "apple",
           text: clean,
-          voice: persona.appleVoice || s.appleVoiceName,
+          voice: safeAppleVoice,
+          language: lang,
           rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
           fx,
           volume: s.voiceVolume,
@@ -1053,34 +1069,38 @@ export function GlassPanelApp() {
         language: lang,
         instruct: instructForExpression(expr, persona.omniInstruct || s.omniInstruct),
         fx,
-        refAudio: persona.refAudioPath || "",
-        refText: persona.refText || "",
+        refAudio: allowRefClone ? (persona.refAudioPath || "") : "",
+        refText: allowRefClone ? (persona.refText || "") : "",
+        refLang: allowRefClone ? (persona.refAudioLang || lang) : "",
         volume: s.voiceVolume,
       });
       return;
     }
 
-    if (s.voiceEngine === "piper" && localV?.piper) {
+    // Piper model on this Mac (id_ID-news_tts-medium) is strictly Indonesian-capable ONLY!
+    if (s.voiceEngine === "piper" && localV?.piper && lang === "id") {
       postHost({
         type: "speak",
         engine: "piper",
         text: clean,
-        language: lang,
+        language: "id",
         instruct: "",
         fx,
         refAudio: "",
         refText: "",
+        refLang: "",
         volume: s.voiceVolume,
       });
       return;
     }
 
-    // Apple Native (or automatic safe fallback if local voice model unavailable)
+    // Apple Native strictly matched to active language (Damayanti for ID; natural EN voice for EN)
     postHost({
       type: "speak",
       engine: "apple",
       text: clean,
-      voice: persona.appleVoice || s.appleVoiceName,
+      voice: safeAppleVoice,
+      language: lang,
       rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
       fx,
       volume: s.voiceVolume,
@@ -3101,7 +3121,31 @@ export function GlassPanelApp() {
             </>
           )}
 
-          {settingsSub === "voice" && (
+          {settingsSub === "voice" && (() => {
+            const activeLang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
+            const filteredAppleVoices = sysInfo.voices.filter((v) =>
+              activeLang === "id" ? v.lang.toLowerCase().startsWith("id") : v.lang.toLowerCase().startsWith("en"),
+            );
+            const switchVoiceLanguage = (nextLocale: "id-ID" | "en-US") => {
+              const nextLang: VoiceLang = nextLocale === "id-ID" ? "id" : "en";
+              const currP = resolvePersona(settings.voicePersonaId, customPersonas);
+              const patch: Partial<AppSettings> = { sttLocale: nextLocale };
+              // Never keep an ID-only engine (Piper) in English mode!
+              if (nextLang === "en" && settings.voiceEngine === "piper") {
+                patch.voiceEngine = sysInfo.localVoices?.omnivoice ? "omnivoice" : "apple";
+              }
+              // Never keep an EN-only persona (Rocky clone) in Indonesian mode!
+              if (!personaSupportsLang(currP, nextLang)) {
+                const visiP = resolvePersona("visi", customPersonas);
+                patch.voicePersonaId = visiP.id;
+                patch.omniInstruct = visiP.omniInstruct;
+              }
+              // Always keep Apple voice strictly matched to language!
+              patch.appleVoiceName = nextLang === "id" ? "Damayanti" : "Samantha";
+              setVoiceHint("");
+              updateSettings(patch);
+            };
+            return (
             <div className="well">
               <div className="toggle-row">
                 <span className="toggle-label">Auto-speak replies</span>
@@ -3126,20 +3170,41 @@ export function GlassPanelApp() {
                 />
               </div>
 
+              {/* Language First: strictly filters capable engines, Apple voices & personas! */}
+              <div className="seg-mini cols-2">
+                <button
+                  type="button"
+                  className={activeLang === "id" ? "active" : ""}
+                  onClick={() => switchVoiceLanguage("id-ID")}
+                >
+                  Indonesia (ID)
+                </button>
+                <button
+                  type="button"
+                  className={activeLang === "en" ? "active" : ""}
+                  onClick={() => switchVoiceLanguage("en-US")}
+                >
+                  English (EN)
+                </button>
+              </div>
+
               <div className="seg-mini cols-4">
                 {(
                   [
-                    ["piper", "Piper"],
-                    ["omnivoice", "Omni"],
-                    ["apple", "Apple"],
-                    ["openai", "OpenAI"],
-                  ] as [VoiceEngineType, string][]
-                ).map(([eng, label]) => (
+                    ["piper", "Piper ID", activeLang === "id"],
+                    ["omnivoice", "Omni", true],
+                    ["apple", "Apple", true],
+                    ["openai", "OpenAI", true],
+                  ] as [VoiceEngineType, string, boolean][]
+                ).map(([eng, label, capable]) => (
                   <button
                     key={eng}
                     type="button"
+                    disabled={!capable}
                     className={settings.voiceEngine === eng ? "active" : ""}
+                    title={capable ? label : "Model Piper hanya mendukung Bahasa Indonesia"}
                     onClick={() => {
+                      if (!capable) return;
                       setVoiceHint("");
                       updateSettings({ voiceEngine: eng });
                     }}
@@ -3164,6 +3229,7 @@ export function GlassPanelApp() {
 
               <VoicePersonaDrawer
                 activeId={settings.voicePersonaId}
+                activeLang={activeLang}
                 customPersonas={customPersonas}
                 onSelect={(p) => {
                   const wantOmni = Boolean(p.refAudioPath) && Boolean(sysInfo.localVoices?.omnivoice);
@@ -3171,7 +3237,7 @@ export function GlassPanelApp() {
                     voicePersonaId: p.id,
                     omniInstruct: p.omniInstruct,
                     ...(wantOmni ? { voiceEngine: "omnivoice" } : {}),
-                    ...(p.appleVoice ? { appleVoiceName: p.appleVoice } : {}),
+                    appleVoiceName: resolveAppleVoiceForLang(p, activeLang, settings.appleVoiceName),
                     ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
                     ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
                   });
@@ -3191,14 +3257,14 @@ export function GlassPanelApp() {
                 }}
                 onPreview={(p) => {
                   sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
-                  const sample = settings.sttLocale === "id-ID" ? p.sampleLineId : p.sampleLineEn;
+                  const sample = activeLang === "id" ? p.sampleLineId : p.sampleLineEn;
                   speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
                 }}
               />
 
               {settings.voiceEngine === "omnivoice" && (
                 <div className="field">
-                  <label>OmniVoice style</label>
+                  <label>OmniVoice attributes (gender, age, pitch)</label>
                   <input
                     type="text"
                     value={settings.omniInstruct}
@@ -3210,13 +3276,21 @@ export function GlassPanelApp() {
               {settings.voiceEngine === "apple" && (
                 <>
                   <div className="field">
-                    <label>Apple Voice</label>
+                    <label>Apple Voice ({activeLang === "id" ? "ID capable only" : "EN natural only"})</label>
                     <select
-                      value={settings.appleVoiceName}
+                      value={
+                        filteredAppleVoices.some((v) => v.id === settings.appleVoiceName)
+                          ? settings.appleVoiceName
+                          : filteredAppleVoices[0]?.id || (activeLang === "id" ? "Damayanti" : "Samantha")
+                      }
                       onChange={(e) => updateSettings({ appleVoiceName: e.target.value })}
                     >
-                      {sysInfo.voices.length === 0 && <option value="Damayanti">Damayanti</option>}
-                      {sysInfo.voices.map((v) => (
+                      {filteredAppleVoices.length === 0 && (
+                        <option value={activeLang === "id" ? "Damayanti" : "Samantha"}>
+                          {activeLang === "id" ? "Damayanti (ID)" : "Samantha (EN)"}
+                        </option>
+                      )}
+                      {filteredAppleVoices.map((v) => (
                         <option key={`${v.id}-${v.lang}`} value={v.id}>
                           {v.name}
                         </option>
@@ -3275,44 +3349,35 @@ export function GlassPanelApp() {
 
               {voiceHint && <span className="well-meta">{voiceHint}</span>}
 
-              <div className="grid-2">
-                <div className="field">
-                  <select
-                    value={settings.sttLocale}
-                    onChange={(e) => updateSettings({ sttLocale: e.target.value as "id-ID" | "en-US" })}
-                  >
-                    <option value="id-ID">Indonesia</option>
-                    <option value="en-US">English</option>
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  className={`gpill ${voiceStatus === "speaking" || speaking ? "recording" : "emerald"}`}
-                  style={{ height: 34 }}
-                  onClick={() => {
-                    if (voiceStatus === "speaking" || voiceStatus === "generating" || speaking) {
-                      postHost({ type: "stopSpeak" });
-                      setVoiceStatus("idle");
-                      return;
-                    }
-                    const activeP = resolvePersona(settings.voicePersonaId, customPersonas);
-                    sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
-                    speakText(
-                      settings.sttLocale === "id-ID" ? activeP.sampleLineId : activeP.sampleLineEn,
-                      { pleasure: 0.8, arousal: 0.55 },
-                      activeP,
-                    );
-                  }}
-                >
-                  {voiceStatus === "generating"
-                    ? "Generating..."
-                    : voiceStatus === "speaking" || speaking
-                      ? "Stop Voice"
-                      : "Test Voice"}
-                </button>
-              </div>
+              <button
+                type="button"
+                className={`gpill ${voiceStatus === "speaking" || speaking ? "recording" : "emerald"}`}
+                style={{ width: "100%", height: 35 }}
+                onClick={() => {
+                  if (voiceStatus === "speaking" || voiceStatus === "generating" || speaking) {
+                    postHost({ type: "stopSpeak" });
+                    setVoiceStatus("idle");
+                    return;
+                  }
+                  const rawP = resolvePersona(settings.voicePersonaId, customPersonas);
+                  const activeP = personaSupportsLang(rawP, activeLang) ? rawP : resolvePersona("visi", customPersonas);
+                  sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
+                  speakText(
+                    activeLang === "id" ? activeP.sampleLineId : activeP.sampleLineEn,
+                    { pleasure: 0.8, arousal: 0.55 },
+                    activeP,
+                  );
+                }}
+              >
+                {voiceStatus === "generating"
+                  ? "Generating..."
+                  : voiceStatus === "speaking" || speaking
+                    ? "Stop Voice"
+                    : `Test Voice (${activeLang.toUpperCase()})`}
+              </button>
             </div>
-          )}
+            );
+          })()}
 
           {settingsSub === "system" && (
             <>

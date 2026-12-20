@@ -591,6 +591,11 @@ body,
   font-weight: 600;
 }
 
+.seg-mini button:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
 /* Signature Gung Sliding White-Thumb Switch */
 .toggle-row {
   display: flex;
