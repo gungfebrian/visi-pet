@@ -118,6 +118,8 @@ body,
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
   cursor: pointer;
 }
 
@@ -149,16 +151,60 @@ body,
 }
 
 .micro-pill.is-listening {
+  top: 6px;
+  max-width: calc(100% - 8px);
+  padding: 3px 5px 3px 9px;
+  gap: 5px;
+  pointer-events: auto;
   background: linear-gradient(
     -75deg,
-    rgba(22, 26, 32, 0.88),
-    rgba(44, 54, 58, 0.84),
-    rgba(22, 26, 32, 0.88)
+    rgba(18, 23, 28, 0.9),
+    rgba(36, 48, 52, 0.86),
+    rgba(18, 23, 28, 0.9)
   );
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.26),
-    inset 0 -1px 1px rgba(176, 244, 218, 0.32),
+    inset 0 -1px 1px rgba(176, 244, 218, 0.34),
     0 6px 18px rgba(0, 0, 0, 0.44);
+}
+
+/* Reactive live mic level bars (zero CSS animation flicker!) */
+.pill-voice-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.pill-voice-bars span {
+  width: 2px;
+  min-height: 3px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #ffffff, rgba(167, 243, 208, 0.94));
+  transition: height 0.07s ease-out;
+}
+
+/* Smooth Apple-style live caption viewport: anchors to newest spoken words with soft left fade! */
+.pill-caption-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.pill-caption-wrap.is-tail {
+  justify-content: flex-end;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 100%);
+}
+
+.pill-caption-inner {
+  display: inline-block;
+  white-space: nowrap;
 }
 
 .pill-head-row {

@@ -429,6 +429,9 @@ export function PetStage() {
   const [glassOpen, setGlassOpen] = useState(false);
   const [petHovered, setPetHovered] = useState(false);
   const [sttListening, setSttListening] = useState(false);
+  const [sttText, setSttText] = useState("");
+  const [sttLevel, setSttLevel] = useState(0);
+  const sttListeningRef = useRef(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
   const gazeAnchorRef = useRef<HTMLDivElement>(null);
@@ -775,15 +778,25 @@ export function PetStage() {
           }
         }
         if (typeof cmd.sttListening === "boolean") {
+          const wasListening = sttListeningRef.current;
+          sttListeningRef.current = cmd.sttListening;
           setSttListening(cmd.sttListening);
           if (cmd.sttListening) {
-            v.listen();
-            const rawTranscript = typeof cmd.sttText === "string" ? cmd.sttText.trim() : "";
-            const preview = rawTranscript
-              ? (rawTranscript.length > 22 ? `…${rawTranscript.slice(-21)}` : rawTranscript)
-              : "Listening...";
-            showPill(preview, 0);
+            if (!wasListening) {
+              v.listen();
+              setThinkingBar(null);
+              showPill(null);
+            }
+            if (typeof cmd.sttLevel === "number") {
+              setSttLevel(cmd.sttLevel);
+            }
+            // Only update transcript when Swift actually sends text (NEVER wipe on 60ms mic-level ticks!)
+            if (typeof cmd.sttText === "string") {
+              setSttText(cmd.sttText.trim());
+            }
           } else {
+            setSttLevel(0);
+            setSttText("");
             if (v.state.activity === "listening") v.idle();
             if (!("pill" in cmd)) showPill(null);
           }
@@ -930,9 +943,9 @@ export function PetStage() {
       : 0;
 
   const hasBottomHud = Boolean(studyBar);
-  const topThinkingLabel = thinkingBar || null;
-  const topPillLabel = !topThinkingLabel && pill ? pill : null;
-  const isListeningPill = Boolean(sttListening && topPillLabel);
+  const topThinkingLabel = !sttListening && thinkingBar ? thinkingBar : null;
+  const topPillLabel = !sttListening && !topThinkingLabel && pill ? pill : null;
+  const isLongCaption = sttText.length > 14;
 
   return (
     <div
@@ -940,7 +953,47 @@ export function PetStage() {
       onPointerEnter={() => setPetHovered(true)}
       onPointerLeave={() => setPetHovered(false)}
     >
-      {topThinkingLabel ? (
+      {sttListening ? (
+        <div className="micro-pill is-listening">
+          <button
+            type="button"
+            className="pill-main-btn"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              postHost({ type: "stopListen" });
+            }}
+            title="Klik untuk langsung kirim (atau tekan tombol voice lagi)"
+          >
+            <span className="pill-voice-bars" aria-hidden="true">
+              {[0.65, 1.0, 0.72].map((w, i) => (
+                <span
+                  key={i}
+                  style={{
+                    height: `${Math.max(3, Math.min(11, 3 + sttLevel * 9 * w))}px`,
+                  }}
+                />
+              ))}
+            </span>
+            <span className={`pill-caption-wrap ${isLongCaption ? "is-tail" : ""}`}>
+              <span className="pill-caption-inner">{sttText || "Listening..."}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="pill-cancel-btn"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              postHost({ type: "cancelListen" });
+            }}
+            title="Cancel voice (`)"
+            aria-label="Cancel voice"
+          >
+            ×
+          </button>
+        </div>
+      ) : topThinkingLabel ? (
         <div className="micro-pill is-thinking">
           <button
             type="button"
@@ -974,14 +1027,7 @@ export function PetStage() {
           </button>
         </div>
       ) : topPillLabel ? (
-        <div className={`micro-pill ${isListeningPill ? "is-listening" : ""}`}>
-          {isListeningPill && (
-            <span className="pill-pulse-bars is-voice" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
+        <div className="micro-pill">
           <span className="pill-text">{topPillLabel}</span>
         </div>
       ) : null}
