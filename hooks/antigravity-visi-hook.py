@@ -29,7 +29,7 @@ def build_visi_payload(event):
             "feeling": "curious",
             "over": 0.45,
             "pill": None,
-            "thinkingBar": "Loading",
+            "thinkingBar": "Thinking...",
             "pillDuration": 0,
         }
     if name == "PostToolUse":
