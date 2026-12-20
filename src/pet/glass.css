@@ -306,6 +306,7 @@ body,
   align-items: center;
   gap: 9px;
   min-width: 0;
+  flex: 1;
 }
 
 .brand-mark {
@@ -357,6 +358,7 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .brand-row h1 {
@@ -364,6 +366,11 @@ body,
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.02em;
+  max-width: 112px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
 
 .meta-pill {
@@ -375,6 +382,11 @@ body,
   border: 1px solid var(--hairline);
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
+  max-width: 132px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .brand-sub {
@@ -414,17 +426,52 @@ body,
   border: none;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   letter-spacing: -0.01em;
   padding: 6px 4px;
   border-radius: 9999px;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
   transition: background 0.22s var(--ease-spring), color 0.2s ease, transform 0.15s ease;
+}
+
+.seg-tab svg {
+  flex-shrink: 0;
+}
+
+.seg-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seg-badge {
+  flex-shrink: 0;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--ink);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.seg-tab.active .seg-badge {
+  background: rgba(18, 18, 18, 0.14);
+  color: #121212;
 }
 
 .seg-tab:hover {
@@ -443,11 +490,16 @@ body,
    ============================================================ */
 .body-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 2px 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.body-scroll > * {
+  flex-shrink: 0;
 }
 
 .body-scroll::-webkit-scrollbar,
@@ -483,6 +535,10 @@ body,
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .well-meta {
@@ -1184,10 +1240,14 @@ body,
   border: none;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
-  padding: 5.5px 6px;
+  padding: 5.5px 4px;
   border-radius: 9999px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: background 0.2s var(--ease-spring), color 0.16s ease;
 }
@@ -2094,6 +2154,18 @@ input[type="range"] {
   transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 
+.meta-pill.clickable span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-pill.clickable svg {
+  flex-shrink: 0;
+  transition: transform 0.2s var(--ease-glass);
+}
+
 .meta-pill.clickable:hover,
 .meta-pill.clickable.open {
   background: rgba(255, 255, 255, 0.16);
@@ -2439,4 +2511,166 @@ input[type="range"] {
   font-size: 10px;
   color: var(--ink-muted);
   margin-top: 2px;
+}
+
+/* ============================================================
+   Chat Sub-Bar (Active Harness Mode + Clean New Chat Action)
+   ============================================================ */
+.chat-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 4px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-height: 28px;
+}
+
+.chat-subbar-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.chat-new-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.chat-new-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.chat-new-btn:active {
+  transform: scale(0.96);
+}
+
+/* ============================================================
+   Collapsible Liquid Glass Accordions (Progressive Disclosure)
+   ============================================================ */
+.acc-card {
+  flex-shrink: 0;
+  background: rgba(20, 20, 24, 0.44);
+  border: 1px solid var(--hairline);
+  border-radius: 18px;
+  overflow: hidden;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.acc-card.is-open {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.acc-head-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.acc-head {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.16s ease;
+}
+
+.acc-head:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.acc-head-left {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.acc-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-summary {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 145px;
+  flex-shrink: 1;
+}
+
+.acc-chev {
+  display: inline-grid;
+  place-items: center;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  transition: transform 0.22s var(--ease-glass), color 0.16s ease;
+}
+
+.acc-chev.open {
+  transform: rotate(0deg);
+  color: var(--ink-secondary);
+}
+
+.acc-head-action {
+  display: flex;
+  align-items: center;
+  padding-right: 9px;
+  flex-shrink: 0;
+}
+
+.acc-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.acc-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 2px 0;
 }
