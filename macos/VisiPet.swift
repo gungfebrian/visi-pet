@@ -614,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         //   Idle (and Thinking — thinking pill lives cleanly ON TOP of Visi's head!): 38px crown + 10px bottom, 14px sides!
         //   Active Focus Timer only: adds +38px bottom dock clearance & min width 182px!
         if hasBottomHud {
-            return NSSize(width: max(petSize + 28, 182), height: petSize + 86)
+            return NSSize(width: max(petSize + 28, 186), height: petSize + 98)
         }
         return NSSize(width: petSize + 28, height: petSize + 48)
     }
@@ -752,6 +752,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         behaviorEngine.onPageTarget = { [weak self] x, y in
             self?.sendPetCommand(["pageTarget": ["x": x, "y": y]])
+        }
+        behaviorEngine.onHoverChanged = { [weak self] hovered in
+            self?.sendPetCommand(["hovered": hovered])
         }
         behaviorEngine.onPowerState = { [weak self] paused in
             self?.sendPetPower(paused: paused)

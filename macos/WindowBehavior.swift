@@ -7,7 +7,7 @@ struct BehaviorConfig {
     var gazeMode: String = "page"        // "page" | "mouse" | "wander" | "still"
     var clickThrough: Bool = false       // Full Ghost Click-Through (hold ⌥ Option to grab)
     var cursorDodge: Bool = false
-    var proximityFade: Bool = true
+    var proximityFade: Bool = false
     var appAdaptive: Bool = true
     var autoStealth: Bool = false
     var alwaysOnTop: Bool = true
@@ -31,6 +31,7 @@ final class WindowBehaviorEngine {
     var onPowerState: ((_ paused: Bool) -> Void)?
     var onDodgeReaction: (() -> Void)?
     var onPortalFx: ((_ phase: String) -> Void)?
+    var onHoverChanged: ((_ hovered: Bool) -> Void)?
 
     private struct GlideAnim {
         let from: NSPoint
@@ -56,6 +57,7 @@ final class WindowBehaviorEngine {
     private var lastDodgeAt: Date = .distantPast
     private var currentAlpha: CGFloat = 1.0
     private var lastIgnoresMouse: Bool? = nil
+    private var lastHovered: Bool = false
     private var stealthActive = false
     private var lastFrontmostPid: pid_t = 0
     private var lastPageLook: NSPoint = NSPoint(x: 99, y: 99)
@@ -372,6 +374,19 @@ final class WindowBehaviorEngine {
 
     private func updateMousePassthrough(frame: NSRect, mouse: NSPoint, paused: Bool) {
         // While dragging or GlassPanel is open, always accept mouse events cleanly
+        // Circular Silhouette Hit-Test + Top Pill + Bottom Pomodoro Bar hit-rect
+        let avatarSize = max(60, frame.width - 28)
+        let bodyCenter = NSPoint(x: frame.midX, y: frame.maxY - 38 - avatarSize * 0.5)
+        let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
+        let inBody = dist <= avatarSize * 0.48
+        let inTopBar = abs(mouse.x - frame.midX) <= 74 && mouse.y >= frame.maxY - 36 && mouse.y <= frame.maxY
+        let inBottomBar = abs(mouse.x - frame.midX) <= 92 && mouse.y >= frame.minY && mouse.y <= frame.minY + 62
+        let isHovering = inBody || inTopBar || inBottomBar
+        if isHovering != lastHovered {
+            lastHovered = isHovering
+            onHoverChanged?(isHovering)
+        }
+
         if paused {
             if lastIgnoresMouse != false {
                 lastIgnoresMouse = false
@@ -390,14 +405,7 @@ final class WindowBehaviorEngine {
             return
         }
 
-        // Circular Silhouette Hit-Test + Top Pill + Bottom Pomodoro Bar hit-rect so hovering/clicking NEVER passes through!
-        let avatarSize = max(60, frame.width - 28)
-        let bodyCenter = NSPoint(x: frame.midX, y: frame.maxY - 38 - avatarSize * 0.5)
-        let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
-        let inBody = dist <= avatarSize * 0.48
-        let inTopBar = abs(mouse.x - frame.midX) <= 74 && mouse.y >= frame.maxY - 36 && mouse.y <= frame.maxY
-        let inBottomBar = abs(mouse.x - frame.midX) <= 88 && mouse.y >= frame.minY && mouse.y <= frame.minY + 46
-        let shouldIgnore = !(inBody || inTopBar || inBottomBar)
+        let shouldIgnore = !isHovering
         if lastIgnoresMouse != shouldIgnore {
             lastIgnoresMouse = shouldIgnore
             setIgnoresMouseEvents(shouldIgnore)

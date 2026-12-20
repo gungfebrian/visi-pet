@@ -340,7 +340,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gazeMode: "page",
   clickThrough: false,
   cursorDodge: false,
-  proximityFade: true,
+  proximityFade: false,
   appAdaptive: true,
   autoStealth: false,
   alwaysOnTop: true,
@@ -353,15 +353,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 const STORAGE_KEY = "visipet_v3_settings";
 const MIGRATION_KEY = "visipet_v45_migrated";
+const XRAY_MIGRATION_KEY = "visipet_v46_xray_off";
 
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const merged: AppSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    let changed = false;
     // One-time upgrade from older default ("ask" + far ⌃⌥Space) -> unrestricted Full Access + close ⌥Space / ⌥Tab
     if (!localStorage.getItem(MIGRATION_KEY)) {
-      let changed = false;
       if (merged.permissionMode === "ask") {
         merged.permissionMode = "full";
         merged.agentMasterEnabled = true;
@@ -380,8 +381,16 @@ export function loadSettings(): AppSettings {
         changed = true;
       }
       localStorage.setItem(MIGRATION_KEY, "1");
-      if (changed) saveSettings(merged);
     }
+    // One-time fix: turn off X-Ray hover fade by default so Visi & timer NEVER darken when hovered!
+    if (!localStorage.getItem(XRAY_MIGRATION_KEY)) {
+      if (merged.proximityFade) {
+        merged.proximityFade = false;
+        changed = true;
+      }
+      localStorage.setItem(XRAY_MIGRATION_KEY, "1");
+    }
+    if (changed) saveSettings(merged);
     return merged;
   } catch {
     return DEFAULT_SETTINGS;

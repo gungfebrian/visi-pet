@@ -729,6 +729,10 @@ export function PetStage() {
           if (Object.keys(cmd).length === 1) return;
         }
 
+        if (typeof cmd.hovered === "boolean") {
+          setPetHovered(cmd.hovered);
+        }
+
         if (typeof cmd.auraHueDeg === "number") {
           setAuraHueDeg(cmd.auraHueDeg);
         }
@@ -1047,15 +1051,16 @@ export function PetStage() {
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
       {studyBar && (
-        <button
-          type="button"
+        <div
           className={`study-dock-below ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             postHost({ type: "openFocus" });
           }}
-          title={`${studyBar.track} (${formatTotalBadge(studyBar.totalSec)}) — klik untuk buka Focus Studio`}
+          role="button"
+          tabIndex={0}
+          title={`${studyBar.track} (${formatTotalBadge(studyBar.totalSec)}) — hover untuk detail, klik untuk Focus Studio`}
         >
           <span className="study-dock-row">
             <span className="study-dock-label">
@@ -1073,7 +1078,36 @@ export function PetStage() {
           <span className="study-dock-track" aria-hidden="true">
             <span className="study-dock-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
           </span>
-        </button>
+          <span className="study-dock-actions">
+            <span className="study-dock-pct">{Math.round(studyPct)}%</span>
+            <span className="study-dock-btns">
+              <button
+                type="button"
+                className="dock-mini-btn"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  postHost({ type: studyBar.paused ? "studyResume" : "studyPause" });
+                }}
+                title={studyBar.paused ? "Resume timer" : "Pause timer"}
+              >
+                {studyBar.paused ? "Resume" : "Pause"}
+              </button>
+              <button
+                type="button"
+                className="dock-mini-btn"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  postHost({ type: "openFocus" });
+                }}
+                title="Open Focus Studio"
+              >
+                Focus
+              </button>
+            </span>
+          </span>
+        </div>
       )}
     </div>
   );
