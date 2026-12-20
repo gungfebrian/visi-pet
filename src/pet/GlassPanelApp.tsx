@@ -375,6 +375,11 @@ const Icon = {
       <path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
     </svg>
   ),
+  NewChat: () => (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  ),
 };
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
@@ -532,10 +537,24 @@ export function GlassPanelApp() {
       {
         id: "welcome",
         role: "assistant",
-        text: `Halo Gung, aku ${bootName}. Tekan ${vLbl} untuk ngobrol suara, ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, dan ⌃⌥F untuk Focus Studio.`,
+        text: `Halo Gung, aku ${bootName}. ${vLbl} untuk Voice Command di background (tanpa buka chat), ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, ⌃⌥F Focus Studio.`,
       },
     ];
   });
+
+  function startNewChatPage() {
+    if (busy) cancelBrain();
+    const name = settingsRef.current.companionName.trim() || "Visi";
+    setMessages([
+      {
+        id: `welcome-${Date.now()}`,
+        role: "assistant",
+        text: `Chat baru dimulai, Gung. Aku ${name} siap bantu — voice command tetap tercatat di sini sampai kamu klik + New Chat lagi.`,
+      },
+    ]);
+    setInput("");
+    setTab("chat");
+  }
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [thinkingStage, setThinkingStage] = useState("Thinking...");
@@ -1861,6 +1880,17 @@ export function GlassPanelApp() {
         </div>
 
         <div className="header-actions">
+          {/* Start Fresh Chat Page (+ New Chat) — keeps current background voice/chat thread until clicked! */}
+          {tab === "chat" && messages.length > 1 && (
+            <button
+              type="button"
+              className="gpill icon-only quiet-trigger"
+              onClick={startNewChatPage}
+              title="New Chat Page (reset current conversation)"
+            >
+              <Icon.NewChat />
+            </button>
+          )}
           {/* Task Activity Pad (View all running & recent tasks like ChatGPT Activity / Codex Pad!) */}
           <button
             type="button"
@@ -4105,7 +4135,7 @@ export function GlassPanelApp() {
                   <span className="well-meta">Mute: ⌃⌥S · Focus: ⌃⌥F</span>
                 </div>
                 <div className="field">
-                  <label>Voice Command (Talk to {settings.companionName.trim() || "Visi"})</label>
+                  <label>Voice Command (Background · Never opens Chat)</label>
                   <div className="pill-wrap compact-gap">
                     {VOICE_HOTKEY_OPTIONS.map((opt) => (
                       <button

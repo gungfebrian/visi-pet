@@ -400,7 +400,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func triggerVoiceHotkey() {
-        if !isGlassOpen { setGlassOpen(true, tab: "chat") }
+        // Pure hands-free background Voice Command: NEVER opens or steals focus with the Chat panel!
+        // Visi listens, thinks, executes actions, speaks back, and keeps updating the active chat thread silently.
+        if !petPanel.isVisible {
+            isSnoozed = false
+            snoozeItem.state = .off
+            petPanel.orderFrontRegardless()
+            sendPetPower(paused: false)
+        }
         sendGlassEvent(["type": "toggleVoiceHotkey"])
     }
 
@@ -632,7 +639,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         voiceEngine.onSttEvent = { [weak self] payload in
             guard let self = self else { return }
             if let listening = payload["listening"] as? Bool {
-                self.sendPetCommand(["sttListening": listening, "sttLevel": payload["level"] ?? 0])
+                var petCmd: [String: Any] = ["sttListening": listening, "sttLevel": payload["level"] ?? 0]
+                if let text = payload["text"] as? String {
+                    petCmd["sttText"] = text
+                }
+                self.sendPetCommand(petCmd)
             }
             var ev = payload
             ev["type"] = "stt"

@@ -428,6 +428,7 @@ export function PetStage() {
   const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
   const [petHovered, setPetHovered] = useState(false);
+  const [sttListening, setSttListening] = useState(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
   const gazeAnchorRef = useRef<HTMLDivElement>(null);
@@ -774,9 +775,14 @@ export function PetStage() {
           }
         }
         if (typeof cmd.sttListening === "boolean") {
+          setSttListening(cmd.sttListening);
           if (cmd.sttListening) {
             v.listen();
-            showPill("Listening...", 0);
+            const rawTranscript = typeof cmd.sttText === "string" ? cmd.sttText.trim() : "";
+            const preview = rawTranscript
+              ? (rawTranscript.length > 22 ? `…${rawTranscript.slice(-21)}` : rawTranscript)
+              : "Listening...";
+            showPill(preview, 0);
           } else {
             if (v.state.activity === "listening") v.idle();
             showPill(null);
@@ -926,7 +932,7 @@ export function PetStage() {
   const hasBottomHud = Boolean(studyBar);
   const topThinkingLabel = thinkingBar || null;
   const topPillLabel = !topThinkingLabel && pill ? pill : null;
-  const isListeningPill = Boolean(topPillLabel && topPillLabel.toLowerCase().startsWith("listening"));
+  const isListeningPill = Boolean(sttListening && topPillLabel);
 
   return (
     <div
