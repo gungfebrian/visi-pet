@@ -13,6 +13,7 @@ import {
 import {
   DEFAULT_MODELS,
   FALLBACK_ANTIGRAVITY_MODELS,
+  FALLBACK_CODEX_MODELS,
   OPENAI_VOICES,
   PROVIDER_MODEL_PRESETS,
   ROLE_META,
@@ -35,6 +36,7 @@ import {
   type PermissionKind,
   type Provider,
   type ResolvedRole,
+  type SttEngineType,
   type VoiceEngineType,
   type VoiceHotkeyPreset,
 } from "./llm";
@@ -104,7 +106,7 @@ type PetSnapshot = {
 
 type SystemInfo = {
   clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
-  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean };
+  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean; qwen3Asr?: boolean };
   hooksInstalled: boolean;
   launchAtLogin: boolean;
   liquidGlass: boolean;
@@ -224,6 +226,18 @@ function groupAgyModels(models: ModelOption[]): { family: string; items: ModelOp
       return a.localeCompare(b);
     })
     .map(([family, items]) => ({ family, items: sortTiers(items) }));
+}
+
+function groupCodexModels(models: ModelOption[]): { family: string; items: ModelOption[] }[] {
+  const map = new Map<string, ModelOption[]>();
+  for (const m of models) {
+    const fam = m.family.trim();
+    const list = map.get(fam) ?? [];
+    list.push(m);
+    map.set(fam, list);
+  }
+  // Preserve live order from ~/.codex/models_cache.json (newest GPT-6.3-Astra first!)
+  return Array.from(map.entries()).map(([family, items]) => ({ family, items: sortTiers(items) }));
 }
 
 type GlassWindow = Window & {
@@ -579,6 +593,7 @@ export function GlassPanelApp() {
   const [harnessBusy, setHarnessBusy] = useState(false);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [agyModels, setAgyModels] = useState<ModelOption[]>(FALLBACK_ANTIGRAVITY_MODELS);
+  const [codexModels, setCodexModels] = useState<ModelOption[]>(FALLBACK_CODEX_MODELS);
   const [quickModelOpen, setQuickModelOpen] = useState(false);
   const [ollama, setOllama] = useState<OllamaStatus>({
     installed: false,
@@ -713,6 +728,7 @@ export function GlassPanelApp() {
     invokeHost<{
       ok?: boolean;
       antigravity?: ModelOption[];
+      codex?: ModelOption[];
       ollama?: OllamaStatus;
       ollamaInstalled?: boolean;
     }>({
@@ -724,6 +740,9 @@ export function GlassPanelApp() {
       if (!res?.ok) return;
       if (Array.isArray(res.antigravity) && res.antigravity.length > 0) {
         setAgyModels(res.antigravity);
+      }
+      if (Array.isArray(res.codex) && res.codex.length > 0) {
+        setCodexModels(res.codex);
       }
       if (res.ollama) {
         setOllama(res.ollama);
@@ -874,6 +893,23 @@ export function GlassPanelApp() {
       fallbackProvider: s.provider,
       fallbackModel: s.model,
     });
+  }
+
+  function selectCodexFamily(family: string, target: "primary" | "backup" = "primary") {
+    const groups = groupCodexModels(codexModels);
+    const targetGroup = groups.find((g) => g.family === family);
+    if (!targetGroup || targetGroup.items.length === 0) return;
+    const currentId =
+      target === "primary"
+        ? settings.model.trim() || DEFAULT_MODELS["codex-cli"]
+        : settings.fallbackModel.trim() || DEFAULT_MODELS["codex-cli"];
+    const currentOpt = codexModels.find((x) => x.id === currentId);
+    const matchingTier = currentOpt
+      ? targetGroup.items.find((x) => x.tier === currentOpt.tier)
+      : undefined;
+    const chosen = matchingTier ?? targetGroup.items[0];
+    if (target === "primary") updateSettings({ model: chosen.id });
+    else updateSettings({ fallbackModel: chosen.id });
   }
 
   function selectAntigravityFamily(family: string, target: "primary" | "backup" = "primary") {
@@ -1059,6 +1095,7 @@ export function GlassPanelApp() {
       refLang: allowRefClone ? (persona.refAudioLang || lang) : "",
       language: lang,
       sttLocale: settings.sttLocale,
+      sttEngine: settings.sttEngine,
       openaiVoice: persona.openaiVoice || settings.openaiVoice,
       openaiModel: settings.openaiTtsModel,
       openaiKey,
@@ -1074,6 +1111,7 @@ export function GlassPanelApp() {
     settings.appleRateWpm,
     settings.omniInstruct,
     settings.sttLocale,
+    settings.sttEngine,
     settings.openaiVoice,
     settings.openaiTtsModel,
     settings.openaiTtsKey,
@@ -1793,7 +1831,8 @@ export function GlassPanelApp() {
   };
 
   const agyGroups = groupAgyModels(agyModels);
-  const headerBadge = formatShortModelBadge(settings.provider, settings.model, agyModels);
+  const codexGroups = groupCodexModels(codexModels);
+  const headerBadge = formatShortModelBadge(settings.provider, settings.model, agyModels, codexModels);
 
   function shortFamilyLabel(fam: string): string {
     return fam.replace(/^Claude\s+/i, "").replace(/^Orchestrator$/i, "Orch");
@@ -1826,6 +1865,44 @@ export function GlassPanelApp() {
                 title={g.family}
               >
                 {shortFamilyLabel(g.family)}
+              </button>
+            ))}
+          </div>
+          {activeGrp && activeGrp.items.length > 0 && (
+            <div className={`seg-mini cols-${Math.min(4, Math.max(2, activeGrp.items.length))}`}>
+              {activeGrp.items.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={effModel === opt.id ? "active" : ""}
+                  onClick={() => onPick(opt.id)}
+                >
+                  {opt.tier === "Medium" ? "Med" : opt.tier}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (targetProvider === "codex-cli") {
+      const effModel = currentModel.trim() || codexModels[0]?.id || DEFAULT_MODELS["codex-cli"];
+      const activeOpt = codexModels.find((m) => m.id === effModel || m.id.startsWith(`${effModel}:`));
+      const activeFam = activeOpt ? activeOpt.family : codexGroups[0]?.family ?? "Astra 6.3";
+      const activeGrp = codexGroups.find((g) => g.family === activeFam) ?? codexGroups[0];
+      return (
+        <div className={`model-picker ${compact ? "compact" : ""}`}>
+          <div className="pill-wrap compact-gap">
+            {codexGroups.map((g) => (
+              <button
+                key={g.family}
+                type="button"
+                className={`${chipCls} ${activeFam === g.family ? "active" : ""}`}
+                onClick={() => selectCodexFamily(g.family, target)}
+                title={g.family}
+              >
+                {g.family}
               </button>
             ))}
           </div>
@@ -2613,7 +2690,7 @@ export function GlassPanelApp() {
                 if (listening) postHost({ type: "stopListen" });
                 else {
                   if (speaking) postHost({ type: "stopSpeak" });
-                  postHost({ type: "startListen", locale: settings.sttLocale });
+                  postHost({ type: "startListen", locale: settings.sttLocale, sttEngine: settings.sttEngine });
                 }
               }}
               title={
@@ -2759,7 +2836,7 @@ export function GlassPanelApp() {
                       <div className="field">
                         <div className="well-head">
                           <label>
-                            {settings.provider === "antigravity-cli"
+                            {settings.provider === "antigravity-cli" || settings.provider === "codex-cli"
                               ? "Model & Effort"
                               : settings.provider === "ollama"
                                 ? "Ollama Engine"
@@ -2771,12 +2848,12 @@ export function GlassPanelApp() {
                                 ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Warm" : "Standby")
                                 : headerBadge}
                             </span>
-                            {settings.provider === "antigravity-cli" && (
+                            {(settings.provider === "antigravity-cli" || settings.provider === "codex-cli") && (
                               <button
                                 type="button"
                                 className="micro-btn"
                                 onClick={() => refreshModels(true)}
-                                title="Refresh live models from agy"
+                                title="Refresh live models"
                               >
                                 <Icon.Refresh />
                               </button>
@@ -3213,6 +3290,34 @@ export function GlassPanelApp() {
                         checked={settings.autoSpeak}
                         onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
                       />
+                    </div>
+
+                    <div className="field">
+                      <label>Speech Input (STT · Voice Command)</label>
+                      <div className="seg-mini cols-2">
+                        {(
+                          [
+                            ["apple", "Apple (0 MB)", true, "Instant native macOS speech (EN offline · ID Apple server)"],
+                            ["qwen3-asr", "Qwen3-ASR (Auto ID+EN)", Boolean(sysInfo.localVoices?.qwen3Asr), "100% offline M5 MLX · auto-detects Indonesian + English code-switching (0 MB idle!)"],
+                          ] as [SttEngineType, string, boolean, string][]
+                        ).map(([eng, label, capable, tip]) => (
+                          <button
+                            key={eng}
+                            type="button"
+                            disabled={!capable}
+                            className={settings.sttEngine === eng ? "active" : ""}
+                            title={tip}
+                            onClick={() => capable && updateSettings({ sttEngine: eng })}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="well-meta">
+                        {settings.sttEngine === "qwen3-asr"
+                          ? "Qwen3-ASR 0.6B 4-bit · 100% offline · Auto-detect Indo + Inggris · auto-sleep 0 MB saat idle"
+                          : "Apple Native · 0 MB RAM · pakai pilihan bahasa ID / EN di bawah"}
+                      </span>
                     </div>
 
                     <div className="seg-mini cols-2">

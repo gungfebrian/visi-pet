@@ -14,6 +14,7 @@ export type Provider =
   | "local";
 
 export type VoiceEngineType = "piper" | "pocket" | "turbo" | "omnivoice" | "apple" | "openai";
+export type SttEngineType = "apple" | "qwen3-asr";
 export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type HarnessPermissionMode = "restricted" | "ask" | "full";
@@ -89,6 +90,7 @@ export type AppSettings = {
   openaiTtsModel: string;
   omniInstruct: string;
   sttLocale: "id-ID" | "en-US";
+  sttEngine: SttEngineType;
   // Alive & Spatial
   aliveEnabled: boolean;
   moveMode: "notch" | "perch" | "pinned" | "roam";
@@ -142,7 +144,7 @@ export type ExpressionCommand = {
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
   "antigravity-cli": "gemini-helium-low",
-  "codex-cli": "",
+  "codex-cli": "gpt-6.3-astra:low",
   "gemini-cli": "",
   "claude-cli": "",
   "mlx-local": "mlx-community/Qwen3-4B-4bit",
@@ -179,13 +181,24 @@ export const FALLBACK_ANTIGRAVITY_MODELS: ModelOption[] = [
   { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", family: "Claude Sonnet", tier: "High" },
 ];
 
+export const FALLBACK_CODEX_MODELS: ModelOption[] = [
+  { id: "gpt-6.3-astra:low", label: "GPT-6.3-Astra (Low)", family: "Astra 6.3", tier: "Low" },
+  { id: "gpt-6.3-astra:medium", label: "GPT-6.3-Astra (Medium)", family: "Astra 6.3", tier: "Medium" },
+  { id: "gpt-6.3-astra:high", label: "GPT-6.3-Astra (High)", family: "Astra 6.3", tier: "High" },
+  { id: "gpt-6.3-astra:xhigh", label: "GPT-6.3-Astra (XHigh)", family: "Astra 6.3", tier: "XHigh" },
+  { id: "gpt-6.2-astra:low", label: "GPT-6.2-Astra (Low)", family: "Astra 6.2", tier: "Low" },
+  { id: "gpt-6.2-astra:medium", label: "GPT-6.2-Astra (Medium)", family: "Astra 6.2", tier: "Medium" },
+  { id: "gpt-6.2-astra:high", label: "GPT-6.2-Astra (High)", family: "Astra 6.2", tier: "High" },
+  { id: "gpt-6.2-sol:low", label: "GPT-6.2-Sol (Low)", family: "Sol 6.2", tier: "Low" },
+  { id: "gpt-6.2-sol:medium", label: "GPT-6.2-Sol (Medium)", family: "Sol 6.2", tier: "Medium" },
+  { id: "gpt-6.1-terra:low", label: "GPT-6.1 Terra (Low)", family: "Terra 6.1", tier: "Low" },
+  { id: "gpt-6.1-terra:medium", label: "GPT-6.1 Terra (Medium)", family: "Terra 6.1", tier: "Medium" },
+  { id: "gpt-6-luna:low", label: "GPT-6-Luna (Low)", family: "Luna 6", tier: "Low" },
+  { id: "gpt-6-luna:medium", label: "GPT-6-Luna (Medium)", family: "Luna 6", tier: "Medium" },
+];
+
 export const PROVIDER_MODEL_PRESETS: Partial<Record<Provider, ModelOption[]>> = {
-  "codex-cli": [
-    { id: "", label: "Default", family: "Codex", tier: "Auto" },
-    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", family: "GPT-5.3", tier: "Codex" },
-    { id: "gpt-5.4", label: "GPT-5.4", family: "GPT-5.4", tier: "Standard" },
-    { id: "o4-mini", label: "o4-mini", family: "o4-mini", tier: "Fast" },
-  ],
+  "codex-cli": FALLBACK_CODEX_MODELS,
   "gemini-cli": [
     { id: "", label: "Default", family: "Gemini", tier: "Auto" },
     { id: "gemini-2.5-flash", label: "2.5 Flash", family: "2.5 Flash", tier: "Fast" },
@@ -224,6 +237,7 @@ export function formatShortModelBadge(
   provider: Provider,
   model: string,
   agyModels: ModelOption[],
+  codexModels: ModelOption[] = FALLBACK_CODEX_MODELS,
 ): string {
   const m = model.trim();
   if (provider === "antigravity-cli") {
@@ -237,6 +251,15 @@ export function formatShortModelBadge(
       return `${fam} · ${tier}`;
     }
     return eff.replace(/^gemini-(4-)?/i, "").replace(/-/g, " ");
+  }
+  if (provider === "codex-cli") {
+    const eff = m || DEFAULT_MODELS["codex-cli"];
+    const found = codexModels.find((x) => x.id === eff || x.id.startsWith(`${eff}:`));
+    if (found) {
+      const tier = found.tier === "Medium" ? "Med" : found.tier;
+      return `${found.family} · ${tier}`;
+    }
+    return eff ? eff.replace(/^gpt-/i, "").replace(":", " · ") : "Codex";
   }
   const labels: Record<Provider, string> = {
     "antigravity-cli": "Antigravity",
@@ -351,6 +374,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   openaiTtsModel: "gpt-4o-mini-tts",
   omniInstruct: "female, young adult, moderate pitch",
   sttLocale: "id-ID",
+  sttEngine: "apple",
   aliveEnabled: true,
   moveMode: "notch",
   moveAnimation: "glide",
@@ -520,7 +544,7 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
     if (full || settings.agentAllowApps) {
       toolsList.push(
         'open_app(name)',
-        'move_window(preset:"main-display|second-display|next-display|left-display|right-display|left|right|center|full|top|bottom", app?)',
+        'move_window(preset:"here|main-display|second-display|next-display|left-display|right-display|left|right|center|full|top|bottom|<monitor-name>", app?)',
         'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
         'calendar_list(days?:"3")',
         'calendar_create(title, start:"YYYY-MM-DD HH:mm|tomorrow 09:00|in 30m", end?, duration_min?:"60", calendar?, location?, notes?)',

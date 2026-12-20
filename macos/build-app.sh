@@ -3,20 +3,21 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/VisiPet.app"
+APP="/Applications/VisiPet.app"
+STAGE="$(mktemp -d /tmp/visipet-build.XXXXXX)"
+trap 'rm -rf "$STAGE"' EXIT
 
-echo "1/4 Building VisiPet v3 web bundle..."
+# Never leave a duplicate VisiPet.app inside the repo folder (prevents macOS TCC picking the wrong bundle!)
+if [ -d "$ROOT/VisiPet.app" ]; then
+  echo "Removing duplicate repo copy: $ROOT/VisiPet.app"
+  rm -rf "$ROOT/VisiPet.app"
+fi
+
+echo "1/4 Building VisiPet v4.3.0 web bundle..."
 cd "$ROOT"
 npx vite build --config vite.pet.config.ts
 
-echo "2/4 Assembling VisiPet.app bundle..."
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
-cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
-cp -R "$ROOT/dist-pet/"* "$APP/Contents/Resources/web/"
-cp "$ROOT/voice/local_tts_worker.py" "$APP/Contents/Resources/local_tts_worker.py"
-
-echo "3/4 Compiling native Swift macOS host..."
+echo "2/4 Compiling native Swift macOS host..."
 swiftc -O \
   -target arm64-apple-macosx14.0 \
   -framework Cocoa \
@@ -39,10 +40,18 @@ swiftc -O \
   "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \
   "$ROOT/macos/VisiPet.swift" \
-  -o "$APP/Contents/MacOS/VisiPet"
+  -o "$STAGE/VisiPet"
 
-# Sign with a persistent Apple Development SHA-1 identity when unlocked in Keychain so macOS TCC
-# remembers Accessibility & Screen Recording across rebuilds! Falls back cleanly to ad-hoc if none unlocked.
+echo "3/4 Updating $APP IN-PLACE (preserves macOS TCC permissions — never reinstalls)..."
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
+cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
+rsync -a --delete "$ROOT/dist-pet/" "$APP/Contents/Resources/web/"
+cp "$ROOT/voice/local_tts_worker.py" "$APP/Contents/Resources/local_tts_worker.py"
+# Replace binary atomically inside existing bundle
+mv -f "$STAGE/VisiPet" "$APP/Contents/MacOS/VisiPet"
+chmod +x "$APP/Contents/MacOS/VisiPet"
+
+# Sign in-place with a persistent Apple Development SHA-1 identity so macOS TCC keeps Accessibility & Screen Recording across updates!
 SIGNED_WITH=""
 if [ -n "${VISIPET_CODESIGN_ID:-}" ]; then
   if codesign --force --deep --sign "$VISIPET_CODESIGN_ID" "$APP" >/dev/null 2>&1; then
@@ -65,16 +74,13 @@ except Exception:
 fi
 
 if [ -n "$SIGNED_WITH" ]; then
-  echo "Signed VisiPet.app persistently with Apple Development cert: ${SIGNED_WITH:0:10}..."
+  echo "4/4 Signed $APP in-place with persistent Apple Development cert: ${SIGNED_WITH:0:10}..."
 else
-  echo "No unlocked Apple Development cert found; using deterministic ad-hoc identifier."
+  echo "4/4 No unlocked Apple Development cert found; using deterministic ad-hoc identifier."
   codesign --force --deep --sign - --identifier local.visi.pet "$APP" >/dev/null 2>&1 || true
 fi
 
-echo "4/4 Installing to /Applications/VisiPet.app..."
-rm -rf /Applications/VisiPet.app
-cp -R "$APP" /Applications/VisiPet.app
-# Re-register bundle with LaunchServices so macOS System Settings & Spotlight always find VisiPet cleanly
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/VisiPet.app >/dev/null 2>&1 || true
+# Refresh LaunchServices metadata for the single canonical /Applications/VisiPet.app
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
 
-echo "Done! Installed at /Applications/VisiPet.app"
+echo "Done! Updated in-place at $APP"

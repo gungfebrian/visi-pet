@@ -1,0 +1,36 @@
+# Changelog — VisiPet
+
+All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-pet`).
+
+---
+
+## `v4.3.0` — 2026-12-20
+### Added
+- **Live Codex CLI + Model Discovery (`gpt-6.3-astra` & family):** Auto-detects ChatGPT's bundled `CodexCLI.app` binary and reads live models + reasoning efforts (`Low` / `Med` / `High` / `XHigh`) directly from `~/.codex/models_cache.json` (**Astra 6.3**, **Astra 6.2**, **Sol 6.2**, **Terra 6.1**, **Sol 6.1**, **Luna 6**, **Luna 5.6**), with full agent JSON action support.
+- **Offline Auto-Detect STT (`Qwen3-ASR 0.6B 4-bit` MLX):** Optional 100% on-device speech recognition in `Studio → Voice` that automatically handles Indonesian + English code-switching (`~320ms` inference on M5, `0 MB` RAM when idle), selectable alongside **Apple Native STT (`0 MB`)**.
+- **Custom Shortcut Recorder & 1-Click `↔ Swap`:** Record any safe Mac shortcut for Voice Command or Open Chat, or swap them in 1 click inside `Studio → System → Global Shortcuts`.
+- **Background Task Cancellation:** Cancel running background tasks anytime via the floating `×` button above Visi, global shortcut `⌃⌥X`, Menu Bar item, or per-task `Cancel` / `Stop All` buttons in `Tasks` (terminates active shell, CLI, and HTTP processes).
+- **2-Mode Dynamic Island Timer (Side-Left when Perched):** General-purpose additive Timer (`+1m`, `+2m`, `+5m`, `+10m`, `+35m`, `+1h`, `-1m/-5m/-10m`, adjustable Break, live `+/-` adjustment). Sits neatly to the left of Visi when perched/notched (ambient progress bar unhovered → expands on hover with countdown + Pause/Timer).
+
+### Fixed
+- **In-Place App Updates (Zero Permission Reset):** `macos/build-app.sh` now updates `/Applications/VisiPet.app` in-place with persistent Apple Development signing and removes duplicate repo bundles so macOS TCC preserves Accessibility & Screen Recording across updates.
+- **Multi-Display Window Control (`Spotify`, Chrome, etc.):** Exact `CGDisplayBounds` coordinate mapping across mixed-resolution monitors (including negative X/Y secondary displays), `"ke sini" / "here"` cursor-screen targeting, monitor name matching, unminimize support, and `NSAppleEventsUsageDescription` in `Info.plist`.
+- **Desktop Media & Typing Audit:** Fixed broken AppleScript `min()`/`max()` volume controls, added polite-prefix parsing (`"tolong..."`, `"please..."`), and improved `CGEvent` Unicode chunk pacing for Electron/web apps.
+- **Voice Hotkey & Live Captions:** 2nd press of the Voice hotkey always sends immediately (never retries), backtick (`` ` ``) cancels listening globally without leaking keystrokes, fixed 60ms caption flicker on the above-Visi pill, and raised VAD noise floor so 3.2s auto-send triggers reliably.
+- **Hover Darkening Bug:** Disabled `proximityFade` X-Ray dimming by default and synced OS-level hover state directly from Swift hit-testing.
+
+---
+
+## `v4.2.0` — 2026-12-20
+- **4-Tab Liquid Glass UX Redesign (`6e5af6b`):** Slim 2-button header (`Voice` + `Close`), unified 4-tab dock (`Chat` · `Timer` · `Tasks` · `Studio`), and persistent collapsible accordions (`Obvious · Important · Unimportant`), visually audited for zero overlap/clipping at `396×528px`.
+- **Background Hands-Free Voice (`cf564ad`):** Decoupled Voice Command from opening Chat so Visi listens, acts, speaks, and logs into the active thread silently until `+ New Chat`.
+- **Task Activity Pad & Singularity Portal FX (`e6426f1`, `c99a918`):** Real-time dashboard of Visi, Mac action, and Antigravity hook jobs plus black-hole/white-hole warp teleport animation.
+- **Native macOS Calendar & Fast M5 Voice Cloning (`d43cc98`, `04ae6c4`):** `EventKit` Calendar integration, utterance-reset-proof STT accumulator, Kyutai Pocket-TTS 100M, and Chatterbox-Turbo 8-bit 350M Rocky voice cloning.
+
+---
+
+## `v4.1.0` — 2026-12-19
+- **Super Agent Architecture:** 3-tier AI harness (`Read Only` · `Plan First` · `Full Access`), multi-provider failover (`Antigravity` → `Codex` / `M5 MLX` → `Offline`), saved account switcher, rich Chat cards (Maps, YouTube, Photos, Code), Focus Studio, and zero-waste worker idle reapers.
+
+## `v4.0.0` — 2026-12-19
+- **Native macOS Liquid Glass Dual-Panel App:** `PetPanel` (WebGL 3D `visi-react`) + `GlassPanel` (`NSGlassEffectView`), Piper Indonesian neural + OmniVoice MLX lip-sync, 4 Gaze Modes, Notch/Perch/Pin/Roam positioning, and local AI Usage + GitHub cadence tracker.

@@ -93,6 +93,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var isListening = false
     private var isFinalizingListen = false
     private var sttActiveLocale: String = "id-ID"
+    private var sttActiveEngine: String = "apple" // "apple" | "qwen3-asr"
+    private var qwenPcmLock = os_unfair_lock_s()
+    private var qwenPcmSamples: [Int16] = []
+    private var qwenDetectedSpeech = false
     private var configObserver: NSObjectProtocol?
 
     /// Single source of truth for Swift hotkeys & UI: true while starting, listening, or flushing final words.
@@ -154,6 +158,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private static var hfHubDir: String { NSHomeDirectory() + "/.cache/huggingface/hub" }
     private static var pocketCacheDir: String { hfHubDir + "/models--mlx-community--pocket-tts/snapshots" }
     private static var turboCacheDir: String { hfHubDir + "/models--mlx-community--chatterbox-turbo-8bit/snapshots" }
+    private static var qwen3AsrCacheDir: String { hfHubDir + "/models--mlx-community--Qwen3-ASR-0.6B-4bit/snapshots" }
 
     private static func hasNonEmptyDir(_ path: String) -> Bool {
         guard let items = try? FileManager.default.contentsOfDirectory(atPath: path) else { return false }
@@ -167,7 +172,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             "piper": hasPy && fm.fileExists(atPath: piperModelPath),
             "omnivoice": hasPy && fm.fileExists(atPath: omnivoiceModelPath),
             "pocket": hasPy && hasNonEmptyDir(pocketCacheDir),
-            "turbo": hasPy && hasNonEmptyDir(turboCacheDir)
+            "turbo": hasPy && hasNonEmptyDir(turboCacheDir),
+            "qwen3Asr": hasPy && hasNonEmptyDir(qwen3AsrCacheDir)
         ]
     }
 
@@ -821,7 +827,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                           let id = obj["id"] as? String,
                           let cb = self.workerPending.removeValue(forKey: id) else { continue }
                     let ok = (obj["ok"] as? Bool) ?? false
-                    cb(ok, obj["path"] as? String, obj["error"] as? String)
+                    let resultVal = (obj["text"] as? String) ?? (obj["path"] as? String)
+                    cb(ok, resultVal, obj["error"] as? String)
                 }
             }
         }
@@ -1020,8 +1027,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }.resume()
     }
 
-    // MARK: - Dedicated STT Input (Separate micEngine -> never interferes with playback!)
-    func startListening(locale: String) {
+    // MARK: - Dedicated STT Input (Apple Native 0 MB OR Qwen3-ASR 0.6B 4-bit Offline Auto ID+EN!)
+    func startListening(locale: String, sttEngine: String = "apple") {
         if isSpeakingFlag { stopSpeaking() }
         // Pressing voice again while already listening MUST send the captured speech, NEVER retry/restart!
         if isListeningActive {
@@ -1029,6 +1036,25 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
         isStartingListen = true
+
+        let wantQwen = (sttEngine == "qwen3-asr") && (Self.localVoiceAvailability()["qwen3Asr"] == true)
+        sttActiveEngine = wantQwen ? "qwen3-asr" : "apple"
+
+        if wantQwen {
+            // 100% offline MLX Qwen3-ASR needs ONLY Microphone access (never hits Apple Speech server!)
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] micGranted in
+                DispatchQueue.main.async {
+                    guard let self = self, self.isStartingListen else { return }
+                    guard micGranted else {
+                        self.isStartingListen = false
+                        self.onSttEvent?(["listening": false, "permission": "microphone", "error": "Izin Mikrofon dibutuhkan untuk perintah suara."])
+                        return
+                    }
+                    self.beginQwen3Recording(locale: locale)
+                }
+            }
+            return
+        }
 
         SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
             DispatchQueue.main.async {
@@ -1048,6 +1074,221 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                         }
                         self.beginRecognition(locale: locale)
                     }
+                }
+            }
+        }
+    }
+
+    private func beginQwen3Recording(locale: String) {
+        guard isStartingListen else { return }
+        sttActiveLocale = locale
+
+        let recEngine = AVAudioEngine()
+        micEngine = recEngine
+        let inputNode = recEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            isStartingListen = false
+            onSttEvent?(["listening": false, "error": "Format mikrofon tidak valid."])
+            micEngine = nil
+            return
+        }
+
+        os_unfair_lock_lock(&qwenPcmLock)
+        qwenPcmSamples.removeAll(keepingCapacity: true)
+        os_unfair_lock_unlock(&qwenPcmLock)
+        qwenDetectedSpeech = false
+
+        let inRate = inputFormat.sampleRate
+        let targetRate = 16000.0
+        let step = max(1.0, inRate / targetRate)
+        let maxSamples = 45 * 16000 // Cap cleanly at 45s (~1.4 MB)
+        var lastPush = Date.distantPast
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+            guard let self = self,
+                  let chData = buffer.floatChannelData,
+                  buffer.frameLength > 0 else { return }
+            let n = Int(buffer.frameLength)
+            let samples = chData[0]
+
+            // Fast linear decimation to 16kHz Int16 mono PCM for Qwen3-ASR
+            var chunk16k: [Int16] = []
+            chunk16k.reserveCapacity(Int(Double(n) / step) + 2)
+            var pos = 0.0
+            while pos < Double(n) {
+                let idx = Int(pos)
+                let clamped = max(-1.0, min(1.0, samples[idx]))
+                chunk16k.append(Int16(clamped * 32767.0))
+                pos += step
+            }
+            os_unfair_lock_lock(&self.qwenPcmLock)
+            if self.qwenPcmSamples.count < maxSamples {
+                self.qwenPcmSamples.append(contentsOf: chunk16k)
+            }
+            os_unfair_lock_unlock(&self.qwenPcmLock)
+
+            let now = Date()
+            if now.timeIntervalSince(lastPush) < 0.06 { return }
+            lastPush = now
+            var rms: Float = 0
+            vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
+            let db = 20.0 * log10f(max(rms, 1e-5))
+            let level = max(0.0, min(1.0, (db + 55.0) / 45.0))
+            DispatchQueue.main.async {
+                guard self.isListening else { return }
+                if level > 0.34 {
+                    self.lastVoiceActivityAt = Date()
+                    self.lastWordReceivedAt = Date()
+                    if !self.qwenDetectedSpeech {
+                        self.qwenDetectedSpeech = true
+                    }
+                    self.scheduleSttSilenceTimer(seconds: 2.8)
+                }
+                self.onSttEvent?(["listening": true, "level": level])
+            }
+        }
+
+        recEngine.prepare()
+        do {
+            try recEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            micEngine = nil
+            isStartingListen = false
+            onSttEvent?(["listening": false, "error": "Gagal menyalakan mikrofon."])
+            return
+        }
+
+        isStartingListen = false
+        isListening = true
+        isFinalizingListen = false
+        sttSubmitted = false
+        lastVoiceActivityAt = Date()
+        lastWordReceivedAt = Date()
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+        sttFlushTimer?.invalidate()
+        sttFlushTimer = nil
+        onSttEvent?(["listening": true, "text": "Qwen3 Auto (ID+EN)...", "isFinal": false])
+    }
+
+    private static func writeWav16kMono(samples: [Int16], to url: URL) -> Bool {
+        let dataBytes = UInt32(samples.count * 2)
+        let riffSize = UInt32(36 + dataBytes)
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        var v = riffSize.littleEndian
+        header.append(Data(bytes: &v, count: 4))
+        header.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        header.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt
+        var fmtLen = UInt32(16).littleEndian; header.append(Data(bytes: &fmtLen, count: 4))
+        var audioFmt = UInt16(1).littleEndian; header.append(Data(bytes: &audioFmt, count: 2))
+        var channels = UInt16(1).littleEndian; header.append(Data(bytes: &channels, count: 2))
+        var sampleRate = UInt32(16000).littleEndian; header.append(Data(bytes: &sampleRate, count: 4))
+        var byteRate = UInt32(32000).littleEndian; header.append(Data(bytes: &byteRate, count: 4))
+        var blockAlign = UInt16(2).littleEndian; header.append(Data(bytes: &blockAlign, count: 2))
+        var bitsPerSample = UInt16(16).littleEndian; header.append(Data(bytes: &bitsPerSample, count: 2))
+        header.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        var dSize = dataBytes.littleEndian; header.append(Data(bytes: &dSize, count: 4))
+        samples.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                header.append(UnsafeBufferPointer(start: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self), count: Int(dataBytes)))
+            }
+        }
+        return (try? header.write(to: url)) != nil
+    }
+
+    private func finalizeQwen3Recording(cancelled: Bool) {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+        sttFlushTimer?.invalidate()
+        sttFlushTimer = nil
+        isStartingListen = false
+        isListening = false
+        isFinalizingListen = false
+        teardownMicEngine()
+
+        os_unfair_lock_lock(&qwenPcmLock)
+        let captured = qwenPcmSamples
+        qwenPcmSamples.removeAll(keepingCapacity: false)
+        os_unfair_lock_unlock(&qwenPcmLock)
+
+        if cancelled {
+            sttSubmitted = true
+            onSttEvent?(["listening": false, "cancelled": true])
+            return
+        }
+
+        // Ignore ultra-short accidental taps (<0.28s)
+        guard captured.count >= 4500 else {
+            sttSubmitted = true
+            onSttEvent?(["listening": false])
+            return
+        }
+
+        sttSubmitted = true
+        onSttEvent?(["listening": false, "transcribing": true])
+
+        let wavURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-stt-\(UUID().uuidString).wav")
+        guard Self.writeWav16kMono(samples: captured, to: wavURL) else {
+            onSttEvent?(["listening": false, "error": "Gagal menyimpan audio untuk Qwen3-ASR."])
+            return
+        }
+
+        let reqId = UUID().uuidString
+        workerQueue.async { [weak self] in
+            guard let self = self else {
+                try? FileManager.default.removeItem(at: wavURL)
+                return
+            }
+            os_unfair_lock_lock(&self.workerMetaLock)
+            self.workerLastUsedAt = Date()
+            os_unfair_lock_unlock(&self.workerMetaLock)
+
+            guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
+                try? FileManager.default.removeItem(at: wavURL)
+                DispatchQueue.main.async {
+                    self.onSttEvent?(["listening": false, "error": "Worker Qwen3-ASR tidak tersedia."])
+                }
+                return
+            }
+
+            self.workerPending[reqId] = { [weak self] ok, textVal, err in
+                try? FileManager.default.removeItem(at: wavURL)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    let clean = (textVal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if ok && !clean.isEmpty {
+                        self.onSttEvent?(["listening": false, "text": clean, "isFinal": true])
+                    } else if !ok, let err = err, !err.isEmpty {
+                        self.onSttEvent?(["listening": false, "error": "Qwen3-ASR error: \(err)"])
+                    } else {
+                        self.onSttEvent?(["listening": false])
+                    }
+                }
+            }
+
+            let req: [String: Any] = ["id": reqId, "op": "transcribe", "audio": wavURL.path]
+            if let data = try? JSONSerialization.data(withJSONObject: req),
+               var line = String(data: data, encoding: .utf8) {
+                line.append("\n")
+                do {
+                    try stdin.write(contentsOf: Data(line.utf8))
+                } catch {
+                    self.workerPending.removeValue(forKey: reqId)
+                    try? FileManager.default.removeItem(at: wavURL)
+                    DispatchQueue.main.async {
+                        self.onSttEvent?(["listening": false, "error": "Gagal mengirim audio ke Qwen3-ASR."])
+                    }
+                }
+            }
+
+            // Safety timeout (25s allows first cold load of Qwen3-ASR-0.6B-4bit cleanly)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 25.0) { [weak self] in
+                self?.workerQueue.async {
+                    guard let self = self, let cb = self.workerPending.removeValue(forKey: reqId) else { return }
+                    cb(false, nil, "Timeout transkripsi Qwen3-ASR")
                 }
             }
         }
@@ -1384,6 +1625,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func finalizeAndStopListening(flushTail: Bool) {
+        if sttActiveEngine == "qwen3-asr" {
+            finalizeQwen3Recording(cancelled: false)
+            return
+        }
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
 
@@ -1420,6 +1665,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     // Discards partial transcript without submitting (` backtick / Cancel button / Esc)
     func cancelListening() {
         if !isListeningActive && recognitionTask == nil && micEngine == nil { return }
+        if sttActiveEngine == "qwen3-asr" {
+            finalizeQwen3Recording(cancelled: true)
+            return
+        }
         commitFinalizedTranscript(cancelled: true)
     }
 }

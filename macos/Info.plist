@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>4.3.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>430</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -34,6 +34,8 @@
     <string>VisiPet memerlukan akses Calendar agar Visi bisa membaca dan merencanakan jadwalmu.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>VisiPet dapat menyinkronkan pengingat dan rencana tugasmu dengan macOS Reminders.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>VisiPet memerlukan izin Automation agar bisa mengontrol Spotify, browser, jendela aplikasi, dan alur kerja atas perintahmu.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

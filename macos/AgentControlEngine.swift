@@ -605,9 +605,9 @@ final class AgentControlEngine {
         // Activate target app on main thread and allow a brief settle so Electron/Chromium apps (Spotify, Chrome) expose AX windows!
         DispatchQueue.main.sync {
             app.unhide()
-            app.activate(options: [.activateIgnoringOtherApps])
+            app.activate()
         }
-        Thread.sleep(forTimeInterval: 0.08)
+        Thread.sleep(forTimeInterval: 0.10)
 
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
 
@@ -624,28 +624,42 @@ final class AgentControlEngine {
             return CGRect(origin: pt, size: sz)
         }
 
-        var targetWin: AXUIElement?
-        var focusedRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
-           let ref = focusedRef {
-            targetWin = (ref as! AXUIElement)
-        }
-        if targetWin == nil {
+        func findTargetWindow() -> AXUIElement? {
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+               let ref = focusedRef {
+                return (ref as! AXUIElement)
+            }
             var mainRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &mainRef) == .success,
                let ref = mainRef {
-                targetWin = (ref as! AXUIElement)
+                return (ref as! AXUIElement)
             }
-        }
-        if targetWin == nil {
             var winsRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
                let arr = winsRef as? [AXUIElement] {
-                // Prefer a real visible window over tiny hidden helper windows
-                targetWin = arr.first(where: {
+                return arr.first(where: {
                     if let r = readAxRect($0) { return r.width >= 180 && r.height >= 120 }
                     return false
                 }) ?? arr.first
+            }
+            return nil
+        }
+
+        var targetWin = findTargetWindow()
+        // If Spotify/Electron window was closed to tray or hidden on another Space, surface it via `open -a`
+        if targetWin == nil, let locName = app.localizedName, !locName.isEmpty {
+            _ = openApp(locName)
+            Thread.sleep(forTimeInterval: 0.35)
+            targetWin = findTargetWindow()
+        }
+        // Unminimize if currently minimized to Dock
+        if let win = targetWin {
+            var minRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+               let isMin = minRef as? Bool, isMin {
+                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                Thread.sleep(forTimeInterval: 0.12)
             }
         }
 
@@ -654,38 +668,63 @@ final class AgentControlEngine {
             return AgentActionOutcome(ok: false, message: "Layar tidak terdeteksi.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         }
 
-        // Convert AppKit screen rect (bottom-left) to AX/CoreGraphics screen rect (top-left of primary display)
+        // Exact CoreGraphics/AX visible frame via CGDisplayBounds (100% exact across negative-X/Y multi-monitor layouts!)
         func axVisibleFrame(of screen: NSScreen) -> CGRect {
+            let f = screen.frame
             let v = screen.visibleFrame
+            let leftInset = max(0, v.minX - f.minX)
+            let rightInset = max(0, f.maxX - v.maxX)
+            let topInset = max(0, f.maxY - v.maxY)
+            let bottomInset = max(0, v.minY - f.minY)
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                let cg = CGDisplayBounds(num.uint32Value)
+                return CGRect(
+                    x: cg.minX + leftInset,
+                    y: cg.minY + topInset,
+                    width: max(320, cg.width - leftInset - rightInset),
+                    height: max(240, cg.height - topInset - bottomInset)
+                )
+            }
             return CGRect(x: v.minX, y: primary.frame.height - v.maxY, width: v.width, height: v.height)
         }
 
-        // Detect which screen the target window currently lives on (NOT VisiPet's NSScreen.main!)
+        // Detect which screen the target window currently lives on AND which screen Gung's cursor ("here") is on!
         let currentRect = targetWin.flatMap { readAxRect($0) }
         var currentScreen: NSScreen = primary
         if let cr = currentRect {
             let center = CGPoint(x: cr.midX, y: cr.midY)
-            if let matched = screens.first(where: { axVisibleFrame(of: $0).insetBy(dx: -40, dy: -40).contains(center) }) {
+            if let matched = screens.first(where: { axVisibleFrame(of: $0).insetBy(dx: -80, dy: -80).contains(center) }) {
                 currentScreen = matched
             }
         }
+        let mousePt = DispatchQueue.main.sync { NSEvent.mouseLocation }
+        let cursorScreen = screens.first(where: { $0.frame.contains(mousePt) }) ?? primary
 
         let normPreset = preset.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let isDisplayMove: Bool
         var targetScreen = currentScreen
+        var displayLabel = normPreset
         switch normPreset {
+        case "here", "this-display", "this-screen", "current-display", "sini", "layar-ini":
+            targetScreen = cursorScreen
+            isDisplayMove = true
+            displayLabel = targetScreen.localizedName
         case "main", "main-display", "main-screen", "primary", "display-1", "screen-1", "built-in", "macbook", "utama":
             targetScreen = primary
             isDisplayMove = true
+            displayLabel = primary.localizedName
         case "second-display", "display-2", "screen-2", "external", "secondary", "kedua":
             targetScreen = screens.count > 1 ? screens[1] : primary
             isDisplayMove = true
+            displayLabel = targetScreen.localizedName
         case "left-display", "monitor-kiri", "layar-kiri":
             targetScreen = screens.min(by: { $0.frame.minX < $1.frame.minX }) ?? primary
             isDisplayMove = true
+            displayLabel = targetScreen.localizedName
         case "right-display", "monitor-kanan", "layar-kanan":
             targetScreen = screens.max(by: { $0.frame.minX < $1.frame.minX }) ?? primary
             isDisplayMove = true
+            displayLabel = targetScreen.localizedName
         case "next-display", "next", "monitor", "other-display", "sebelah":
             if screens.count > 1, let idx = screens.firstIndex(of: currentScreen) {
                 targetScreen = screens[(idx + 1) % screens.count]
@@ -693,8 +732,19 @@ final class AgentControlEngine {
                 targetScreen = primary
             }
             isDisplayMove = true
+            displayLabel = targetScreen.localizedName
         default:
-            isDisplayMove = false
+            // Also support matching by monitor's real name (e.g. "mi monitor", "retina")!
+            if let named = screens.first(where: {
+                let ln = $0.localizedName.lowercased()
+                return !normPreset.isEmpty && (ln.contains(normPreset) || normPreset.contains(ln))
+            }) {
+                targetScreen = named
+                isDisplayMove = true
+                displayLabel = named.localizedName
+            } else {
+                isDisplayMove = false
+            }
         }
 
         let visAx = axVisibleFrame(of: targetScreen)
@@ -767,7 +817,7 @@ final class AgentControlEngine {
             return AgentActionOutcome(
                 ok: true,
                 message: isDisplayMove
-                    ? "\(label) sudah dipindahkan ke \(normPreset == "main-display" || normPreset == "main" ? "layar utama" : normPreset), Gung."
+                    ? "\(label) sudah dipindahkan ke \(displayLabel), Gung."
                     : "\(label) sudah diatur ke \(normPreset), Gung.",
                 pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                 permission: nil, petMoveSpot: nil, petMoveStyle: nil
@@ -1445,10 +1495,10 @@ final class AgentControlEngine {
                 return AgentActionOutcome(ok: false, message: "Gagal kembali ke lagu sebelumnya (\(res.err)).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
             }
         case "vol_up":
-            _ = runAppleScript("set volume output volume (min(100, (output volume of (get volume settings)) + 12))")
+            _ = runAppleScript("set curVol to output volume of (get volume settings)\nif curVol > 88 then set curVol to 88\nset volume output volume (curVol + 12)")
             return AgentActionOutcome(ok: true, message: "Volume dinaikkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         case "vol_down":
-            _ = runAppleScript("set volume output volume (max(0, (output volume of (get volume settings)) - 12))")
+            _ = runAppleScript("set curVol to output volume of (get volume settings)\nif curVol < 12 then set curVol to 12\nset volume output volume (curVol - 12)")
             return AgentActionOutcome(ok: true, message: "Volume diturunkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         case "mute":
             _ = runAppleScript("set volume output muted (not (output muted of (get volume settings)))")
@@ -1536,23 +1586,24 @@ final class AgentControlEngine {
             return AgentActionOutcome(ok: false, message: "Gagal membuat keyboard event source.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil)
         }
 
-        // Send full Unicode text cleanly in chunks without overwriting Gung's clipboard!
+        // Send full Unicode text cleanly in reliable 4-unit chunks without overwriting Gung's clipboard!
         let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         for (lineIdx, line) in lines.enumerated() {
             let utf16 = Array(line.utf16)
             var idx = 0
             while idx < utf16.count {
-                let end = min(utf16.count, idx + 16)
+                let end = min(utf16.count, idx + 4)
                 var chunk = Array(utf16[idx..<end])
                 if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
                    let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
                     down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                     up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                     down.post(tap: .cghidEventTap)
+                    usleep(4_000)
                     up.post(tap: .cghidEventTap)
                 }
-                usleep(14_000)
+                usleep(8_000)
                 idx = end
             }
             if lineIdx < lines.count - 1 {

@@ -1,14 +1,14 @@
 {
-  "name": "visi-demo",
+  "name": "visi-pet",
   "private": true,
-  "version": "0.1.0",
+  "version": "4.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "build:pet": "bash macos/build-app.sh",
-    "pet": "bash macos/build-app.sh && open VisiPet.app"
+    "pet": "bash macos/build-app.sh && open /Applications/VisiPet.app"
   },
   "dependencies": {
     "react": "^19.1.0",

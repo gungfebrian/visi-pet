@@ -36,6 +36,9 @@ enum CliBridge {
     private static let searchPaths = [
         "/Applications/Gemini.app/Contents/Helpers",
         "/Applications/Antigravity.app/Contents/Resources/bin",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+        "/Applications/Codex.app/Contents/Resources",
+        NSHomeDirectory() + "/.codex/bin",
         "/opt/homebrew/bin",
         "/usr/local/bin",
         NSHomeDirectory() + "/.local/bin",
@@ -161,6 +164,71 @@ enum CliBridge {
             return parsed
         }
         return snap
+    }
+
+    /// Dynamically reads Gung's live Codex models (e.g. gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna)
+    /// directly from `~/.codex/models_cache.json` + `~/.codex/config.toml` so new OpenAI/Codex releases appear automatically!
+    static func fetchCodexModels() -> [[String: String]] {
+        let cachePath = NSHomeDirectory() + "/.codex/models_cache.json"
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: cachePath)),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["models"] as? [[String: Any]] else {
+            return []
+        }
+
+        let allowedEfforts: [(key: String, label: String)] = [
+            ("low", "Low"),
+            ("medium", "Medium"),
+            ("high", "High"),
+            ("xhigh", "XHigh")
+        ]
+
+        var out: [[String: String]] = []
+        var seen = Set<String>()
+
+        for entry in list {
+            guard let slug = entry["slug"] as? String, !slug.isEmpty else { continue }
+            let visibility = (entry["visibility"] as? String) ?? "list"
+            guard visibility == "list" else { continue }
+
+            let rawName = ((entry["display_name"] as? String) ?? slug).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Compact clean family badge: "GPT-6.3-Astra" -> "Astra 6.3", "GPT-6.2-Sol" -> "Sol 6.2"
+            let family: String
+            if let rx = try? NSRegularExpression(pattern: #"^gpt-([0-9.]+)-([a-z0-9]+)$"#, options: [.caseInsensitive]),
+               let m = rx.firstMatch(in: slug, range: NSRange(slug.startIndex..., in: slug)),
+               let rVer = Range(m.range(at: 1), in: slug),
+               let rName = Range(m.range(at: 2), in: slug) {
+                let ver = String(slug[rVer])
+                let nm = String(slug[rName]).capitalized
+                family = "\(nm) \(ver)"
+            } else {
+                family = rawName.replacingOccurrences(of: "GPT-", with: "").replacingOccurrences(of: "-", with: " ")
+            }
+
+            let supported = (entry["supported_reasoning_levels"] as? [[String: Any]])?
+                .compactMap { ($0["effort"] as? String)?.lowercased() } ?? []
+            let matchingEfforts = allowedEfforts.filter { supported.contains($0.key) }
+
+            if matchingEfforts.isEmpty {
+                if !seen.contains(slug) {
+                    seen.insert(slug)
+                    out.append(["id": slug, "label": rawName, "family": family, "tier": "Auto"])
+                }
+            } else {
+                for eff in matchingEfforts {
+                    let fullId = "\(slug):\(eff.key)"
+                    guard !seen.contains(fullId) else { continue }
+                    seen.insert(fullId)
+                    out.append([
+                        "id": fullId,
+                        "label": "\(rawName) (\(eff.label))",
+                        "family": family,
+                        "tier": eff.label
+                    ])
+                }
+            }
+        }
+        return out
     }
 
     // MARK: - On-Demand Apple Silicon M5 Native MLX Local LLM (`mlx_lm server`, 0 MB idle!)
@@ -890,7 +958,8 @@ enum CliBridge {
             clearCachedAccountEmail()
             resetAntigravityWorker(rewarm: true)
         case "codex":
-            openAppOrScript(appPath: nil, terminalCmd: "codex logout; codex login")
+            let codexBin = findBinary("codex") ?? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+            openAppOrScript(appPath: nil, terminalCmd: "\"\(codexBin)\" logout; \"\(codexBin)\" login")
         case "gemini":
             openAppOrScript(appPath: nil, terminalCmd: "gemini")
         case "claude":
@@ -1028,34 +1097,24 @@ enum CliBridge {
                 switch cli {
                 case "codex":
                     let tmpOut = NSTemporaryDirectory() + "visipet-codex-out-\(UUID().uuidString).txt"
-                    let tmpSchema = NSTemporaryDirectory() + "visipet-codex-schema-\(UUID().uuidString).json"
                     outFile = tmpOut
-                    schemaFile = tmpSchema
-                    let schemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "reply": { "type": "string" },
-                        "pleasure": { "type": "number" },
-                        "arousal": { "type": "number" },
-                        "dominance": { "type": "number" },
-                        "gesture": { "type": "string" }
-                      },
-                      "required": ["reply", "pleasure", "arousal", "dominance", "gesture"],
-                      "additionalProperties": false
-                    }
-                    """
-                    try? schemaJson.write(toFile: tmpSchema, atomically: true, encoding: .utf8)
+                    // Do NOT lock `--output-schema` to reply-only so Codex (e.g. gpt-6.3-astra) can return full agent `action`/`args` JSON too!
                     var args = [
                         "exec",
                         "--skip-git-repo-check",
                         "--ephemeral",
                         "-s", "read-only",
-                        "--output-schema", tmpSchema,
                         "-o", tmpOut
                     ]
-                    if let m = model, !m.isEmpty {
-                        args.append(contentsOf: ["-m", m])
+                    if let rawM = model?.trimmingCharacters(in: .whitespacesAndNewlines), !rawM.isEmpty {
+                        let parts = rawM.split(separator: ":", maxSplits: 1).map(String.init)
+                        let slug = parts[0]
+                        if !slug.isEmpty {
+                            args.append(contentsOf: ["-m", slug])
+                        }
+                        if parts.count == 2 && !parts[1].isEmpty {
+                            args.append(contentsOf: ["-c", "model_reasoning_effort=\(parts[1])"])
+                        }
                     }
                     if let img = imagePath {
                         args.append(contentsOf: ["-i", img])

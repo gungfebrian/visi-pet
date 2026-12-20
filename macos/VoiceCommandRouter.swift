@@ -104,38 +104,53 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 0B. Instant Window & Multi-Display Move / Tile (supports "move spotify to main screen", "pindahin chrome ke layar utama/monitor 2", "jendela kiri", etc.)
-        let isMoveVerb = lower.hasPrefix("move ") || lower.hasPrefix("pindah ") || lower.hasPrefix("pindahkan ") || lower.hasPrefix("pindahin ") || lower.hasPrefix("geser ") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ")
-        let mentionsDisplay = lower.contains("main screen") || lower.contains("main display") || lower.contains("layar utama") || lower.contains("monitor utama") || lower.contains("primary screen") || lower.contains("primary display") || lower.contains("display 1") || lower.contains("display 2") || lower.contains("monitor 1") || lower.contains("monitor 2") || lower.contains("layar 1") || lower.contains("layar 2") || lower.contains("external display") || lower.contains("external monitor") || lower.contains("next display") || lower.contains("other display") || lower.contains("layar sebelah") || lower.contains("monitor sebelah") || lower.contains("display sebelah")
-        let isPetSelfMove = lower.hasPrefix("move to ") || lower.hasPrefix("pindah ke ") || lower.hasPrefix("geser ke ") || lower.hasPrefix("teleport")
-        if (lower.contains("jendela") || lower.contains("window") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ") || (isMoveVerb && mentionsDisplay && !isPetSelfMove)) {
+        // 0B. Instant Window & Multi-Display Move / Tile
+        // Handles polite prefixes ("tolong pindahin spotify ke sini", "please move spotify to main screen", "move spotify to mi monitor", etc.)
+        let cmdTrim = trimmed
+            .replacingOccurrences(of: #"^(?:hey\s+visi|visi|tolong|coba|please|can\s+you|bisa\s+tolong|bisa)\s*,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmdLow = cmdTrim.lowercased()
+        let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah ") || cmdLow.hasPrefix("pindahkan ") || cmdLow.hasPrefix("pindahin ") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ")
+        let mentionsDisplay = cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") || cmdLow.contains("mi monitor") || cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary screen") || cmdLow.contains("primary display") || cmdLow.contains("display 1") || cmdLow.contains("display 2") || cmdLow.contains("monitor 1") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 1") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("next display") || cmdLow.contains("other display") || cmdLow.contains("layar sebelah") || cmdLow.contains("monitor sebelah") || cmdLow.contains("display sebelah") || cmdLow.contains("layar kiri") || cmdLow.contains("layar kanan")
+        let isPetSelfMove = cmdLow.hasPrefix("move to ") || cmdLow.hasPrefix("pindah ke ") || cmdLow.hasPrefix("geser ke ") || cmdLow.hasPrefix("teleport")
+        if (cmdLow.contains("jendela") || cmdLow.contains("window") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || (isMoveVerb && mentionsDisplay && !isPetSelfMove)) {
             var preset = ""
-            if lower.contains("main screen") || lower.contains("main display") || lower.contains("layar utama") || lower.contains("monitor utama") || lower.contains("primary") || lower.contains("display 1") || lower.contains("monitor 1") || lower.contains("layar 1") || lower.contains("macbook") {
+            if cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") {
+                preset = "here"
+            } else if cmdLow.contains("mi monitor") {
+                preset = "mi monitor"
+            } else if cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary") || cmdLow.contains("display 1") || cmdLow.contains("monitor 1") || cmdLow.contains("layar 1") || cmdLow.contains("macbook") {
                 preset = "main-display"
-            } else if lower.contains("display 2") || lower.contains("monitor 2") || lower.contains("layar 2") || lower.contains("external") || lower.contains("kedua") || lower.contains("second display") {
+            } else if cmdLow.contains("display 2") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("kedua") || cmdLow.contains("second display") {
                 preset = "second-display"
-            } else if lower.contains("left display") || lower.contains("layar kiri") || lower.contains("monitor kiri") {
+            } else if cmdLow.contains("left display") || cmdLow.contains("layar kiri") || cmdLow.contains("monitor kiri") {
                 preset = "left-display"
-            } else if lower.contains("right display") || lower.contains("layar kanan") || lower.contains("monitor kanan") {
+            } else if cmdLow.contains("right display") || cmdLow.contains("layar kanan") || cmdLow.contains("monitor kanan") {
                 preset = "right-display"
-            } else if lower.contains("monitor") || lower.contains("display") || lower.contains("layar") || lower.contains("screen") {
+            } else if cmdLow.contains("monitor") || cmdLow.contains("display") || cmdLow.contains("layar") || cmdLow.contains("screen") {
                 preset = "next-display"
-            } else if lower.contains("kiri") || lower.contains("left") { preset = "left" }
-            else if lower.contains("kanan") || lower.contains("right") { preset = "right" }
-            else if lower.contains("tengah") || lower.contains("center") { preset = "center" }
-            else if lower.contains("penuh") || lower.contains("full") || lower.contains("max") { preset = "full" }
-            else if lower.contains("atas") || lower.contains("top") { preset = "top" }
-            else if lower.contains("bawah") || lower.contains("bottom") { preset = "bottom" }
+            } else if cmdLow.contains("kiri") || cmdLow.contains("left") { preset = "left" }
+            else if cmdLow.contains("kanan") || cmdLow.contains("right") { preset = "right" }
+            else if cmdLow.contains("tengah") || cmdLow.contains("center") { preset = "center" }
+            else if cmdLow.contains("penuh") || cmdLow.contains("full") || cmdLow.contains("max") { preset = "full" }
+            else if cmdLow.contains("atas") || cmdLow.contains("top") { preset = "top" }
+            else if cmdLow.contains("bawah") || cmdLow.contains("bottom") { preset = "bottom" }
 
-            // Extract optional target app name (e.g. "move spotify to main screen" -> "spotify")
+            // Extract optional target app name (e.g. "pindahin spotify ke sini" or "move spotify here")
             var extractedApp = ""
-            if let rx = try? NSRegularExpression(pattern: "^(?:move|pindahkan|pindahin|pindah|geser|tile|snap)\\s+(?:the\\s+|aplikasi\\s+|app\\s+)?([a-z0-9 .+_-]{2,28}?)\\s+(?:to|ke|on|di)\\b", options: [.caseInsensitive]),
-               let m = rx.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-               let r = Range(m.range(at: 1), in: trimmed) {
-                let cand = String(trimmed[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let cl = cand.lowercased()
-                if cl != "window" && cl != "jendela" && cl != "this" && cl != "ini" && cl != "visi" && cl != "display" && cl != "screen" {
-                    extractedApp = cand
+            let appPatterns = [
+                #"^(?:move|pindahkan|pindahin|pindah|geser|bawa|tarik|tile|snap)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28}?)\s+(?:to|ke|kesini|on|di|here)\b"#,
+            ]
+            for pat in appPatterns {
+                if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
+                   let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+                   let r = Range(m.range(at: 1), in: cmdTrim) {
+                    let cand = String(cmdTrim[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cl = cand.lowercased()
+                    if cl != "window" && cl != "jendela" && cl != "this" && cl != "ini" && cl != "visi" && cl != "display" && cl != "screen" {
+                        extractedApp = cand
+                        break
+                    }
                 }
             }
 
@@ -143,7 +158,7 @@ enum VoiceCommandRouter {
                 var args: [String: String] = ["preset": preset]
                 if !extractedApp.isEmpty { args["app"] = extractedApp }
                 let targetLabel = extractedApp.isEmpty ? "jendela" : extractedApp
-                let destLabel = preset == "main-display" ? "layar utama" : preset
+                let destLabel = preset == "here" ? "layar ini" : (preset == "main-display" ? "layar utama" : preset)
                 return VoiceCommandResult(
                     handled: true,
                     reply: "Memindahkan \(targetLabel) ke \(destLabel), Gung.",
@@ -364,9 +379,9 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 0F. Native Keyboard Typing & Key Press ("type ...", "ketik ...", "press enter")
-        if lower.hasPrefix("type ") || lower.hasPrefix("ketik ") || lower.hasPrefix("ketikkan ") || lower.hasPrefix("tuliskan ") {
-            var body = trimmed
+        // 0F. Native Keyboard Typing & Key Press ("type ...", "ketik ...", "tolong ketik ...", "press enter")
+        if cmdLow.hasPrefix("type ") || cmdLow.hasPrefix("ketik ") || cmdLow.hasPrefix("ketikkan ") || cmdLow.hasPrefix("tuliskan ") {
+            var body = cmdTrim
                 .replacingOccurrences(of: #"^(?:type|ketikkan|ketik|tuliskan)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             var submit = false

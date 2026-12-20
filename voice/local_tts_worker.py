@@ -39,9 +39,11 @@ _pocket_model = None
 _pocket_state_cache = {}  # (path, mtime) -> cached pocket-tts speaker model_state
 _turbo_model = None
 _turbo_conds_cache = {}  # (path, mtime) -> cached chatterbox-turbo conditionals
+_qwen3_asr_model = None
 
 POCKET_REPO = "mlx-community/pocket-tts"
 TURBO_REPO = "mlx-community/chatterbox-turbo-8bit"
+QWEN3_ASR_REPO = "mlx-community/Qwen3-ASR-0.6B-4bit"
 
 
 def _unload_other_mlx_models(keep: str) -> None:
@@ -387,6 +389,22 @@ def synthesize_turbo(text: str, out_path: str, ref_audio: str = "") -> None:
         wf.writeframes(int16.tobytes())
 
 
+def transcribe_qwen3_asr(audio_path: str) -> str:
+    """100% offline Apple Silicon M5 multilingual STT (Auto-detects Indonesian + English code-switching!)."""
+    global _qwen3_asr_model
+    if not audio_path or not Path(audio_path).is_file():
+        raise ValueError("Missing audio file for transcription")
+    if _qwen3_asr_model is None:
+        from mlx_audio.stt.utils import load_model
+        _qwen3_asr_model = load_model(QWEN3_ASR_REPO)
+    res = _qwen3_asr_model.generate(audio_path)
+    raw = str(getattr(res, "text", res) or "").strip()
+    # Strip any special <|...|> or language prefix markers if emitted
+    clean = re.sub(r"<\|[^|>]+\|>", "", raw).strip()
+    clean = re.sub(r"^language\s+[A-Za-z]+\s*", "", clean, flags=re.IGNORECASE).strip()
+    return clean
+
+
 def main() -> None:
     emit({"ready": True})
     for line in sys.stdin:
@@ -397,6 +415,14 @@ def main() -> None:
         try:
             req = json.loads(line)
             req_id = str(req.get("id", ""))
+            op = req.get("op", "tts")
+            if op == "transcribe":
+                t0 = time.perf_counter()
+                audio_path = str(req.get("audio", "") or "")
+                transcript = transcribe_qwen3_asr(audio_path)
+                ms = round((time.perf_counter() - t0) * 1000)
+                emit({"id": req_id, "ok": True, "text": transcript, "ms": ms})
+                continue
             engine = req.get("engine", "piper")
             text = clean_text(req.get("text", ""))
             out_path = req.get("out", "")

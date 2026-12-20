@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var refLang: String = ""
         var language: String = "id"
         var sttLocale: String = "id-ID"
+        var sttEngine: String = "apple"
         var openaiVoice: String = "coral"
         var openaiModel: String = "gpt-4o-mini-tts"
         var openaiKey: String = ""
@@ -511,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         voiceEngine.stopSpeaking()
         setVoiceCancelHotkeyActive(true)
-        voiceEngine.startListening(locale: voicePrefs.sttLocale)
+        voiceEngine.startListening(locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
     }
 
     private func toggleVoiceMuteFromAnywhere() {
@@ -767,6 +768,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 if (payload["cancelled"] as? Bool) == true {
                     petCmd["pill"] = "Cancelled"
                     petCmd["pillDuration"] = 900
+                } else if (payload["transcribing"] as? Bool) == true {
+                    petCmd["pill"] = "Transcribing..."
+                    petCmd["pillDuration"] = 8000
                 }
                 self.sendPetCommand(petCmd)
             }
@@ -1705,6 +1709,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let loc = body["sttLocale"] as? String, !loc.isEmpty {
                 voicePrefs.sttLocale = loc
             }
+            if let se = body["sttEngine"] as? String, !se.isEmpty {
+                voicePrefs.sttEngine = se
+            }
             if let ov = body["openaiVoice"] as? String { voicePrefs.openaiVoice = ov }
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
             if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
@@ -1772,11 +1779,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let ollamaUrl = (body["ollamaUrl"] as? String) ?? "http://127.0.0.1:11434"
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let agyModels = CliBridge.fetchAntigravityModels(forceRefresh: force)
+                let codexModels = CliBridge.fetchCodexModels()
                 if includeOllama {
                     CliBridge.checkOllamaStatus(baseUrl: ollamaUrl) { ollamaInfo in
                         self?.resolveProxy(on: senderWebView, id: id, payload: [
                             "ok": true,
                             "antigravity": agyModels,
+                            "codex": codexModels,
                             "ollama": ollamaInfo
                         ])
                     }
@@ -1784,6 +1793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     self?.resolveProxy(on: senderWebView, id: id, payload: [
                         "ok": true,
                         "antigravity": agyModels,
+                        "codex": codexModels,
                         "ollamaInstalled": CliBridge.isOllamaInstalled()
                     ])
                 }
@@ -1879,12 +1889,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             voiceEngine.stopSpeaking()
         case "startListen":
             let locale = (body["locale"] as? String) ?? voicePrefs.sttLocale
+            let sttEngine = (body["sttEngine"] as? String) ?? voicePrefs.sttEngine
             if voiceEngine.isListeningActive {
                 setVoiceCancelHotkeyActive(false)
                 voiceEngine.stopListening()
             } else {
                 setVoiceCancelHotkeyActive(true)
-                voiceEngine.startListening(locale: locale)
+                voiceEngine.startListening(locale: locale, sttEngine: sttEngine)
             }
         case "stopListen":
             setVoiceCancelHotkeyActive(false)
@@ -2576,9 +2587,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if method == "GET" && path == "/models" {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let models = CliBridge.fetchAntigravityModels(forceRefresh: false)
+                let codexModels = CliBridge.fetchCodexModels()
                 let payload: [String: Any] = [
                     "ok": true,
                     "antigravity": models,
+                    "codex": codexModels,
                     "ollamaInstalled": CliBridge.isOllamaInstalled()
                 ]
                 let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false}".utf8)
