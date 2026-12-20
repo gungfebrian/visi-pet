@@ -143,7 +143,41 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 0D. Instant Browser Tab & Video/Spotify Controls
+        // 0D. Instant Browser Tab Moving, Tab Search, Video/Spotify & Workflow Controls
+        if lower.contains("pindah tab") || lower.contains("move tab") || lower.contains("popout tab") || lower.contains("tab ke jendela") || lower.contains("tab ke window") {
+            let dir: String
+            if lower.contains("kiri") || lower.contains("left") { dir = "left" }
+            else if lower.contains("kanan") || lower.contains("right") { dir = "right" }
+            else if lower.contains("lain") || lower.contains("next window") || lower.contains("berikutnya") { dir = "next_window" }
+            else { dir = "new_window" }
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Memindahkan tab browser, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(type: "move_tab", args: ["direction": dir], reason: "Move browser tab")
+            )
+        }
+        if lower.hasPrefix("cari tab ") || lower.hasPrefix("switch tab ") || lower.hasPrefix("pindah ke tab ") {
+            let q = trimmed
+                .replacingOccurrences(of: "^(cari tab|switch tab|pindah ke tab)\\s+", with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mencari tab '\(q)' di browser, Gung.",
+                    agentAction: AgentActionRequest(type: "switch_tab", args: ["query": q], reason: "Switch browser tab")
+                )
+            }
+        }
+        if lower == "buka gmail" || lower == "open gmail" || lower == "buka email" || lower == "cek email" {
+            return VoiceCommandResult(handled: true, reply: "Membuka Gmail, Gung.", agentAction: AgentActionRequest(type: "open_workflow", args: ["target": "gmail"], reason: "Open Gmail"))
+        }
+        if lower == "buka whatsapp" || lower == "open whatsapp" || lower == "buka wa" || lower == "cek wa" {
+            return VoiceCommandResult(handled: true, reply: "Membuka WhatsApp, Gung.", agentAction: AgentActionRequest(type: "open_workflow", args: ["target": "whatsapp"], reason: "Open WhatsApp"))
+        }
+        if lower.contains("memori notion") || lower.contains("notion visi") || lower == "open memory" {
+            return VoiceCommandResult(handled: true, reply: "Membuka halaman Memori Visi di Notion, Gung.", agentAction: AgentActionRequest(type: "open_workflow", args: ["target": "notion_memory"], reason: "Open Visi Notion Memory"))
+        }
         if lower == "tab baru" || lower == "new tab" {
             return VoiceCommandResult(handled: true, reply: "Membuka tab baru.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "new_tab"], reason: "New tab"))
         }
@@ -238,7 +272,8 @@ enum VoiceCommandRouter {
                 (["jarvis"], "jarvis", "Suara Jarvis aktif, Gung. Siap bantu."),
                 (["tars"], "tars", "Suara Tars aktif, Gung."),
                 (["baymax"], "baymax", "Halo Gung, suara Baymax aktif."),
-                (["coach", "mentor"], "coach", "Mode Coach aktif, Gung."),
+                (["coach", "mentor", "chris"], "coach", "Mode Coach aktif, Gung."),
+                (["warren", "buffett", "buffet"], "warren", "Mode Warren aktif, Gung."),
                 (["visi", "default", "normal"], "visi", "Kembali ke suara Visi default.")
             ]
             for pm in personaMatches {

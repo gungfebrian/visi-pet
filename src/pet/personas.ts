@@ -101,6 +101,11 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
     appleVoiceEn: "Daniel",
     appleRateWpm: 180,
     openaiVoice: "ash",
+    refAudioPath: "builtin:jarvis-en",
+    refAudioName: "Jarvis-Studio.wav (EN)",
+    refAudioLang: "en",
+    refText:
+      "Good morning. All systems are online and calibrated. Ready whenever you would like to begin.",
     promptStyle:
       "Talk naturally with a calm, articulate, composed tone and light understated wit. " +
       "Avoid theatrical sci-fi cliches; just be sharp, polite, and genuinely helpful.",
@@ -151,20 +156,49 @@ export const BUILTIN_PERSONAS: VoicePersona[] = [
   {
     id: "coach",
     name: "Coach",
-    source: "Study & Mentor · ID & EN",
-    tagline: "Clear, practical & focused",
+    source: "Tactical Mentor · ID & EN",
+    tagline: "Calm FM-DJ cadence, sharp & steady (Chris Voss vibe)",
     supportedLangs: ["id", "en"],
     voiceFx: "none",
-    omniInstruct: "male, young adult, clear, moderate pitch",
+    omniInstruct: "male, middle-aged, calm, warm, low pitch",
     appleVoice: "Damayanti",
     appleVoiceId: "Damayanti",
     appleVoiceEn: "Daniel",
-    appleRateWpm: 190,
-    openaiVoice: "nova",
+    appleRateWpm: 176,
+    openaiVoice: "ash",
+    refAudioPath: "builtin:coach-en",
+    refAudioName: "Coach-Studio.wav (EN)",
+    refAudioLang: "en",
+    refText:
+      "Take a breath and slow the room down. Let us focus on the single highest leverage move right now.",
     promptStyle:
-      "Be a clear, practical, encouraging engineering mentor. Keep replies crisp and natural without barking slogans.",
-    sampleLineId: "Halo Gung. Mau latihan soal, review kode, atau diskusi ide hari ini?",
-    sampleLineEn: "Hey Gung. Want to practice a problem, review code, or talk through an idea today?",
+      "Speak with a calm, steady, late-night-FM-DJ mentor cadence (inspired by Chris Voss & great engineering coaches). Ask one crisp calibrated question when helpful, stay grounded and encouraging.",
+    sampleLineId: "Halo Gung. Pelan-pelan kita bedah masalahnya, langkah kecil mana yang paling berdampak sekarang?",
+    sampleLineEn: "Hey Gung. Let us break this down calmly — what is the single highest-leverage move right now?",
+    builtin: true,
+  },
+  {
+    id: "warren",
+    name: "Warren",
+    source: "Wise Mentor · ID & EN",
+    tagline: "Warm, patient, clear-headed long-term thinker",
+    supportedLangs: ["id", "en"],
+    voiceFx: "none",
+    omniInstruct: "male, elderly, warm, calm, moderate pitch",
+    appleVoice: "Damayanti",
+    appleVoiceId: "Damayanti",
+    appleVoiceEn: "Daniel",
+    appleRateWpm: 168,
+    openaiVoice: "sage",
+    refAudioPath: "builtin:warren-en",
+    refAudioName: "Warren-Studio.wav (EN)",
+    refAudioLang: "en",
+    refText:
+      "Good habits compound quietly every single day. Stay patient, keep things simple, and focus on what matters.",
+    promptStyle:
+      "Speak with warm, folksy, crystal-clear wisdom and patience (inspired by Warren Buffett). Use simple everyday analogies, focus on compounding habits and clarity, never pretentious or preachy.",
+    sampleLineId: "Halo Gung. Hal-hal besar selalu datang dari kebiasaan kecil yang konsisten tiap hari. Mau fokus ke mana dulu?",
+    sampleLineEn: "Hello Gung. Good habits compound quietly every day. What is the one thing worth your focus today?",
     builtin: true,
   },
 ];
@@ -218,9 +252,18 @@ export function resolvePersona(id: string | undefined, customs?: VoicePersona[])
   return all.find((p) => p.id === id) ?? BUILTIN_PERSONAS[0];
 }
 
-// Keep spoken text clean and natural without artificial robotic pauses
+// Keep spoken text clean and natural without markdown, URLs, map tags, or artificial pauses
 export function shapeSpokenDelivery(text: string, _persona: VoicePersona): string {
-  return text.replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim().slice(0, 500);
+  return text
+    .replace(/\[\[map:[^\]]+\]\]/gi, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/[*_`#~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
 }
 
 export function parseImportedPersonaJson(raw: string): VoicePersona | null {

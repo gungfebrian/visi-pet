@@ -252,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: - Panel 2: Native Apple Liquid Glass Panel (NSGlassEffectView on macOS 26+)
     private func setupGlassPanel() {
-        let size = NSSize(width: 356, height: 452)
+        let size = NSSize(width: 396, height: 528)
         glassPanel = GlassPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],

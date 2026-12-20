@@ -7,15 +7,25 @@ import Foundation
 // and frouaix/MCPAppleScript (strict typed allowlist + Owner Confirmation Gate — zero raw shell execution).
 
 struct AgentPolicy {
+    // 3-Tier AI Harness Permission Mode:
+    //   "restricted" -> Chat-only / read-only (blocks OS, browser, MCP, delegation; only pet_move allowed)
+    //   "ask"        -> Safe OS/browser actions auto-run; risky/MCP/external AI delegation ask Owner Approval first
+    //   "full"       -> Allow All (autonomous personal agent for Gung — still hard-blocks banking/Keychain domains!)
+    var permissionMode: String = "ask"
     var masterEnabled: Bool = true
     var allowAppsAndWindows: Bool = true
     var allowBrowserAndMedia: Bool = true
     var allowAntigravityMcp: Bool = false
+    var allowExternalAiDelegation: Bool = true
     var requireConfirmRisky: Bool = true
+    var notionMemoryUrl: String = ""
 }
 
 struct AgentActionRequest {
-    let type: String // open_app | move_window | youtube_search | open_url | browser_control | media_control | pet_move | antigravity_mcp
+    // Typed allowlist:
+    //   open_app | move_window | youtube_search | open_url | browser_control | media_control
+    //   move_tab | switch_tab | open_workflow | delegate_ai | web_search | pet_move | antigravity_mcp
+    let type: String
     let args: [String: String]
     let reason: String
 }
@@ -92,11 +102,18 @@ final class AgentControlEngine {
     func updatePolicy(_ dict: [String: Any]) {
         lock.lock()
         defer { lock.unlock() }
+        if let mode = dict["permissionMode"] as? String, ["restricted", "ask", "full"].contains(mode) {
+            policy.permissionMode = mode
+        }
         if let v = dict["masterEnabled"] as? Bool { policy.masterEnabled = v }
         if let v = dict["allowAppsAndWindows"] as? Bool { policy.allowAppsAndWindows = v }
         if let v = dict["allowBrowserAndMedia"] as? Bool { policy.allowBrowserAndMedia = v }
         if let v = dict["allowAntigravityMcp"] as? Bool { policy.allowAntigravityMcp = v }
+        if let v = dict["allowExternalAiDelegation"] as? Bool { policy.allowExternalAiDelegation = v }
         if let v = dict["requireConfirmRisky"] as? Bool { policy.requireConfirmRisky = v }
+        if let u = dict["notionMemoryUrl"] as? String {
+            policy.notionMemoryUrl = u.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     func policyDict() -> [String: Any] {
@@ -104,11 +121,14 @@ final class AgentControlEngine {
         let p = policy
         lock.unlock()
         return [
+            "permissionMode": p.permissionMode,
             "masterEnabled": p.masterEnabled,
             "allowAppsAndWindows": p.allowAppsAndWindows,
             "allowBrowserAndMedia": p.allowBrowserAndMedia,
             "allowAntigravityMcp": p.allowAntigravityMcp,
+            "allowExternalAiDelegation": p.allowExternalAiDelegation,
             "requireConfirmRisky": p.requireConfirmRisky,
+            "notionMemoryUrl": p.notionMemoryUrl,
             "accessibilityGranted": AXIsProcessTrusted()
         ]
     }
@@ -139,11 +159,13 @@ final class AgentControlEngine {
             return
         }
 
-        // Strict Owner-Only Master Gate
-        guard p.masterEnabled else {
+        // Strict 3-Tier AI Harness Gate (Restricted / Ask First / Full Access)
+        guard p.masterEnabled && p.permissionMode != "restricted" else {
             completion(AgentActionOutcome(
                 ok: false,
-                message: "Agent Control sedang OFF. Nyalakan di Settings → Privacy jika ingin aku menjalankan aksi ini, Gung.",
+                message: p.permissionMode == "restricted"
+                    ? "Harness Mode sedang Restricted (Read-Only). Ubah ke Ask First atau Full Access untuk menjalankan aksi ini, Gung."
+                    : "Agent Control sedang OFF. Nyalakan di Settings → Agent jika ingin aku menjalankan aksi ini, Gung.",
                 pendingId: nil,
                 pendingTitle: nil,
                 pendingDetail: nil,
@@ -154,33 +176,45 @@ final class AgentControlEngine {
             return
         }
 
-        // Category permission checks
+        let isFullAccess = (p.permissionMode == "full")
+
+        // Category permission checks (Full Access unlocks categories cleanly for Gung while preserving domain safety!)
         switch req.type {
-        case "open_app", "move_window":
-            guard p.allowAppsAndWindows else {
+        case "open_app", "move_window", "open_workflow":
+            guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
-                    message: "Izin App & Window Control sedang OFF di Privacy Settings.",
+                    message: "Izin App & Window Control sedang OFF di Agent Settings.",
                     pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                     permission: "policy", petMoveSpot: nil, petMoveStyle: nil
                 ))
                 return
             }
-        case "youtube_search", "open_url", "browser_control", "media_control":
-            guard p.allowBrowserAndMedia else {
+        case "youtube_search", "open_url", "browser_control", "media_control", "move_tab", "switch_tab", "web_search":
+            guard isFullAccess || p.allowBrowserAndMedia else {
                 completion(AgentActionOutcome(
                     ok: false,
-                    message: "Izin Browser & Media Control sedang OFF di Privacy Settings.",
+                    message: "Izin Browser & Media Control sedang OFF di Agent Settings.",
                     pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                     permission: "policy", petMoveSpot: nil, petMoveStyle: nil
                 ))
                 return
             }
         case "antigravity_mcp":
-            guard p.allowAntigravityMcp else {
+            guard isFullAccess || p.allowAntigravityMcp else {
                 completion(AgentActionOutcome(
                     ok: false,
-                    message: "Antigravity MCP Bridge sedang OFF. Aktifkan di Settings → Privacy kalau mau aku pakai tool/MCP Antigravity, Gung.",
+                    message: "Antigravity MCP Bridge sedang OFF. Aktifkan di Settings → Agent atau pakai Full Access, Gung.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+        case "delegate_ai":
+            guard isFullAccess || p.allowExternalAiDelegation else {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Delegasi ke Gemini / ChatGPT sedang OFF di Agent Settings.",
                     pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                     permission: "policy", petMoveSpot: nil, petMoveStyle: nil
                 ))
@@ -196,16 +230,23 @@ final class AgentControlEngine {
             return
         }
 
-        // Risk tier check (Owner Approval Card for mutating / closing / MCP tool actions)
+        // Risk tier check:
+        // - In "full" (Allow All) mode -> execute immediately without interrupting!
+        // - In "ask" mode -> ask Owner Approval Card for mutating / closing / MCP / external AI delegation actions!
         let isRisky = (req.type == "antigravity_mcp") ||
+                      (req.type == "delegate_ai") ||
                       (req.type == "browser_control" && req.args["action"] == "close_tab")
 
-        if isRisky && p.requireConfirmRisky && !bypassConfirm {
+        if isRisky && !isFullAccess && p.requireConfirmRisky && !bypassConfirm {
             let id = "act-\(UUID().uuidString.prefix(8))"
             let title: String
             let detail: String
             if req.type == "antigravity_mcp" {
                 title = "Run Antigravity MCP Task"
+                detail = req.args["task"] ?? req.reason
+            } else if req.type == "delegate_ai" {
+                let target = (req.args["target"] ?? "antigravity").uppercased()
+                title = "Delegate to \(target)"
                 detail = req.args["task"] ?? req.reason
             } else {
                 title = "Close Active Browser Tab"
@@ -292,6 +333,34 @@ final class AgentControlEngine {
                 let act = (req.args["action"] ?? "get_tab").lowercased()
                 let res = Self.controlBrowser(action: act)
                 completion(res)
+
+            case "move_tab":
+                let dir = (req.args["direction"] ?? req.args["target"] ?? "new_window").lowercased()
+                let res = Self.moveBrowserTab(direction: dir)
+                completion(res)
+
+            case "switch_tab":
+                let query = (req.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.switchBrowserTab(query: query)
+                completion(res)
+
+            case "open_workflow":
+                let target = (req.args["target"] ?? "notion").lowercased()
+                let customUrl = req.args["url"] ?? ""
+                self.lock.lock()
+                let memUrl = self.policy.notionMemoryUrl
+                self.lock.unlock()
+                let res = Self.openWorkflow(target: target, customUrl: customUrl, notionMemoryUrl: memUrl)
+                completion(res)
+
+            case "delegate_ai":
+                let target = (req.args["target"] ?? "antigravity").lowercased()
+                let task = (req.args["task"] ?? req.reason).trimmingCharacters(in: .whitespacesAndNewlines)
+                Self.delegateToExternalAi(target: target, task: task, completion: completion)
+
+            case "web_search":
+                let query = (req.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                Self.quickWebSearch(query: query, completion: completion)
 
             case "media_control":
                 let act = (req.args["action"] ?? "play_pause").lowercased()
@@ -639,6 +708,321 @@ final class AgentControlEngine {
             pendingId: nil, pendingTitle: nil, pendingDetail: nil,
             permission: "automation", petMoveSpot: nil, petMoveStyle: nil
         )
+    }
+
+    // MARK: - 3B. Browser Tab Moving & Tab Search/Switching (Chrome, Brave, Safari)
+    private static func escapeAppleScriptString(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private static func moveBrowserTab(direction: String) -> AgentActionOutcome {
+        let browser = detectActiveBrowser()
+        let isSafari = (browser == "Safari")
+        let script: String
+        let okMsg: String
+
+        switch direction {
+        case "new_window", "new", "window", "popout", "jendela baru", "left", "right":
+            if isSafari {
+                script = """
+                tell application "Safari"
+                    if (count of windows) > 0 then
+                        set u to URL of current tab of front window
+                        close current tab of front window
+                        make new document with properties {URL:u}
+                    end if
+                end tell
+                """
+            } else {
+                script = """
+                tell application "\(browser)"
+                    if (count of windows) > 0 then
+                        set u to URL of active tab of front window
+                        close active tab of front window
+                        set w to make new window
+                        set URL of active tab of w to u
+                        activate
+                    end if
+                end tell
+                """
+            }
+            let res = runAppleScript(script)
+            if res.ok {
+                if direction == "left" || direction == "right" {
+                    _ = moveAndTileWindow(appName: browser, preset: direction)
+                    return AgentActionOutcome(ok: true, message: "Tab dipindah ke jendela \(direction) di \(browser), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                }
+                return AgentActionOutcome(ok: true, message: "Tab dipindahkan ke jendela baru di \(browser), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Gagal memindahkan tab di \(browser) (\(res.err)).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+
+        case "next_window", "other_window", "window_lain":
+            if isSafari {
+                script = """
+                tell application "Safari"
+                    if (count of windows) > 1 then
+                        set u to URL of current tab of front window
+                        close current tab of front window
+                        tell window 2 to make new tab with properties {URL:u}
+                        set index of window 2 to 1
+                    end if
+                end tell
+                """
+            } else {
+                script = """
+                tell application "\(browser)"
+                    if (count of windows) > 1 then
+                        set u to URL of active tab of front window
+                        close active tab of front window
+                        tell window 2
+                            set newTab to make new tab at end of tabs with properties {URL:u}
+                            set active tab index to (count of tabs)
+                        end tell
+                        set index of window 2 to 1
+                        activate
+                    end if
+                end tell
+                """
+            }
+            okMsg = "Tab dipindahkan ke jendela \(browser) berikutnya, Gung."
+
+        default:
+            return controlBrowser(action: "next_tab")
+        }
+
+        let res = runAppleScript(script)
+        if res.ok {
+            return AgentActionOutcome(ok: true, message: okMsg, pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        return AgentActionOutcome(ok: false, message: "Gagal memindahkan tab (\(res.err)). Cek izin Automation.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+    }
+
+    private static func switchBrowserTab(query: String) -> AgentActionOutcome {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            return controlBrowser(action: "next_tab")
+        }
+        let browser = detectActiveBrowser()
+        let esc = escapeAppleScriptString(q.lowercased())
+        let script: String
+        if browser == "Safari" {
+            script = """
+            tell application "Safari"
+                repeat with w in windows
+                    set idx to 0
+                    repeat with t in tabs of w
+                        set idx to idx + 1
+                        set tn to (name of t as text)
+                        set tu to (URL of t as text)
+                        if (tn contains "\(esc)") or (tu contains "\(esc)") then
+                            set current tab of w to t
+                            set index of w to 1
+                            activate
+                            return tn
+                        end if
+                    end repeat
+                end repeat
+                return ""
+            end tell
+            """
+        } else {
+            script = """
+            tell application "\(browser)"
+                repeat with w in windows
+                    set idx to 0
+                    repeat with t in tabs of w
+                        set idx to idx + 1
+                        set tn to (title of t as text)
+                        set tu to (URL of t as text)
+                        if (tn contains "\(esc)") or (tu contains "\(esc)") then
+                            set active tab index of w to idx
+                            set index of w to 1
+                            activate
+                            return tn
+                        end if
+                    end repeat
+                end repeat
+                return ""
+            end tell
+            """
+        }
+        let res = runAppleScript(script)
+        if res.ok && !res.out.isEmpty {
+            return AgentActionOutcome(ok: true, message: "Pindah ke tab '\(res.out)' di \(browser), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        return AgentActionOutcome(ok: false, message: "Tab dengan kata kunci '\(q)' belum ditemukan di \(browser).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+    }
+
+    // MARK: - 3C. Personal Workflow Connectors (Notion Memory, Gmail, WhatsApp, Calendar, GitHub)
+    private static func openWorkflow(target: String, customUrl: String, notionMemoryUrl: String) -> AgentActionOutcome {
+        switch target {
+        case "notion_memory", "memory", "visi_memory":
+            let url = !customUrl.isEmpty ? customUrl : (!notionMemoryUrl.isEmpty ? notionMemoryUrl : "https://www.notion.so")
+            return openSafeUrl(url)
+        case "notion":
+            let appRes = openApp("Notion")
+            return appRes.ok ? appRes : openSafeUrl("https://www.notion.so")
+        case "gmail", "email", "mail":
+            return openSafeUrl("https://mail.google.com/mail/u/0/#inbox")
+        case "whatsapp", "wa":
+            let appRes = openApp("WhatsApp")
+            return appRes.ok ? appRes : openSafeUrl("https://web.whatsapp.com")
+        case "calendar", "kalender":
+            return openSafeUrl("https://calendar.google.com")
+        case "github":
+            return openSafeUrl("https://github.com/gungfebrian")
+        default:
+            return !customUrl.isEmpty ? openSafeUrl(customUrl) : openApp(target)
+        }
+    }
+
+    // MARK: - 3D. Cross-App AI Delegation (Antigravity MCP, Codex CLI, Gemini Web, ChatGPT Web)
+    private static func delegateToExternalAi(
+        target: String,
+        task: String,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch target {
+        case "antigravity", "agy", "gemini-mcp":
+            CliBridge.runAntigravityAgentTask(task: cleanTask) { ok, out, err in
+                completion(AgentActionOutcome(
+                    ok: ok,
+                    message: ok ? (out.isEmpty ? "Tugas Antigravity selesai, Gung." : String(out.prefix(700))) : (err ?? "Antigravity gagal."),
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+
+        case "codex", "chatgpt-cli":
+            CliBridge.runCliTimed(cli: "codex", prompt: cleanTask, model: nil, includeScreen: false) { ok, out, err, _ in
+                completion(AgentActionOutcome(
+                    ok: ok,
+                    message: ok ? (out.isEmpty ? "Tugas Codex selesai, Gung." : String(out.prefix(700))) : (err ?? "Codex gagal."),
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+
+        case "chatgpt", "chatgpt-web":
+            let encoded = cleanTask.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            let urlStr = encoded.isEmpty ? "https://chatgpt.com/" : "https://chatgpt.com/?q=\(encoded)"
+            if let url = URL(string: urlStr) {
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+            completion(AgentActionOutcome(
+                ok: true,
+                message: "Membuka ChatGPT dengan tugasmu, Gung: [Buka ChatGPT](\(urlStr))",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+
+        case "gemini", "gemini-web":
+            if !cleanTask.isEmpty {
+                DispatchQueue.main.async {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cleanTask, forType: .string)
+                }
+            }
+            let urlStr = "https://gemini.google.com/app"
+            if let url = URL(string: urlStr) {
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+            completion(AgentActionOutcome(
+                ok: true,
+                message: cleanTask.isEmpty
+                    ? "Membuka Gemini, Gung: [Gemini Web](\(urlStr))"
+                    : "Membuka Gemini & prompt sudah disalin ke clipboard (tinggal ⌘V), Gung: [Gemini Web](\(urlStr))",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+
+        default:
+            completion(AgentActionOutcome(ok: false, message: "Target delegasi '\(target)' tidak dikenal.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+        }
+    }
+
+    // MARK: - 3E. Lightweight Web/Knowledge Search (Rich Links, Images & Map Cards in Chat!)
+    private static func quickWebSearch(query: String, completion: @escaping (AgentActionOutcome) -> Void) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            completion(AgentActionOutcome(ok: false, message: "Kata kunci pencarian kosong.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+            return
+        }
+        let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+        let wikiSlug = q.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? encoded
+        let ddgUrl = URL(string: "https://api.duckduckgo.com/?q=\(encoded)&format=json&no_html=1&skip_disambig=1")
+        let wikiUrl = URL(string: "https://en.wikipedia.org/api/rest_v1/page/summary/\(wikiSlug)")
+
+        guard let targetUrl = ddgUrl else {
+            completion(AgentActionOutcome(ok: false, message: "Query tidak valid.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+            return
+        }
+        var req = URLRequest(url: targetUrl)
+        req.timeoutInterval = 6.0
+        req.setValue("VisiPet/4.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            var lines: [String] = []
+            if let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let img = obj["Image"] as? String, !img.isEmpty {
+                    let fullImg = img.hasPrefix("http") ? img : "https://duckduckgo.com\(img)"
+                    lines.append("![\(q)](\(fullImg))")
+                }
+                if let abstract = obj["AbstractText"] as? String, !abstract.isEmpty {
+                    lines.append(String(abstract.prefix(260)))
+                }
+                if let srcUrl = obj["AbstractURL"] as? String, !srcUrl.isEmpty {
+                    let title = (obj["Heading"] as? String) ?? q
+                    lines.append("[\(title)](\(srcUrl))")
+                }
+            }
+            if !lines.isEmpty {
+                lines.append("[Cari di Google](https://www.google.com/search?q=\(encoded))")
+                completion(AgentActionOutcome(ok: true, message: lines.joined(separator: "\n"), pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                return
+            }
+            // Fallback to Wikipedia REST summary for clean photo + excerpt!
+            if let wUrl = wikiUrl {
+                var wReq = URLRequest(url: wUrl)
+                wReq.timeoutInterval = 5.0
+                wReq.setValue("VisiPet/4.0", forHTTPHeaderField: "User-Agent")
+                URLSession.shared.dataTask(with: wReq) { wData, wResp, _ in
+                    let code = (wResp as? HTTPURLResponse)?.statusCode ?? 0
+                    if code == 200, let wData = wData, let wObj = try? JSONSerialization.jsonObject(with: wData) as? [String: Any] {
+                        var wLines: [String] = []
+                        if let thumb = (wObj["thumbnail"] as? [String: Any])?["source"] as? String {
+                            wLines.append("![\(q)](\(thumb))")
+                        }
+                        if let ex = wObj["extract"] as? String, !ex.isEmpty {
+                            wLines.append(String(ex.prefix(260)))
+                        }
+                        if let pageUrl = ((wObj["content_urls"] as? [String: Any])?["desktop"] as? [String: Any])?["page"] as? String {
+                            let title = (wObj["title"] as? String) ?? q
+                            wLines.append("[\(title) · Wikipedia](\(pageUrl))")
+                        }
+                        if !wLines.isEmpty {
+                            completion(AgentActionOutcome(ok: true, message: wLines.joined(separator: "\n"), pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                            return
+                        }
+                    }
+                    completion(AgentActionOutcome(
+                        ok: true,
+                        message: "Hasil pencarian untuk **\(q)**:\n[Cari di Google](https://www.google.com/search?q=\(encoded))",
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }.resume()
+            } else {
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: "[Cari '\(q)' di Google](https://www.google.com/search?q=\(encoded))",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+        }.resume()
     }
 
     // MARK: - 4. Media & Spotify Control

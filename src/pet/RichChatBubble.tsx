@@ -1,0 +1,315 @@
+import { useState, type ReactNode } from "react";
+import { postHost } from "./llm";
+
+type ParsedCard =
+  | { kind: "map"; query: string; label: string; googleUrl: string; appleUrl: string }
+  | { kind: "image"; alt: string; url: string }
+  | { kind: "link"; label: string; url: string; domain: string };
+
+function safeHttpsUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol === "https:" || (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"))) {
+      return u.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+function domainOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "link";
+  }
+}
+
+function makeMapCard(query: string, customGoogleUrl?: string): ParsedCard {
+  const clean = query.trim();
+  const enc = encodeURIComponent(clean);
+  return {
+    kind: "map",
+    query: clean,
+    label: clean,
+    googleUrl: customGoogleUrl || `https://www.google.com/maps/search/?api=1&query=${enc}`,
+    appleUrl: `https://maps.apple.com/?q=${enc}`,
+  };
+}
+
+function parseRichCards(raw: string): { cleanText: string; cards: ParsedCard[] } {
+  const cards: ParsedCard[] = [];
+  const seenUrls = new Set<string>();
+  let text = raw;
+
+  // 1. Explicit [[map:Place Name]] tag
+  text = text.replace(/\[\[map:([^\]]+)\]\]/gi, (_, place: string) => {
+    const clean = place.trim();
+    if (clean && !seenUrls.has(`map:${clean.toLowerCase()}`)) {
+      seenUrls.add(`map:${clean.toLowerCase()}`);
+      cards.push(makeMapCard(clean));
+    }
+    return "";
+  });
+
+  // 2. Markdown images ![alt](https://...)
+  text = text.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (full, alt: string, url: string) => {
+    const safe = safeHttpsUrl(url);
+    if (!safe) return full;
+    if (!seenUrls.has(safe)) {
+      seenUrls.add(safe);
+      cards.push({ kind: "image", alt: alt.trim() || "Preview", url: safe });
+    }
+    return "";
+  });
+
+  // 3. Markdown links [label](https://...) — upgrade Maps URLs to interactive Map Cards!
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (full, label: string, url: string) => {
+    const safe = safeHttpsUrl(url);
+    if (!safe) return full;
+    if (!seenUrls.has(safe)) {
+      seenUrls.add(safe);
+      const low = safe.toLowerCase();
+      if (low.includes("google.com/maps") || low.includes("maps.google.com") || low.includes("maps.apple.com")) {
+        cards.push(makeMapCard(label.trim() || "Location", safe));
+      } else {
+        cards.push({ kind: "link", label: label.trim() || domainOf(safe), url: safe, domain: domainOf(safe) });
+      }
+    }
+    return label.trim();
+  });
+
+  // 4. Bare https:// URLs in text
+  const bareUrlRe = /\b(https:\/\/[^\s<>()[\]"']+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = bareUrlRe.exec(text)) !== null) {
+    const trimmed = m[1].replace(/[.,!?;:]+$/, "");
+    const safe = safeHttpsUrl(trimmed);
+    if (!safe || seenUrls.has(safe)) continue;
+    seenUrls.add(safe);
+    const low = safe.toLowerCase();
+    if (/\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(low)) {
+      cards.push({ kind: "image", alt: "Image", url: safe });
+    } else if (low.includes("google.com/maps") || low.includes("maps.google.com") || low.includes("maps.apple.com")) {
+      const qParam = (() => {
+        try {
+          const u = new URL(safe);
+          return u.searchParams.get("query") || u.searchParams.get("q") || "Open Map";
+        } catch {
+          return "Open Map";
+        }
+      })();
+      cards.push(makeMapCard(qParam, safe));
+    } else {
+      cards.push({ kind: "link", label: domainOf(safe), url: safe, domain: domainOf(safe) });
+    }
+  }
+
+  return {
+    cleanText: text.replace(/\n{3,}/g, "\n\n").trim(),
+    cards: cards.slice(0, 6),
+  };
+}
+
+function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > last) {
+      parts.push(line.slice(last, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      parts.push(<strong key={`${keyPrefix}-b-${idx++}`}>{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      parts.push(<code key={`${keyPrefix}-c-${idx++}`} className="rich-inline-code">{tok.slice(1, -1)}</code>);
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      parts.push(<em key={`${keyPrefix}-i-${idx++}`}>{tok.slice(1, -1)}</em>);
+    }
+    last = match.index + tok.length;
+  }
+  if (last < line.length) {
+    parts.push(line.slice(last));
+  }
+  return parts;
+}
+
+function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="rich-code-block">
+      <div className="rich-code-head">
+        <span>{lang || "code"}</span>
+        <button
+          type="button"
+          className="rich-copy-btn"
+          onClick={() => {
+            postHost({ type: "copyText", text: code });
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1400);
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre><code>{code}</code></pre>
+    </div>
+  );
+}
+
+function RichImageCard({ url, alt }: { url: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <button
+      type="button"
+      className="rich-photo-card"
+      onClick={() => postHost({ type: "openURL", url })}
+      title={`Open ${alt}`}
+    >
+      <img src={url} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+      {alt && alt !== "Preview" && alt !== "Image" && (
+        <span className="rich-photo-cap">{alt}</span>
+      )}
+    </button>
+  );
+}
+
+export function RichChatBubble({
+  text,
+  role,
+  withScreen,
+}: {
+  text: string;
+  role: "user" | "assistant";
+  withScreen?: boolean;
+}) {
+  if (role === "user") {
+    return (
+      <div className="msg user">
+        {withScreen && (
+          <div className="user-screen-badge">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="5" width="18" height="13" rx="2.5" />
+              <circle cx="12" cy="11.5" r="2.5" />
+            </svg>
+            <span>Screen attached</span>
+          </div>
+        )}
+        <div>{text}</div>
+      </div>
+    );
+  }
+
+  const { cleanText, cards } = parseRichCards(text);
+
+  // Split fenced ```code``` blocks from normal markdown lines
+  const segments: Array<{ kind: "text"; value: string } | { kind: "code"; lang: string; value: string }> = [];
+  const fenceRe = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let fm: RegExpExecArray | null;
+  while ((fm = fenceRe.exec(cleanText)) !== null) {
+    if (fm.index > lastIdx) {
+      segments.push({ kind: "text", value: cleanText.slice(lastIdx, fm.index) });
+    }
+    segments.push({ kind: "code", lang: fm[1] || "", value: fm[2].trimEnd() });
+    lastIdx = fm.index + fm[0].length;
+  }
+  if (lastIdx < cleanText.length) {
+    segments.push({ kind: "text", value: cleanText.slice(lastIdx) });
+  }
+
+  return (
+    <div className="msg assistant rich-msg">
+      {segments.map((seg, sIdx) =>
+        seg.kind === "code" ? (
+          <CodeBlock key={`cb-${sIdx}`} lang={seg.lang} code={seg.value} />
+        ) : (
+          <div key={`tx-${sIdx}`} className="rich-text-seg">
+            {seg.value.split("\n").map((line, lIdx) => {
+              const trimmed = line.trim();
+              if (!trimmed) return <div key={`sp-${lIdx}`} className="rich-spacer" />;
+              const bullet = trimmed.match(/^[-*•]\s+(.*)$/);
+              if (bullet) {
+                return (
+                  <div key={`li-${lIdx}`} className="rich-bullet">
+                    <span className="rich-dot" aria-hidden="true">·</span>
+                    <span>{renderInlineMarkdown(bullet[1], `${sIdx}-${lIdx}`)}</span>
+                  </div>
+                );
+              }
+              return (
+                <div key={`ln-${lIdx}`}>{renderInlineMarkdown(line, `${sIdx}-${lIdx}`)}</div>
+              );
+            })}
+          </div>
+        ),
+      )}
+
+      {cards.length > 0 && (
+        <div className="rich-cards">
+          {cards.map((card, cIdx) => {
+            if (card.kind === "image") {
+              return <RichImageCard key={`img-${cIdx}`} url={card.url} alt={card.alt} />;
+            }
+            if (card.kind === "map") {
+              return (
+                <div key={`map-${cIdx}`} className="rich-map-card">
+                  <div className="rich-map-top">
+                    <div className="rich-map-pin" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z" />
+                        <circle cx="12" cy="10" r="2.3" />
+                      </svg>
+                    </div>
+                    <div className="rich-map-info">
+                      <strong>{card.label}</strong>
+                      <span>Interactive Map Pin</span>
+                    </div>
+                  </div>
+                  <div className="rich-map-actions">
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      onClick={() => postHost({ type: "openURL", url: card.appleUrl })}
+                    >
+                      Apple Maps
+                    </button>
+                    <button
+                      type="button"
+                      className="gpill xs active"
+                      onClick={() => postHost({ type: "openURL", url: card.googleUrl })}
+                    >
+                      Google Maps ↗
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <button
+                key={`lnk-${cIdx}`}
+                type="button"
+                className="rich-link-card"
+                onClick={() => postHost({ type: "openURL", url: card.url })}
+                title={card.url}
+              >
+                <div className="rich-link-info">
+                  <strong>{card.label}</strong>
+                  <span>{card.domain}</span>
+                </div>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M14 4h6v6M10 14L20 4M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" />
+                </svg>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

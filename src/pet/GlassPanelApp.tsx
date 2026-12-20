@@ -28,6 +28,7 @@ import {
   type AppSettings,
   type ChatMessage,
   type ExpressionCommand,
+  type HarnessPermissionMode,
   type ModelOption,
   type PendingApproval,
   type PermissionKind,
@@ -35,6 +36,7 @@ import {
   type ResolvedRole,
   type VoiceEngineType,
 } from "./llm";
+import { RichChatBubble } from "./RichChatBubble";
 import {
   DEFAULT_STUDY_SNAPSHOT,
   FocusStudio,
@@ -459,12 +461,14 @@ export function GlassPanelApp() {
   });
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [thinkingStage, setThinkingStage] = useState("Thinking...");
   const [includeScreen, setIncludeScreen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [speaking, setSpeaking] = useState(false);
 
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const submitPromptRef = useRef<(rawText?: string) => Promise<void>>(async () => {});
@@ -719,24 +723,30 @@ export function GlassPanelApp() {
     settings.quality,
   ]);
 
-  // Sync Owner-Only Agent Privacy Policy to Swift
+  // Sync Owner-Only 3-Tier Harness Policy + Dedicated Notion Working Memory URL to Swift
   useEffect(() => {
     postHost({
       type: "syncAgentPolicy",
       policy: {
+        permissionMode: settings.permissionMode,
         masterEnabled: settings.agentMasterEnabled,
         allowAppsAndWindows: settings.agentAllowApps,
         allowBrowserAndMedia: settings.agentAllowBrowser,
         allowAntigravityMcp: settings.agentAllowAntigravityMcp,
+        allowExternalAiDelegation: settings.agentAllowExternalAi,
         requireConfirmRisky: settings.agentConfirmRisky,
+        notionMemoryUrl: settings.notionMemoryUrl,
       },
     });
   }, [
+    settings.permissionMode,
     settings.agentMasterEnabled,
     settings.agentAllowApps,
     settings.agentAllowBrowser,
     settings.agentAllowAntigravityMcp,
+    settings.agentAllowExternalAi,
     settings.agentConfirmRisky,
+    settings.notionMemoryUrl,
   ]);
 
   // Dynamic zero-rebuild 60/120fps Mood Aura Color shift per adaptive role!
@@ -962,7 +972,13 @@ export function GlassPanelApp() {
           return curr;
         });
       } else if (t === "stt") {
-        if (typeof ev.listening === "boolean") setListening(ev.listening);
+        if (typeof ev.listening === "boolean") {
+          setListening(ev.listening);
+          if (!ev.listening) setMicLevel(0);
+        }
+        if (typeof ev.level === "number") {
+          setMicLevel(ev.level);
+        }
         if (typeof ev.text === "string" && ev.text.trim()) {
           setInput(ev.text);
           if (ev.isFinal) void submitPromptRef.current(ev.text);
@@ -1177,7 +1193,8 @@ export function GlassPanelApp() {
       }
     }
 
-    sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "🧠 Thinking...", pillDuration: 0 });
+    setThinkingStage(useScreen ? "Reading screen..." : "Thinking...");
+    sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "Thinking...", pillDuration: 0 });
 
     try {
       const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
@@ -1207,6 +1224,13 @@ export function GlassPanelApp() {
       // Execute any LLM-proposed typed macOS agent actions safely through Owner-Only AgentControlEngine!
       if (actions && actions.length > 0) {
         for (const act of actions) {
+          setThinkingStage(
+            act.type === "delegate_ai"
+              ? `Consulting ${act.args.target || "AI"}...`
+              : act.type === "web_search"
+                ? "Searching web..."
+                : `Running ${act.type.replace(/_/g, " ")}...`,
+          );
           const out = await invokeHost<{
             ok?: boolean;
             message?: string;
@@ -1218,11 +1242,12 @@ export function GlassPanelApp() {
             args: act.args,
             reason: act.reason || "",
           });
-          if (out && !out.ok && out.message) {
+          if (out && !out.pendingId && out.message && (!out.ok || act.type === "web_search" || act.type === "delegate_ai" || act.type === "antigravity_mcp")) {
             appendMessage({
-              id: `acterr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               role: "assistant",
               text: out.message,
+              expression: out.ok ? act.type.replace(/_/g, " ") : undefined,
               permission: out.permission || undefined,
             });
           }
@@ -1684,6 +1709,25 @@ export function GlassPanelApp() {
               </button>
             ))}
           </div>
+          <div className="seg-mini cols-3">
+            {(
+              [
+                ["restricted", "Restricted"],
+                ["ask", "Ask First"],
+                ["full", "Full Access"],
+              ] as [HarnessPermissionMode, string][]
+            ).map(([pm, label]) => (
+              <button
+                key={pm}
+                type="button"
+                className={settings.permissionMode === pm ? "active" : ""}
+                onClick={() => updateSettings({ permissionMode: pm })}
+                title="AI Harness Permission Mode (Gung Only)"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1766,7 +1810,7 @@ export function GlassPanelApp() {
           <div className="chat-scroll" ref={listRef}>
             {messages.map((m) => (
               <div key={m.id} className={`msg-row ${m.role}`}>
-                <div className={`msg ${m.role}`}>{m.text}</div>
+                <RichChatBubble text={m.text} role={m.role} withScreen={m.withScreen} />
                 {m.permission && (
                   <button
                     type="button"
@@ -1820,8 +1864,13 @@ export function GlassPanelApp() {
             ))}
             {busy && (
               <div className="msg-row assistant">
-                <div className="msg assistant thinking-row">
-                  <span>🧠 Thinking...</span>
+                <div className="msg assistant thinking-row animated">
+                  <div className="thinking-wave" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                  <span className="thinking-label">{thinkingStage}</span>
                   <button type="button" className="cancel-inline" onClick={cancelBrain}>
                     Cancel
                   </button>
@@ -1830,8 +1879,43 @@ export function GlassPanelApp() {
             )}
           </div>
 
+          {listening && (
+            <div className="voice-live-dock">
+              <div className="voice-wave-bars" aria-hidden="true">
+                {[0.55, 0.9, 1.0, 0.78, 0.95, 0.7, 0.5].map((w, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      height: `${Math.max(4, Math.min(20, 4 + micLevel * 18 * w))}px`,
+                    }}
+                  />
+                ))}
+              </div>
+              <span className="voice-live-hint">
+                {input.trim() ? "Talking... pause 3.5s or Send" : "Listening... take your time, Gung"}
+              </span>
+              <div className="pill-wrap compact-gap">
+                <button
+                  type="button"
+                  className="gpill xs emerald"
+                  disabled={!input.trim()}
+                  onClick={() => postHost({ type: "stopListen" })}
+                >
+                  Send
+                </button>
+                <button
+                  type="button"
+                  className="gpill xs danger-hover"
+                  onClick={cancelVoiceListen}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           <form
-            className="composer"
+            className={`composer ${listening ? "is-listening" : ""}`}
             onSubmit={(e) => {
               e.preventDefault();
               void submitPrompt();
@@ -1870,26 +1954,27 @@ export function GlassPanelApp() {
             >
               <Icon.Mic />
             </button>
-            {listening && (
-              <button
-                type="button"
-                className="gpill icon-only"
-                onClick={cancelVoiceListen}
-                title="Cancel voice (Esc)"
-              >
-                <Icon.Close />
-              </button>
-            )}
-            <input
+            <textarea
               ref={inputRef}
-              className="composer-input"
+              rows={1}
+              className="composer-textarea"
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
+                const el = e.target;
+                el.style.height = "auto";
+                el.style.height = `${Math.min(104, Math.max(36, el.scrollHeight))}px`;
                 if (e.target.value.length > 0 && pet.activity === "idle") sendVisi({ activity: "listening" });
                 else if (e.target.value.length === 0 && pet.activity === "listening") sendVisi({ activity: "idle" });
               }}
-              placeholder={listening ? "Listening..." : includeScreen ? "Ask about screen..." : `Ask ${settings.companionName.trim() || "Visi"}...`}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitPrompt();
+                  if (inputRef.current) inputRef.current.style.height = "36px";
+                }
+              }}
+              placeholder={listening ? "Speak freely — won't cut off..." : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
             />
             {busy ? (
               <button
@@ -1914,7 +1999,7 @@ export function GlassPanelApp() {
                 type="submit"
                 className="gpill icon-only emerald"
                 disabled={!input.trim()}
-                title="Send"
+                title="Send (Enter)"
               >
                 <Icon.ArrowUp />
               </button>
@@ -2139,6 +2224,25 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
+          <div className="seg-mini cols-3">
+            {(
+              [
+                ["restricted", "Restricted"],
+                ["ask", "Ask First"],
+                ["full", "Full Access"],
+              ] as [HarnessPermissionMode, string][]
+            ).map(([pm, label]) => (
+              <button
+                key={pm}
+                type="button"
+                className={settings.permissionMode === pm ? "active" : ""}
+                onClick={() => updateSettings({ permissionMode: pm })}
+                title="AI Harness Permission Mode (Gung Only)"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -2385,6 +2489,25 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
+          <div className="seg-mini cols-3">
+            {(
+              [
+                ["restricted", "Restricted"],
+                ["ask", "Ask First"],
+                ["full", "Full Access"],
+              ] as [HarnessPermissionMode, string][]
+            ).map(([pm, label]) => (
+              <button
+                key={pm}
+                type="button"
+                className={settings.permissionMode === pm ? "active" : ""}
+                onClick={() => updateSettings({ permissionMode: pm })}
+                title="AI Harness Permission Mode (Gung Only)"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -2697,6 +2820,25 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
+          <div className="seg-mini cols-3">
+            {(
+              [
+                ["restricted", "Restricted"],
+                ["ask", "Ask First"],
+                ["full", "Full Access"],
+              ] as [HarnessPermissionMode, string][]
+            ).map(([pm, label]) => (
+              <button
+                key={pm}
+                type="button"
+                className={settings.permissionMode === pm ? "active" : ""}
+                onClick={() => updateSettings({ permissionMode: pm })}
+                title="AI Harness Permission Mode (Gung Only)"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -3055,39 +3197,70 @@ export function GlassPanelApp() {
 
               <div className="well">
                 <div className="well-head">
-                  <span className="well-title">Owner-Only Privacy Gate</span>
-                  <span className="meta-pill">{settings.agentMasterEnabled ? "Active" : "Locked"}</span>
+                  <span className="well-title">AI Harness Permissions</span>
+                  <span className="meta-pill">
+                    {settings.permissionMode === "full"
+                      ? "Full Access"
+                      : settings.permissionMode === "restricted"
+                        ? "Restricted"
+                        : "Ask First"}
+                  </span>
                 </div>
-                <div className="toggle-row">
-                  <div className="perm-info">
-                    <span className="toggle-label">Agent Control (Gung Only)</span>
-                    <span className="perm-state">Master kill-switch for all OS actions</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    className="glass-switch"
-                    checked={settings.agentMasterEnabled}
-                    onChange={(e) => updateSettings({ agentMasterEnabled: e.target.checked })}
-                  />
+                <div className="seg-mini cols-3">
+                  {(
+                    [
+                      ["restricted", "Restricted"],
+                      ["ask", "Ask First"],
+                      ["full", "Full Access"],
+                    ] as [HarnessPermissionMode, string][]
+                  ).map(([pm, label]) => (
+                    <button
+                      key={pm}
+                      type="button"
+                      className={settings.permissionMode === pm ? "active" : ""}
+                      onClick={() => updateSettings({ permissionMode: pm, agentMasterEnabled: pm !== "restricted" })}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
-                {settings.agentMasterEnabled && (
+                <span className="well-meta">
+                  {settings.permissionMode === "full"
+                    ? "Allow All: autonomous OS, tabs, MCP & Gemini/ChatGPT delegation (banking always blocked)."
+                    : settings.permissionMode === "restricted"
+                      ? "Read-only chat mode: blocks all OS, browser, MCP & delegation actions."
+                      : "Safe actions auto-run; risky, MCP & Gemini/ChatGPT delegation ask Gung first."}
+                </span>
+                {settings.permissionMode !== "restricted" && (
                   <>
                     <div className="toggle-row">
-                      <span className="toggle-label">Apps &amp; Window Tiling</span>
+                      <span className="toggle-label">Apps, Windows &amp; Workflow</span>
                       <input
                         type="checkbox"
                         className="glass-switch"
-                        checked={settings.agentAllowApps}
+                        checked={settings.permissionMode === "full" || settings.agentAllowApps}
+                        disabled={settings.permissionMode === "full"}
                         onChange={(e) => updateSettings({ agentAllowApps: e.target.checked })}
                       />
                     </div>
                     <div className="toggle-row">
-                      <span className="toggle-label">Browser, YouTube &amp; Media</span>
+                      <span className="toggle-label">Browser Tabs, YouTube &amp; Search</span>
                       <input
                         type="checkbox"
                         className="glass-switch"
-                        checked={settings.agentAllowBrowser}
+                        checked={settings.permissionMode === "full" || settings.agentAllowBrowser}
+                        disabled={settings.permissionMode === "full"}
                         onChange={(e) => updateSettings({ agentAllowBrowser: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Delegate to Gemini / ChatGPT</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.permissionMode === "full" || settings.agentAllowExternalAi}
+                        disabled={settings.permissionMode === "full"}
+                        onChange={(e) => updateSettings({ agentAllowExternalAi: e.target.checked })}
                       />
                     </div>
                     <div className="toggle-row">
@@ -3096,27 +3269,44 @@ export function GlassPanelApp() {
                         <span className="perm-state">
                           {sysInfo.mcps && sysInfo.mcps.length > 0
                             ? `${sysInfo.mcps.length} MCP (${sysInfo.mcps.map((x) => x.name).join(", ")})`
-                            : "Delegate via agy when local tool unavailable"}
+                            : "Run MCP tools via agy CLI"}
                         </span>
                       </div>
                       <input
                         type="checkbox"
                         className="glass-switch"
-                        checked={settings.agentAllowAntigravityMcp}
+                        checked={settings.permissionMode === "full" || settings.agentAllowAntigravityMcp}
+                        disabled={settings.permissionMode === "full"}
                         onChange={(e) => updateSettings({ agentAllowAntigravityMcp: e.target.checked })}
-                      />
-                    </div>
-                    <div className="toggle-row">
-                      <span className="toggle-label">Confirm risky / MCP actions</span>
-                      <input
-                        type="checkbox"
-                        className="glass-switch"
-                        checked={settings.agentConfirmRisky}
-                        onChange={(e) => updateSettings({ agentConfirmRisky: e.target.checked })}
                       />
                     </div>
                   </>
                 )}
+              </div>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Visi Working Memory (Notion)</span>
+                  {settings.notionMemoryUrl.trim() && (
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      onClick={() => postHost({ type: "openURL", url: settings.notionMemoryUrl.trim() })}
+                    >
+                      <span>Open</span>
+                      <Icon.External />
+                    </button>
+                  )}
+                </div>
+                <div className="field">
+                  <label>Dedicated Notion Memory Page URL (separate from Research Hub)</label>
+                  <input
+                    type="text"
+                    value={settings.notionMemoryUrl}
+                    onChange={(e) => updateSettings({ notionMemoryUrl: e.target.value })}
+                    placeholder="https://www.notion.so/..."
+                  />
+                </div>
               </div>
             </>
           )}
@@ -3232,7 +3422,8 @@ export function GlassPanelApp() {
                 activeLang={activeLang}
                 customPersonas={customPersonas}
                 onSelect={(p) => {
-                  const wantOmni = Boolean(p.refAudioPath) && Boolean(sysInfo.localVoices?.omnivoice);
+                  const refMatches = Boolean(p.refAudioPath) && (!p.refAudioLang || p.refAudioLang === activeLang);
+                  const wantOmni = refMatches && Boolean(sysInfo.localVoices?.omnivoice);
                   updateSettings({
                     voicePersonaId: p.id,
                     omniInstruct: p.omniInstruct,
@@ -3247,7 +3438,8 @@ export function GlassPanelApp() {
                   saveCustomPersonas(nextList);
                   if (selectId) {
                     const chosen = resolvePersona(selectId, nextList);
-                    const wantOmni = Boolean(chosen.refAudioPath) && Boolean(sysInfo.localVoices?.omnivoice);
+                    const refMatches = Boolean(chosen.refAudioPath) && (!chosen.refAudioLang || chosen.refAudioLang === activeLang);
+                    const wantOmni = refMatches && Boolean(sysInfo.localVoices?.omnivoice);
                     updateSettings({
                       voicePersonaId: chosen.id,
                       omniInstruct: chosen.omniInstruct,
@@ -3494,6 +3686,25 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
+          <div className="seg-mini cols-3">
+            {(
+              [
+                ["restricted", "Restricted"],
+                ["ask", "Ask First"],
+                ["full", "Full Access"],
+              ] as [HarnessPermissionMode, string][]
+            ).map(([pm, label]) => (
+              <button
+                key={pm}
+                type="button"
+                className={settings.permissionMode === pm ? "active" : ""}
+                onClick={() => updateSettings({ permissionMode: pm })}
+                title="AI Harness Permission Mode (Gung Only)"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

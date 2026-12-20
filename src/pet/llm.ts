@@ -16,6 +16,7 @@ export type Provider =
 export type VoiceEngineType = "piper" | "omnivoice" | "apple" | "openai";
 export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
+export type HarnessPermissionMode = "restricted" | "ask" | "full";
 
 export type AgentProposedAction = {
   type: string;
@@ -44,12 +45,15 @@ export type AppSettings = {
   // Secondary / Backup AI (auto-failover & 1-click swap)
   fallbackProvider: Provider | "none";
   fallbackModel: string;
-  // Owner-Only Agent Privacy Controls
+  // Owner-Only AI Harness Permission Gate (3-Tier: Restricted | Ask First | Full Access)
+  permissionMode: HarnessPermissionMode;
   agentMasterEnabled: boolean;
   agentAllowApps: boolean;
   agentAllowBrowser: boolean;
   agentAllowAntigravityMcp: boolean;
+  agentAllowExternalAi: boolean;
   agentConfirmRisky: boolean;
+  notionMemoryUrl: string;
   // Voice
   autoSpeak: boolean;
   agentVoiceCues: boolean;
@@ -303,11 +307,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   baseUrl: "http://127.0.0.1:11434",
   fallbackProvider: "codex-cli",
   fallbackModel: "",
+  permissionMode: "ask",
   agentMasterEnabled: true,
   agentAllowApps: true,
   agentAllowBrowser: true,
   agentAllowAntigravityMcp: false,
+  agentAllowExternalAi: true,
   agentConfirmRisky: true,
+  notionMemoryUrl: "",
   autoSpeak: true,
   agentVoiceCues: false,
   voiceEngine: "piper",
@@ -448,21 +455,46 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
   const name = settings.companionName.trim() || "Visi";
   const rolePrompt = ROLE_META[role].instruction;
   const toolsList: string[] = [];
-  if (settings.agentMasterEnabled) {
-    if (settings.agentAllowApps) {
-      toolsList.push('open_app(name)', 'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)');
+  const full = settings.permissionMode === "full";
+  const allowActions = settings.agentMasterEnabled && settings.permissionMode !== "restricted";
+  if (allowActions) {
+    if (full || settings.agentAllowApps) {
+      toolsList.push(
+        'open_app(name)',
+        'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)',
+        'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
+      );
     }
-    if (settings.agentAllowBrowser) {
-      toolsList.push('youtube_search(query)', 'open_url(url)', 'browser_control(action:"play_pause|new_tab|next_tab|prev_tab|reload|get_tab|close_tab")', 'media_control(action:"play_pause|next|prev|vol_up|vol_down|mute")');
+    if (full || settings.agentAllowBrowser) {
+      toolsList.push(
+        'youtube_search(query)',
+        'open_url(url)',
+        'web_search(query)',
+        'move_tab(direction:"new_window|next_window|left|right")',
+        'switch_tab(query)',
+        'browser_control(action:"play_pause|new_tab|next_tab|prev_tab|reload|get_tab|close_tab")',
+        'media_control(action:"play_pause|next|prev|vol_up|vol_down|mute")',
+      );
     }
-    toolsList.push('pet_move(spot:"left|right|top-left|top-right|center|notch|next-display", style:"glide|teleport")');
-    if (settings.agentAllowAntigravityMcp) {
+    if (full || settings.agentAllowAntigravityMcp) {
       toolsList.push('antigravity_mcp(task)');
     }
+    if (full || settings.agentAllowExternalAi) {
+      toolsList.push('delegate_ai(target:"antigravity|codex|gemini-web|chatgpt-web", task)');
+    }
   }
-  const agentClause = toolsList.length > 0
-    ? ` Allowed desktop actions (ONLY emit when Gung explicitly asks you to do something on his Mac): ${toolsList.join(", ")}.`
-    : "";
+  toolsList.push('pet_move(spot:"left|right|top-left|top-right|center|notch|next-display", style:"glide|teleport")');
+
+  const modeLabel =
+    settings.permissionMode === "full"
+      ? "Full Access"
+      : settings.permissionMode === "restricted"
+        ? "Restricted (Read-Only)"
+        : "Ask First";
+
+  const agentClause =
+    ` Harness Permission Mode: ${modeLabel}. Allowed desktop actions (emit when Gung asks you to act, search, move tabs, open apps/workflow, or delegate complex tasks you cannot do locally): ${toolsList.join(", ")}.` +
+    ` Rich UI formatting: when mentioning a physical place or address include [[map:Place Name]]; for links use [Label](https://...); for code use fenced code blocks.`;
 
   return (
     `Your name is ${name}. You are Gung's personal native macOS AI companion and agent. ` +
@@ -471,7 +503,7 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
     `Match Gung's exact language (casual Indonesian or natural English). ` +
     `Active role (${ROLE_META[role].label}): ${rolePrompt} ` +
     `Silent background context (ONLY reference if directly relevant, NEVER name-drop unprompted): Gung studies Computer Engineering at ITS & Apple Developer Academy Bali, works on Swift/iOS, Go backend, AdaPenyu, and his 3D avatar KIOSK thesis, and values 7-8h sleep. ` +
-    `Never use emojis. Reply naturally in 1-4 concise spoken-friendly sentences.${agentClause}`
+    `Never use emojis. Reply naturally in 1-4 concise spoken-friendly sentences unless Gung asks for details.${agentClause}`
   );
 }
 
@@ -899,22 +931,43 @@ export async function runBrainTurn(opts: {
   effectiveRole: ResolvedRole;
 }> {
   const effectiveRole = detectEffectiveRole(opts.settings.agentMode, opts.userText, opts.history);
+
+  // Zero-SPOF Multi-Tier Failover Chain:
+  //   Tier 1: Primary Provider (e.g. Antigravity)
+  //   Tier 2: Secondary Backup Provider (e.g. ChatGPT/Codex or M5 MLX)
+  //   Tier 3: Automatic Offline Pet Rescue (if network/cloud CLIs all fail -> never dead-ends!)
   try {
     const res = await executeProviderTurn({ ...opts, role: effectiveRole });
     return { ...res, effectiveRole };
   } catch (primaryErr) {
     const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-    const fb = opts.settings.fallbackProvider;
     const isPerm = msg.startsWith("PERMISSION_SCREEN:");
     const isCancel = /dibatalkan|cancelled|canceled/i.test(msg);
-    if (!isPerm && !isCancel && fb && fb !== "none" && fb !== opts.settings.provider) {
-      const backupSettings: AppSettings = {
-        ...opts.settings,
-        provider: fb,
-        model: opts.settings.fallbackModel.trim() || DEFAULT_MODELS[fb],
-      };
-      const res = await executeProviderTurn({ ...opts, settings: backupSettings, role: effectiveRole });
-      return { ...res, usedBackup: fb, effectiveRole };
+    if (isPerm || isCancel) throw primaryErr;
+
+    const fb = opts.settings.fallbackProvider;
+    if (fb && fb !== "none" && fb !== opts.settings.provider) {
+      try {
+        const backupSettings: AppSettings = {
+          ...opts.settings,
+          provider: fb,
+          model: opts.settings.fallbackModel.trim() || DEFAULT_MODELS[fb],
+        };
+        const res = await executeProviderTurn({ ...opts, settings: backupSettings, role: effectiveRole });
+        return { ...res, usedBackup: fb, effectiveRole };
+      } catch (backupErr) {
+        const bMsg = backupErr instanceof Error ? backupErr.message : String(backupErr);
+        if (/dibatalkan|cancelled|canceled/i.test(bMsg)) throw backupErr;
+        // Tier 3 Zero-SPOF fallback: gracefully fall back to offline companion instead of crashing!
+        const persona = opts.persona ?? resolvePersona(opts.settings.voicePersonaId);
+        const offline = runLocalPet(opts.userText, persona);
+        return {
+          ...offline,
+          reply: `${offline.reply} (Koneksi primary & backup sedang offline: ${msg.slice(0, 72)})`,
+          usedBackup: "offline-safe",
+          effectiveRole,
+        };
+      }
     }
     throw primaryErr;
   }

@@ -27,19 +27,44 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var playAttached = false
     private var playTapInstalled = false
     private var activeTempFile: URL?
-    private var activeSpeakToken: UUID?
+    // Atomic state & RMS locks (zero Swift data races between main, workerQueue, and CoreAudio real-time thread!)
+    private var stateLock = os_unfair_lock_s()
+    private var _activeSpeakToken: UUID?
+    private var _isSpeakingFlag = false
+    private var activeSpeakToken: UUID? {
+        get {
+            os_unfair_lock_lock(&stateLock)
+            defer { os_unfair_lock_unlock(&stateLock) }
+            return _activeSpeakToken
+        }
+        set {
+            os_unfair_lock_lock(&stateLock)
+            _activeSpeakToken = newValue
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
+    private var isSpeakingFlag: Bool {
+        get {
+            os_unfair_lock_lock(&stateLock)
+            defer { os_unfair_lock_unlock(&stateLock) }
+            return _isSpeakingFlag
+        }
+        set {
+            os_unfair_lock_lock(&stateLock)
+            _isSpeakingFlag = newValue
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
 
-    // Atomic RMS updated on mixer audio tap, read on 25Hz timer
     private var rmsLock = os_unfair_lock_s()
     private var latestRms: Float = 0
     private var smoothedRms: Float = 0
     private var lastSentRms: Float = -1
     private var rmsTimer: Timer?
     private var idleEngineTimer: Timer?
-    private var isSpeakingFlag = false
     var volumeBoost: Float = 1.4 // 0.5 ... 2.5 (50% - 250% Volume Booster with soft-clip limiter)
 
-    // Persistent warm local Python TTS worker (Piper / OmniVoice) — auto-reclaimed after idle!
+    // Persistent warm local Python TTS worker (Piper / OmniVoice / Fast MLX) — auto-reclaimed after idle!
     private let workerQueue = DispatchQueue(label: "visipet.tts.worker")
     private var workerMetaLock = os_unfair_lock_s()
     private var workerCachedPid: Int32?
@@ -50,15 +75,18 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var workerPending: [String: (Bool, String?, String?) -> Void] = [:]
     private var workerLineBuf = Data()
 
-    // Dedicated on-demand STT engine
+    // Dedicated on-demand STT engine (generous silence tolerance + voice activity keep-alive -> never cuts off mid-sentence!)
     private var micEngine: AVAudioEngine?
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var sttSilenceTimer: Timer?
+    private var sttAccumulatedText: String = ""
     private var lastSttTranscript: String = ""
+    private var lastVoiceActivityAt: Date = .distantPast
     private var sttSubmitted = false
     private var isListening = false
+    private var sttActiveLocale: String = "id-ID"
     private var configObserver: NSObjectProtocol?
 
     private static var voiceLabDir: String {
@@ -997,15 +1025,35 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.6) {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            guard let self = self, self.isListening, !self.sttSubmitted else { return }
+            // If user just made voice audio within the last 1.8s, extend instead of cutting off mid-thought!
+            let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
+            if sinceVoice < 1.8 {
+                self.scheduleSttSilenceTimer(seconds: max(1.8, 3.6 - sinceVoice))
+                return
+            }
+            self.finalizeAndStopListening()
+        }
+    }
+
     private func beginRecognition(locale: String) {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable else {
             onSttEvent?(["listening": false, "error": "Speech recognizer \(locale) tidak tersedia."])
             return
         }
+        sttActiveLocale = locale
         speechRecognizer = recognizer
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        // Dictation hint + auto-punctuation tells Apple ASR to allow natural multi-sentence pauses without cutting off!
+        request.taskHint = .dictation
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
@@ -1028,13 +1076,17 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                   let chData = buffer.floatChannelData,
                   buffer.frameLength > 0 else { return }
             let now = Date()
-            if now.timeIntervalSince(lastPush) < 0.07 { return }
+            if now.timeIntervalSince(lastPush) < 0.06 { return }
             lastPush = now
             var rms: Float = 0
             vDSP_rmsqv(chData[0], 1, &rms, vDSP_Length(buffer.frameLength))
             let db = 20.0 * log10f(max(rms, 1e-5))
             let level = max(0.0, min(1.0, (db + 55.0) / 45.0))
             DispatchQueue.main.async {
+                guard self.isListening else { return }
+                if level > 0.14 {
+                    self.lastVoiceActivityAt = Date()
+                }
                 self.onSttEvent?(["listening": true, "level": level])
             }
         }
@@ -1050,7 +1102,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
 
         isListening = true
+        sttAccumulatedText = ""
         lastSttTranscript = ""
+        lastVoiceActivityAt = Date()
         sttSubmitted = false
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
@@ -1059,27 +1113,54 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self = self else { return }
             if let result = result {
-                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                let segment = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isFinal = result.isFinal
                 DispatchQueue.main.async {
-                    guard !self.sttSubmitted else { return }
-                    if !text.isEmpty {
-                        self.lastSttTranscript = text
-                        // Auto-submit cleanly 1.5s after user stops speaking!
-                        self.sttSilenceTimer?.invalidate()
-                        self.sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
-                            self?.finalizeAndStopListening()
-                        }
+                    guard self.isListening, !self.sttSubmitted else { return }
+                    if !segment.isEmpty {
+                        self.lastSttTranscript = segment
+                        self.lastVoiceActivityAt = Date()
+                        let combined = self.sttAccumulatedText.isEmpty
+                            ? segment
+                            : "\(self.sttAccumulatedText) \(segment)"
+                        // Generous 3.6s silence tolerance (extended automatically while mic detects speech!)
+                        self.scheduleSttSilenceTimer(seconds: 3.6)
+                        self.onSttEvent?(["listening": true, "text": combined, "isFinal": false])
                     }
                     if isFinal {
-                        self.finalizeAndStopListening()
-                    } else {
-                        self.onSttEvent?(["listening": true, "text": text, "isFinal": false])
+                        // Only finalize if user explicitly stopped OR has been genuinely quiet; never lose mid-sentence!
+                        let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
+                        if sinceVoice >= 2.2 {
+                            self.finalizeAndStopListening()
+                        } else {
+                            // Keep accumulating and wait for sustained silence or explicit Send
+                            if !segment.isEmpty {
+                                self.sttAccumulatedText = self.sttAccumulatedText.isEmpty
+                                    ? segment
+                                    : "\(self.sttAccumulatedText) \(segment)"
+                                self.lastSttTranscript = ""
+                            }
+                            self.scheduleSttSilenceTimer(seconds: 3.2)
+                        }
                     }
                 }
             }
-            if error != nil && self.isListening {
-                DispatchQueue.main.async { self.finalizeAndStopListening() }
+            if let error = error {
+                let code = (error as NSError).code
+                DispatchQueue.main.async {
+                    guard self.isListening, !self.sttSubmitted else { return }
+                    // Ignore benign cancel/no-speech codes while keeping accumulated text safe
+                    if code == 216 || code == 1110 {
+                        if !self.sttAccumulatedText.isEmpty || !self.lastSttTranscript.isEmpty {
+                            self.finalizeAndStopListening()
+                        } else {
+                            self.onSttEvent?(["listening": false])
+                            self.cancelListening()
+                        }
+                    } else {
+                        self.finalizeAndStopListening()
+                    }
+                }
             }
         }
     }
@@ -1087,9 +1168,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private func finalizeAndStopListening() {
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
-        let pendingText = lastSttTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seg = lastSttTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingText = [sttAccumulatedText, seg]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
         let shouldSubmit = !sttSubmitted && !pendingText.isEmpty
         sttSubmitted = true
+        sttAccumulatedText = ""
         lastSttTranscript = ""
 
         isListening = false
@@ -1118,6 +1204,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     // Discards partial transcript without submitting (Cancel button / Esc)
     func cancelListening() {
         if !isListening && recognitionTask == nil && micEngine == nil { return }
+        sttAccumulatedText = ""
         lastSttTranscript = ""
         sttSubmitted = true
         finalizeAndStopListening()
