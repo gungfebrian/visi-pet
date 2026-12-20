@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var focusHotKeyRef: EventHotKeyRef?
     private var muteHotKeyRef: EventHotKeyRef?
     private var cancelVoiceHotKeyRef: EventHotKeyRef?
+    private var cancelTaskHotKeyRef: EventHotKeyRef?
     private var fnEventTap: CFMachPort?
     private var fnRunLoopSource: CFRunLoopSource?
     private var rightOptGlobalMonitor: Any?
@@ -181,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk); focusHotKeyRef = nil }
         if let mhk = muteHotKeyRef { UnregisterEventHotKey(mhk); muteHotKeyRef = nil }
         if let chk = cancelVoiceHotKeyRef { UnregisterEventHotKey(chk); cancelVoiceHotKeyRef = nil }
+        if let xhk = cancelTaskHotKeyRef { UnregisterEventHotKey(xhk); cancelTaskHotKeyRef = nil }
         if let tap = fnEventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let src = fnRunLoopSource {
@@ -235,6 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             AppDelegate.sharedDelegate?.toggleVoiceMuteFromAnywhere()
                         } else if hkID.id == 7 {
                             AppDelegate.sharedDelegate?.cancelVoiceFromHotkey()
+                        } else if hkID.id == 8 {
+                            AppDelegate.sharedDelegate?.cancelBackgroundTasks()
                         } else {
                             AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
                         }
@@ -292,9 +296,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
 
-        // 3. Focus Studio Hotkey (id 3 = ⌃⌥F) & Instant Mute/Unmute Visi Voice (id 6 = ⌃⌥S)
+        // 3. Focus Studio (id 3 = ⌃⌥F), Mute/Unmute Voice (id 6 = ⌃⌥S), & Cancel Running Background Task (id 8 = ⌃⌥X)
         RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 3), GetApplicationEventTarget(), 0, &focusHotKeyRef)
         RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 6), GetApplicationEventTarget(), 0, &muteHotKeyRef)
+        RegisterEventHotKey(UInt32(kVK_ANSI_X), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 8), GetApplicationEventTarget(), 0, &cancelTaskHotKeyRef)
 
         // 4. On-Demand Fn+Space / Fn+Tab CGEventTap (0% overhead unless actually chosen!)
         var fnTapActive = true
@@ -429,6 +434,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setVoiceCancelHotkeyActive(false)
         guard voiceEngine.isListeningActive else { return }
         voiceEngine.cancelListening()
+    }
+
+    /// Cancels ALL running background tasks (AI CLI, HTTP, shell actions, voice listening/speaking) immediately!
+    private func cancelBackgroundTasks() {
+        stillThinkingTimer?.invalidate()
+        stillThinkingTimer = nil
+        setVoiceCancelHotkeyActive(false)
+        if voiceEngine.isListeningActive {
+            voiceEngine.cancelListening()
+        }
+        voiceEngine.stopSpeaking()
+        CliBridge.cancelAll()
+        AgentControlEngine.cancelAllRunningActions()
+        httpLock.lock()
+        let tasks = Array(activeHttpTasks.values)
+        activeHttpTasks.removeAll()
+        httpLock.unlock()
+        for t in tasks { t.cancel() }
+        sendPetCommand(["activity": "idle", "thinkingBar": NSNull(), "pill": "Stopped", "pillDuration": 1100])
+        sendGlassEvent(["type": "backgroundCancelled"])
     }
 
     private func triggerVoiceHotkey() {
@@ -1803,13 +1828,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             setVoiceCancelHotkeyActive(false)
             voiceEngine.cancelListening()
         case "cancelBrain":
+            stillThinkingTimer?.invalidate()
+            stillThinkingTimer = nil
             CliBridge.cancelAll()
+            AgentControlEngine.cancelAllRunningActions()
             httpLock.lock()
             let tasks = Array(activeHttpTasks.values)
             activeHttpTasks.removeAll()
             httpLock.unlock()
             for t in tasks { t.cancel() }
-            sendPetCommand(["activity": "idle", "pill": NSNull()])
+            sendPetCommand(["activity": "idle", "thinkingBar": NSNull(), "pill": NSNull()])
+        case "cancelBackgroundTask":
+            cancelBackgroundTasks()
         case "httpPost":
             handleHttpPost(body, targetWebView: senderWebView)
         case "cliRun":
@@ -2176,6 +2206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let muteItem = NSMenuItem(title: "Mute Voice (⌃⌥S)", action: #selector(toggleMuteVoiceMenu), keyEquivalent: "")
         muteVoiceMenuItem = muteItem
         menu.addItem(muteItem)
+        menu.addItem(withTitle: "Stop Running Task (⌃⌥X)", action: #selector(cancelBackgroundMenu), keyEquivalent: "")
         menu.addItem(withTitle: "Focus Studio (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
         studyStatusMenuItem = NSMenuItem(title: "Study: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
         menu.addItem(studyStatusMenuItem)
@@ -2237,6 +2268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
     @objc private func voiceCommandMenu() { triggerVoiceHotkey() }
+    @objc private func cancelBackgroundMenu() { cancelBackgroundTasks() }
     @objc private func toggleMuteVoiceMenu() { toggleVoiceMuteFromAnywhere() }
     @objc private func openFocusMenu() { triggerFocusHotkey() }
     @objc private func openUsageMenu() { setGlassOpen(true, tab: "usage") }

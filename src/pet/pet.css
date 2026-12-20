@@ -80,17 +80,16 @@ body,
   animation: pillFloatIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Clean Liquid Glass Thinking Text Pill floating above Visi's crown (ZERO loading bar, informative text!) */
+/* Clean Liquid Glass Thinking Text Pill floating above Visi's crown (ZERO loading bar, informative text + 1-click Cancel!) */
 .micro-pill.is-thinking {
   top: 6px;
-  padding: 4px 11px;
+  padding: 3px 5px 3px 9px;
   border-radius: 9999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   pointer-events: auto;
-  cursor: pointer;
   background: linear-gradient(
     -75deg,
     rgba(16, 18, 24, 0.88),
@@ -105,7 +104,48 @@ body,
 }
 
 .micro-pill.is-thinking:hover {
-  transform: translateX(-50%) scale(1.04);
+  transform: translateX(-50%) scale(1.03);
+}
+
+.pill-main-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 1px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.pill-cancel-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.pill-cancel-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.pill-cancel-btn:active {
+  transform: scale(0.9);
 }
 
 .micro-pill.is-listening {

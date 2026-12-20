@@ -85,7 +85,7 @@ type TaskEntry = {
   title: string;
   detail?: string;
   source: "visi" | "antigravity" | "action";
-  status: "running" | "waiting" | "done" | "error";
+  status: "running" | "waiting" | "done" | "cancelled" | "error";
   startedAt: number;
   finishedAt?: number;
 };
@@ -1203,6 +1203,18 @@ export function GlassPanelApp() {
           setSavedAccounts(ev.savedAccounts as Record<string, string[]>);
         }
         refreshUsage(true);
+      } else if (t === "backgroundCancelled") {
+        turnSeqRef.current += 1;
+        setBusy(false);
+        setListening(false);
+        setMicLevel(0);
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.status === "running" || item.status === "waiting"
+              ? { ...item, status: "cancelled", detail: item.detail || "Cancelled by user", finishedAt: Date.now() }
+              : item,
+          ),
+        );
       } else if (t === "toggleVoiceHotkey") {
         setListening((curr) => {
           if (curr) {
@@ -1259,6 +1271,13 @@ export function GlassPanelApp() {
     turnSeqRef.current += 1;
     postHost({ type: "cancelBrain" });
     setBusy(false);
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.status === "running" || item.status === "waiting"
+          ? { ...item, status: "cancelled", detail: item.detail || "Cancelled by user", finishedAt: Date.now() }
+          : item,
+      ),
+    );
     sendVisi({ activity: "idle", pill: null, thinkingBar: null });
   }
 
@@ -2202,9 +2221,17 @@ export function GlassPanelApp() {
             <div className="well-head">
               <span className="well-title">Task Pad ({activeTaskCount} active)</span>
               <div className="pill-wrap compact-gap">
-                {busy && (
-                  <button type="button" className="gpill xs danger-hover" onClick={cancelBrain}>
-                    Stop
+                {(busy || activeTaskCount > 0) && (
+                  <button
+                    type="button"
+                    className="gpill xs danger-hover"
+                    onClick={() => {
+                      cancelBrain();
+                      postHost({ type: "cancelBackgroundTask" });
+                    }}
+                    title="Stop all running background tasks (⌃⌥X)"
+                  >
+                    Stop All
                   </button>
                 )}
                 {tasks.length > 0 && (
@@ -2255,15 +2282,33 @@ export function GlassPanelApp() {
                             ? "Running"
                             : item.status === "waiting"
                               ? "Approve"
-                              : item.status === "done"
-                                ? `Done · ${sec}s`
-                                : "Error"}
+                              : item.status === "cancelled"
+                                ? "Cancelled"
+                                : item.status === "done"
+                                  ? `Done · ${sec}s`
+                                  : "Error"}
                         </span>
                       </div>
                       {item.detail && <span className="task-detail">{item.detail}</span>}
                       <div className="task-card-foot">
                         <span>{item.source === "antigravity" ? "Antigravity" : item.source === "action" ? "Mac Action" : settings.companionName.trim() || "Visi"}</span>
-                        {item.status !== "running" && (
+                        {item.status === "running" || item.status === "waiting" ? (
+                          <button
+                            type="button"
+                            className="gpill xs danger-hover"
+                            onClick={() => {
+                              if (item.source === "antigravity") {
+                                updateTask(item.id, { status: "cancelled", detail: "Dismissed from Task Pad", finishedAt: Date.now() });
+                              } else {
+                                cancelBrain();
+                                postHost({ type: "cancelBackgroundTask" });
+                              }
+                            }}
+                            title="Cancel this running task (⌃⌥X)"
+                          >
+                            Cancel
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             className="micro-btn"
@@ -3779,7 +3824,7 @@ export function GlassPanelApp() {
                         ))}
                       </div>
                     </div>
-                    <span className="well-meta">Cancel Voice: ` · Mute: ⌃⌥S · Focus: ⌃⌥F</span>
+                    <span className="well-meta">Cancel Voice: ` · Stop Task: ⌃⌥X · Mute: ⌃⌥S · Focus: ⌃⌥F</span>
                     {fnNeedsAccess && (
                       <div className="perm-row">
                         <span className="perm-state">Fn+Space / Fn+Tab butuh izin Accessibility</span>

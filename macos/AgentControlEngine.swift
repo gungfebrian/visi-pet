@@ -58,6 +58,20 @@ final class AgentControlEngine {
     private let lock = NSLock()
     private var pending: [String: PendingItem] = [:]
 
+    private static let shellLock = NSLock()
+    private static var activeShellProcs: [UUID: Process] = [:]
+
+    /// Immediately terminates any running background shell command spawned by Visi.
+    static func cancelAllRunningActions() {
+        shellLock.lock()
+        let procs = Array(activeShellProcs.values)
+        activeShellProcs.removeAll()
+        shellLock.unlock()
+        for p in procs where p.isRunning {
+            p.terminate()
+        }
+    }
+
     private static let extAppLock = NSLock()
     private static weak var lastExternalApp: NSRunningApplication?
 
@@ -1529,12 +1543,19 @@ final class AgentControlEngine {
         let errPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
+        let procId = UUID()
         do {
             try proc.run()
+            shellLock.lock()
+            activeShellProcs[procId] = proc
+            shellLock.unlock()
             let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 15.0, execute: killer)
             proc.waitUntilExit()
             killer.cancel()
+            shellLock.lock()
+            activeShellProcs.removeValue(forKey: procId)
+            shellLock.unlock()
             let outStr = (String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let errStr = (String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if proc.terminationStatus == 0 {

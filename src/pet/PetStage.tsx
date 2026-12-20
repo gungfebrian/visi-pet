@@ -941,23 +941,38 @@ export function PetStage() {
       onPointerLeave={() => setPetHovered(false)}
     >
       {topThinkingLabel ? (
-        <button
-          type="button"
-          className="micro-pill is-thinking"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            postHost({ type: "openGlass", tab: "chat" });
-          }}
-          title="Klik untuk buka chat"
-        >
-          <span className="pill-pulse-bars" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span className="pill-text">{topThinkingLabel}</span>
-        </button>
+        <div className="micro-pill is-thinking">
+          <button
+            type="button"
+            className="pill-main-btn"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              postHost({ type: "openGlass", tab: "tasks" });
+            }}
+            title="Klik untuk buka Task Pad"
+          >
+            <span className="pill-pulse-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span className="pill-text">{topThinkingLabel}</span>
+          </button>
+          <button
+            type="button"
+            className="pill-cancel-btn"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              postHost({ type: "cancelBackgroundTask" });
+            }}
+            title="Stop background task (⌃⌥X)"
+            aria-label="Stop background task"
+          >
+            ×
+          </button>
+        </div>
       ) : topPillLabel ? (
         <div className={`micro-pill ${isListeningPill ? "is-listening" : ""}`}>
           {isListeningPill && (
