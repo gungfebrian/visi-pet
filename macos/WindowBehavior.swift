@@ -390,13 +390,14 @@ final class WindowBehaviorEngine {
             return
         }
 
-        // Circular Silhouette Hit-Test + Floating Study Bar hit-rect so clicking Study Bar NEVER passes through!
+        // Circular Silhouette Hit-Test + Top Pill + Bottom Pomodoro Bar hit-rect so hovering/clicking NEVER passes through!
         let avatarSize = max(60, frame.width - 28)
-        let bodyCenter = NSPoint(x: frame.midX, y: frame.minY + 10 + avatarSize * 0.5)
+        let bodyCenter = NSPoint(x: frame.midX, y: frame.maxY - 38 - avatarSize * 0.5)
         let dist = hypot(mouse.x - bodyCenter.x, mouse.y - bodyCenter.y)
-        let inBody = dist <= avatarSize * 0.44
-        let inTopBar = abs(mouse.x - frame.midX) <= 68 && mouse.y >= frame.maxY - 34 && mouse.y <= frame.maxY
-        let shouldIgnore = !(inBody || inTopBar)
+        let inBody = dist <= avatarSize * 0.48
+        let inTopBar = abs(mouse.x - frame.midX) <= 74 && mouse.y >= frame.maxY - 36 && mouse.y <= frame.maxY
+        let inBottomBar = abs(mouse.x - frame.midX) <= 88 && mouse.y >= frame.minY && mouse.y <= frame.minY + 46
+        let shouldIgnore = !(inBody || inTopBar || inBottomBar)
         if lastIgnoresMouse != shouldIgnore {
             lastIgnoresMouse = shouldIgnore
             setIgnoresMouseEvents(shouldIgnore)

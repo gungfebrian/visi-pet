@@ -1833,6 +1833,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     ])
                 }
             }
+        case "requestAllMacPermissions":
+            let id = (body["id"] as? String) ?? ""
+            // Trigger official macOS registration prompts so VisiPet is registered cleanly in Mac Settings
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            let axOk = AXIsProcessTrustedWithOptions(opts)
+            if !CGPreflightScreenCaptureAccess() {
+                CGRequestScreenCaptureAccess()
+            }
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            SFSpeechRecognizer.requestAuthorization { _ in }
+            CalendarEngine.shared.requestAccessIfNeeded { [weak self] _ in
+                guard let self = self else { return }
+                let perms = self.permissionsDict()
+                self.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": true,
+                    "accessibility": axOk,
+                    "permissions": perms
+                ])
+            }
+            if !axOk {
+                openSystemSettingsPane("accessibility")
+            }
         case "getSystemInfo":
             let id = (body["id"] as? String) ?? ""
             let isLiquidGlass: Bool
@@ -1960,6 +1982,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if pane == "screen" {
             // Ensure VisiPet appears in Screen Recording list before opening System Settings
             CGRequestScreenCaptureAccess()
+        } else if pane == "accessibility" {
+            // Register VisiPet in macOS Privacy -> Accessibility list automatically via official prompt API!
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            AXIsProcessTrustedWithOptions(opts)
+        } else if pane == "microphone" {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        } else if pane == "speech" {
+            SFSpeechRecognizer.requestAuthorization { _ in }
         } else if pane == "calendar" {
             CalendarEngine.shared.requestAccessIfNeeded { _ in }
         }

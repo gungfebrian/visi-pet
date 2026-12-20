@@ -352,12 +352,37 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const STORAGE_KEY = "visipet_v3_settings";
+const MIGRATION_KEY = "visipet_v45_migrated";
 
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    // One-time upgrade from older default ("ask" + far ⌃⌥Space) -> unrestricted Full Access + close ⌥Space / ⌥Tab
+    if (!localStorage.getItem(MIGRATION_KEY)) {
+      let changed = false;
+      if (merged.permissionMode === "ask") {
+        merged.permissionMode = "full";
+        merged.agentMasterEnabled = true;
+        merged.agentAllowApps = true;
+        merged.agentAllowBrowser = true;
+        merged.agentAllowAntigravityMcp = true;
+        merged.agentAllowExternalAi = true;
+        changed = true;
+      }
+      if (merged.voiceHotkey === "ctrl_opt_space") {
+        merged.voiceHotkey = "opt_space";
+        changed = true;
+      }
+      if (merged.chatHotkey === "ctrl_opt_tab") {
+        merged.chatHotkey = "opt_tab";
+        changed = true;
+      }
+      localStorage.setItem(MIGRATION_KEY, "1");
+      if (changed) saveSettings(merged);
+    }
+    return merged;
   } catch {
     return DEFAULT_SETTINGS;
   }

@@ -4154,9 +4154,27 @@ export function GlassPanelApp() {
               <div className="well">
                 <div className="well-head">
                   <span className="well-title">macOS Permissions</span>
-                  <button type="button" className="micro-btn" onClick={refreshPermissions} title="Recheck permissions">
-                    <Icon.Refresh />
-                  </button>
+                  <div className="pill-wrap compact-gap">
+                    <button
+                      type="button"
+                      className="gpill xs active"
+                      onClick={() => {
+                        invokeHost<{ ok?: boolean; permissions?: SystemInfo["permissions"] }>({
+                          type: "requestAllMacPermissions",
+                        }).then((res) => {
+                          if (res?.permissions) {
+                            setSysInfo((prev) => ({ ...prev, permissions: res.permissions }));
+                          }
+                        });
+                      }}
+                      title="Register VisiPet in Mac Accessibility, Screen, Mic, Speech & Calendar"
+                    >
+                      Setup Mac
+                    </button>
+                    <button type="button" className="micro-btn" onClick={refreshPermissions} title="Recheck permissions">
+                      <Icon.Refresh />
+                    </button>
+                  </div>
                 </div>
                 {(
                   [

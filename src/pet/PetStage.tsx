@@ -427,6 +427,7 @@ export function PetStage() {
   const [portalPhase, setPortalPhase] = useState<"idle" | "depart" | "arrive">("idle");
   const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
+  const [petHovered, setPetHovered] = useState(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
   const gazeAnchorRef = useRef<HTMLDivElement>(null);
@@ -928,7 +929,11 @@ export function PetStage() {
   const isListeningPill = Boolean(topPillLabel && topPillLabel.toLowerCase().startsWith("listening"));
 
   return (
-    <div className={`stage-shell ${hasBottomHud ? "has-timer" : ""}`}>
+    <div
+      className={`stage-shell ${hasBottomHud ? "has-timer" : ""} ${petHovered ? "is-hovered" : ""}`}
+      onPointerEnter={() => setPetHovered(true)}
+      onPointerLeave={() => setPetHovered(false)}
+    >
       {topThinkingLabel ? (
         <button
           type="button"
