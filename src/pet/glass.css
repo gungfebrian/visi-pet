@@ -272,15 +272,42 @@ body,
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
   display: grid;
   place-items: center;
-  background: var(--well);
-  border: 1px solid var(--hairline);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.28),
+    0 4px 12px rgba(0, 0, 0, 0.35);
   color: var(--ink);
   flex-shrink: 0;
+}
+
+.brand-name-btn {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 0 2px;
+  transition: opacity 0.16s ease;
+}
+
+.brand-name-btn:hover {
+  opacity: 0.78;
+}
+
+.brand-rename-input {
+  width: 92px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  outline: none;
 }
 
 .brand-text {
@@ -871,6 +898,216 @@ body,
 .rich-link-info span {
   font-size: 10.5px;
   color: var(--ink-muted);
+}
+
+/* Rich YouTube Video Preview Card */
+.rich-yt-card {
+  appearance: none;
+  width: 100%;
+  padding: 0;
+  border-radius: 13px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.36);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.rich-yt-card:hover {
+  border-color: rgba(255, 255, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+.rich-yt-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+
+.rich-yt-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rich-yt-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  background: rgba(14, 15, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+
+.rich-yt-meta {
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rich-yt-meta strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rich-yt-meta span {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+/* Redesigned Focus Studio Hero, To-Do, Inline Goals & Active Reminders */
+.focus-hero-well {
+  gap: 10px;
+}
+
+.focus-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.focus-hero-track {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.focus-clock.idle {
+  font-size: 40px;
+  padding: 2px 0;
+}
+
+.focus-progress-fill.is-break {
+  background: linear-gradient(90deg, #3ddc84, #6eeba5);
+}
+
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+}
+
+.todo-row.done {
+  opacity: 0.56;
+}
+
+.todo-check {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(0, 0, 0, 0.25);
+  color: #0f3d22;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.todo-check.checked {
+  background: #6eeba5;
+  border-color: #6eeba5;
+}
+
+.todo-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  cursor: pointer;
+  word-break: break-word;
+}
+
+.todo-row.done .todo-text {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+.goal-inline-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.goal-target-input {
+  width: 48px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ink);
+  font-size: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.compact-reminders {
+  gap: 6px;
+}
+
+.reminder-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hairline);
+}
+
+.reminder-chip-time {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.reminder-chip-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ============================================================

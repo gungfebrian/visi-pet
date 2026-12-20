@@ -62,11 +62,27 @@ struct WeeklyPillars: Codable {
     var sleepProtectedDays: Int
 }
 
+struct CustomGoal: Codable {
+    var id: String
+    var label: String
+    var count: Int
+    var goal: Int
+}
+
+struct TodoItem: Codable {
+    var id: String
+    var text: String
+    var done: Bool
+    var createdAt: Int64
+}
+
 private struct StudyStore: Codable {
     var active: ActiveStudySession?
     var blocks: [StudyBlockRecord]
     var alarms: [AlarmItem]
     var pillars: WeeklyPillars
+    var customGoals: [CustomGoal]?
+    var todos: [TodoItem]?
 }
 
 final class StudyEngine {
@@ -111,32 +127,26 @@ final class StudyEngine {
         let fm = FileManager.default
         if fm.fileExists(atPath: storeURL.path),
            let data = try? Data(contentsOf: storeURL),
-           let decoded = try? JSONDecoder().decode(StudyStore.self, from: data) {
+           var decoded = try? JSONDecoder().decode(StudyStore.self, from: data) {
+            if decoded.customGoals == nil {
+                decoded.customGoals = Self.seedGoals(from: decoded.pillars)
+            }
+            if decoded.todos == nil {
+                decoded.todos = []
+            }
             store = decoded
             if rolloverWeekIfNeededLocked() {
                 saveLocked()
             }
         } else {
-            let defaultAlarm = AlarmItem(
-                id: "sleep-guard-default",
-                label: "Sleep Guard (7-8h)",
-                hour: 23,
-                minute: 0,
-                enabled: false,
-                repeatDaily: true,
-                repeatDays: nil,
-                sound: "Glass",
-                speakAlert: true,
-                customMessage: nil,
-                snoozeMin: 10,
-                oneShotEpochMs: nil,
-                lastFiredDate: nil
-            )
+            let emptyP = Self.emptyPillars(weekKey: Self.currentWeekKey())
             store = StudyStore(
                 active: nil,
                 blocks: [],
-                alarms: [defaultAlarm],
-                pillars: Self.emptyPillars(weekKey: Self.currentWeekKey())
+                alarms: [],
+                pillars: emptyP,
+                customGoals: Self.seedGoals(from: emptyP),
+                todos: []
             )
             saveLocked()
         }
@@ -458,6 +468,172 @@ final class StudyEngine {
         let before = store.alarms.count
         store.alarms.removeAll { $0.id == id }
         if store.alarms.count != before {
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func deleteBlock(id: String) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        let before = store.blocks.count
+        store.blocks.removeAll { $0.id == id }
+        if store.blocks.count != before {
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func clearBlocks() {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        if !store.blocks.isEmpty {
+            store.blocks.removeAll()
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    // MARK: - Customizable Weekly Goals
+    private static func seedGoals(from p: WeeklyPillars) -> [CustomGoal] {
+        [
+            CustomGoal(id: "deepBlocks", label: "Deep blocks", count: p.deepBlocks, goal: 5),
+            CustomGoal(id: "blankCoding", label: "Code from blank", count: p.blankCoding, goal: 3),
+            CustomGoal(id: "gymSessions", label: "Gym / Easy run", count: p.gymSessions, goal: 4),
+            CustomGoal(id: "musicSessions", label: "Guitar / Vocal", count: p.musicSessions, goal: 3),
+            CustomGoal(id: "sleepProtectedDays", label: "7-8h Sleep", count: p.sleepProtectedDays, goal: 7)
+        ]
+    }
+
+    func addGoal(label: String, target: Int) {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.customGoals ?? Self.seedGoals(from: store.pillars)
+        list.append(CustomGoal(id: UUID().uuidString, label: String(clean.prefix(40)), count: 0, goal: max(1, min(30, target))))
+        store.customGoals = list
+        saveLocked()
+        snap = snapshotDictLocked(now: Self.nowMs())
+        lock.unlock()
+        emitStateChange(snap)
+    }
+
+    func updateGoal(id: String, label: String?, target: Int?, delta: Int?) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        _ = rolloverWeekIfNeededLocked()
+        var list = store.customGoals ?? Self.seedGoals(from: store.pillars)
+        if let idx = list.firstIndex(where: { $0.id == id }) {
+            if let l = label?.trimmingCharacters(in: .whitespacesAndNewlines), !l.isEmpty {
+                list[idx].label = String(l.prefix(40))
+                changed = true
+            }
+            if let t = target {
+                list[idx].goal = max(1, min(30, t))
+                changed = true
+            }
+            if let d = delta {
+                list[idx].count = max(0, list[idx].count + d)
+                changed = true
+            }
+            if changed {
+                store.customGoals = list
+                saveLocked()
+                snap = snapshotDictLocked(now: Self.nowMs())
+            }
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func deleteGoal(id: String) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.customGoals ?? Self.seedGoals(from: store.pillars)
+        let before = list.count
+        list.removeAll { $0.id == id }
+        if list.count != before {
+            store.customGoals = list
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    // MARK: - Quick To-Do List
+    func addTodo(text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.todos ?? []
+        list.insert(TodoItem(id: UUID().uuidString, text: String(clean.prefix(120)), done: false, createdAt: Self.nowMs()), at: 0)
+        if list.count > 40 { list = Array(list.prefix(40)) }
+        store.todos = list
+        saveLocked()
+        snap = snapshotDictLocked(now: Self.nowMs())
+        lock.unlock()
+        emitStateChange(snap)
+    }
+
+    func toggleTodo(id: String) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.todos ?? []
+        if let idx = list.firstIndex(where: { $0.id == id }) {
+            list[idx].done.toggle()
+            store.todos = list
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func deleteTodo(id: String) {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.todos ?? []
+        let before = list.count
+        list.removeAll { $0.id == id }
+        if list.count != before {
+            store.todos = list
+            saveLocked()
+            snap = snapshotDictLocked(now: Self.nowMs())
+            changed = true
+        }
+        lock.unlock()
+        if changed { emitStateChange(snap) }
+    }
+
+    func clearDoneTodos() {
+        var changed = false
+        var snap: [String: Any] = [:]
+        lock.lock()
+        var list = store.todos ?? []
+        let before = list.count
+        list.removeAll { $0.done }
+        if list.count != before {
+            store.todos = list
             saveLocked()
             snap = snapshotDictLocked(now: Self.nowMs())
             changed = true
@@ -845,6 +1021,13 @@ final class StudyEngine {
             "sleepGoal": 7
         ]
 
+        let goalsList: [[String: Any]] = (store.customGoals ?? Self.seedGoals(from: store.pillars)).map { g in
+            ["id": g.id, "label": g.label, "count": g.count, "goal": g.goal]
+        }
+        let todosList: [[String: Any]] = (store.todos ?? []).map { t in
+            ["id": t.id, "text": t.text, "done": t.done, "createdAt": t.createdAt]
+        }
+
         return [
             "ok": true,
             "active": activeVal,
@@ -853,7 +1036,9 @@ final class StudyEngine {
             "streakDays": computeStreakDaysLocked(),
             "recentBlocks": recentBlocks,
             "alarms": alarmsList,
-            "pillars": pillarsDict
+            "pillars": pillarsDict,
+            "customGoals": goalsList,
+            "todos": todosList
         ]
     }
 
@@ -890,6 +1075,10 @@ final class StudyEngine {
         let cur = Self.currentWeekKey()
         if store.pillars.weekKey != cur {
             store.pillars = Self.emptyPillars(weekKey: cur)
+            if var list = store.customGoals {
+                for i in list.indices { list[i].count = 0 }
+                store.customGoals = list
+            }
             return true
         }
         return false

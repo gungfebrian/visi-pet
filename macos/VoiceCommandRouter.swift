@@ -364,21 +364,24 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 5. Alarms: "pasang alarm jam 23:00 ...", "alarm 22.30 ...", "alarm 15 menit ...", "ingatkan 10 menit ..."
-        if lower.contains("alarm") || lower.hasPrefix("ingatkan") || lower.contains("ingatkan ") {
+        // 5. Natural Voice/Chat Reminders (EN & ID):
+        //    "remind me in 15 minutes to drink water", "remind me at 23:00 sleep",
+        //    "ingatkan aku 10 menit lagi minum", "ingatkan jam 22:30 tidur"
+        if lower.contains("remind me") || lower.hasPrefix("remind ") || lower.contains("reminder") ||
+            lower.contains("alarm") || lower.hasPrefix("ingatkan") || lower.contains("ingatkan ") {
             if let parsed = parseAlarmRequest(rawText: rawText, lower: lower) {
                 let replyText: String
                 if let inMin = parsed.inMinutes {
-                    replyText = "Alarm \(parsed.label) dipasang untuk \(inMin) menit lagi."
+                    replyText = "Siap Gung, aku ingatkan '\(parsed.label)' dalam \(inMin) menit lagi."
                 } else {
-                    replyText = String(format: "Alarm %@ dipasang untuk jam %02d:%02d.", parsed.label, parsed.hour, parsed.minute)
+                    replyText = String(format: "Siap Gung, aku ingatkan '%@' jam %02d:%02d.", parsed.label, parsed.hour, parsed.minute)
                 }
                 return VoiceCommandResult(
                     handled: true,
                     reply: replyText,
-                    visiCmd: ["feeling": "delighted", "hold": 2.5, "accent": "soft-nod", "pill": "Alarm dipasang", "pillDuration": 2800],
+                    visiCmd: ["feeling": "delighted", "hold": 2.5, "accent": "soft-nod", "pill": "Reminder set", "pillDuration": 2800],
                     alarmAdd: parsed,
-                    openFocus: true
+                    openFocus: false
                 )
             }
         }
@@ -570,8 +573,23 @@ enum VoiceCommandRouter {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let fullNSRange = NSRange(trimmed.startIndex..., in: trimmed)
 
-        // Case A: Relative minutes: "alarm 15 menit ...", "ingatkan 10 menit ..."
-        if let relRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:menit|mnt|min)\\b", options: .caseInsensitive),
+        // Case A1: Relative hours: "remind me in 2 hours ...", "ingatkan 1 jam lagi ..."
+        if let hrRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:hours?|hrs?|jam)\\b(?!\\s*\\d)", options: .caseInsensitive),
+           let match = hrRegex.firstMatch(in: trimmed, range: fullNSRange),
+           let numRange = Range(match.range(at: 1), in: trimmed),
+           let hrsRaw = Int(trimmed[numRange]), hrsRaw > 0, hrsRaw <= 12,
+           !(lower.contains("jam \(hrsRaw):") || lower.contains("jam \(hrsRaw).") || lower.contains("pukul \(hrsRaw)")) {
+            let mins = hrsRaw * 60
+            let targetDate = Date().addingTimeInterval(Double(mins * 60))
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: targetDate)
+            var cleaned = trimmed
+            if let fullRange = Range(match.range(at: 0), in: cleaned) { cleaned.removeSubrange(fullRange) }
+            let label = cleanAlarmLabel(cleaned, fallback: "Reminder \(hrsRaw)h")
+            return (label: label, hour: comps.hour ?? 0, minute: comps.minute ?? 0, inMinutes: mins)
+        }
+
+        // Case A2: Relative minutes: "remind me in 15 minutes ...", "ingatkan 10 menit ..."
+        if let relRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:minutes?|mins?|menit|mnt)\\b", options: .caseInsensitive),
            let match = relRegex.firstMatch(in: trimmed, range: fullNSRange),
            let numRange = Range(match.range(at: 1), in: trimmed),
            let minsRaw = Int(trimmed[numRange]), minsRaw > 0 {
@@ -585,11 +603,11 @@ enum VoiceCommandRouter {
             if let fullRange = Range(match.range(at: 0), in: cleaned) {
                 cleaned.removeSubrange(fullRange)
             }
-            let label = cleanAlarmLabel(cleaned, fallback: "Pengingat \(mins)m")
+            let label = cleanAlarmLabel(cleaned, fallback: "Reminder \(mins)m")
             return (label: label, hour: h, minute: m, inMinutes: mins)
         }
 
-        // Case B: Clock time HH:MM or HH.MM: "pasang alarm jam 23:00 ...", "alarm 22.30 ..."
+        // Case B: Clock time HH:MM or HH.MM: "remind me at 23:00 ...", "ingatkan jam 22.30 ..."
         if let hmRegex = try? NSRegularExpression(pattern: "\\b(\\d{1,2})[:.](\\d{2})\\b"),
            let match = hmRegex.firstMatch(in: trimmed, range: fullNSRange),
            let hRange = Range(match.range(at: 1), in: trimmed),
@@ -601,13 +619,13 @@ enum VoiceCommandRouter {
             if let fullRange = Range(match.range(at: 0), in: cleaned) {
                 cleaned.removeSubrange(fullRange)
             }
-            let fallback = String(format: "Alarm %02d:%02d", h, m)
+            let fallback = String(format: "Reminder %02d:%02d", h, m)
             let label = cleanAlarmLabel(cleaned, fallback: fallback)
             return (label: label, hour: h, minute: m, inMinutes: nil)
         }
 
-        // Case C: Clock hour only: "pasang alarm jam 23 ..."
-        if let hRegex = try? NSRegularExpression(pattern: "\\b(?:jam|pukul)\\s+(\\d{1,2})\\b", options: .caseInsensitive),
+        // Case C: Clock hour only: "remind me at 23 ...", "ingatkan jam 23 ..."
+        if let hRegex = try? NSRegularExpression(pattern: "\\b(?:jam|pukul|at)\\s+(\\d{1,2})\\b", options: .caseInsensitive),
            let match = hRegex.firstMatch(in: trimmed, range: fullNSRange),
            let hRange = Range(match.range(at: 1), in: trimmed),
            let h = Int(trimmed[hRange]),
@@ -616,7 +634,7 @@ enum VoiceCommandRouter {
             if let fullRange = Range(match.range(at: 0), in: cleaned) {
                 cleaned.removeSubrange(fullRange)
             }
-            let fallback = String(format: "Alarm %02d:00", h)
+            let fallback = String(format: "Reminder %02d:00", h)
             let label = cleanAlarmLabel(cleaned, fallback: fallback)
             return (label: label, hour: h, minute: 0, inMinutes: nil)
         }
@@ -627,10 +645,10 @@ enum VoiceCommandRouter {
     private static func cleanAlarmLabel(_ raw: String, fallback: String) -> String {
         var s = raw
         let stripPatterns = [
-            "(?i)\\b(pasang|set|buat|tambah)\\s+alarm\\b",
-            "(?i)\\balarm\\b",
-            "(?i)\\bingatkan\\b",
-            "(?i)\\b(aku|saya|gue|untuk|buat|pada|jam|pukul|dalam|lagi|nanti)\\b"
+            "(?i)\\b(pasang|set|buat|tambah)\\s+(alarm|reminder)\\b",
+            "(?i)\\bremind\\s+me\\b",
+            "(?i)\\b(remind|reminder|alarm|ingatkan)\\b",
+            "(?i)\\b(aku|saya|gue|untuk|buat|pada|jam|pukul|dalam|lagi|nanti|in|at|to|that|about)\\b"
         ]
         for pat in stripPatterns {
             s = s.replacingOccurrences(of: pat, with: " ", options: .regularExpression)

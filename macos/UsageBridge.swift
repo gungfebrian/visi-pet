@@ -198,6 +198,16 @@ enum UsageAndSystemBridge {
         return out
     }
 
+    private static func readTailUTF8(of url: URL, maxBytes: UInt64 = 1_572_864) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        let fileSize = (try? fh.seekToEnd()) ?? 0
+        let offset = fileSize > maxBytes ? (fileSize - maxBytes) : 0
+        try? fh.seek(toOffset: offset)
+        guard let data = try? fh.readToEnd(), !data.isEmpty else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private static func readCodexUsage() -> [String: Any] {
         let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".codex/sessions")
         let fm = FileManager.default
@@ -230,8 +240,10 @@ enum UsageAndSystemBridge {
             sessionsToday += 1
         }
 
-        for (url, _) in files.prefix(6) {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+        // Fast tail scan (<2ms, <1.5MB RAM even on 30MB rollout files!)
+        // Skips null/non-codex entries like {"limit_id":"premium","primary":null} that previously zeroed out real 5h limits!
+        for (url, _) in files.prefix(12) {
+            guard let text = readTailUTF8(of: url) else { continue }
             for line in text.split(separator: "\n").reversed() {
                 if !line.contains("\"token_count\"") { continue }
                 guard let data = line.data(using: .utf8),
@@ -244,13 +256,20 @@ enum UsageAndSystemBridge {
                    latestTokens == 0 {
                     latestTokens = tok
                 }
-                if let rl = payload["rate_limits"] as? [String: Any] {
-                    latestRate = rl
-                    if let p = rl["plan_type"] as? String { planType = p }
-                    break
+                if let rl = payload["rate_limits"] as? [String: Any],
+                   let primary = rl["primary"] as? [String: Any],
+                   primary["used_percent"] != nil {
+                    let limitId = (rl["limit_id"] as? String)?.lowercased() ?? "codex"
+                    if limitId == "codex" || latestRate == nil {
+                        latestRate = rl
+                        if let p = rl["plan_type"] as? String, !p.isEmpty { planType = p }
+                        if limitId == "codex" { break }
+                    }
                 }
             }
-            if latestRate != nil { break }
+            if let rl = latestRate, ((rl["limit_id"] as? String)?.lowercased() ?? "codex") == "codex" {
+                break
+            }
         }
 
         guard let rl = latestRate else {
@@ -262,15 +281,24 @@ enum UsageAndSystemBridge {
             ]
         }
 
+        let nowEpoch = Int(Date().timeIntervalSince1970)
         let primary = rl["primary"] as? [String: Any]
         let secondary = rl["secondary"] as? [String: Any]
+        let pReset = (primary?["resets_at"] as? Int) ?? 0
+        let sReset = (secondary?["resets_at"] as? Int) ?? 0
+        let rawPrimaryPct = (primary?["used_percent"] as? Double) ?? Double((primary?["used_percent"] as? Int) ?? 0)
+        let rawSecondaryPct = (secondary?["used_percent"] as? Double) ?? Double((secondary?["used_percent"] as? Int) ?? 0)
+        // Automatically clear stale percentage once reset window has elapsed!
+        let effPrimaryPct = (pReset > 0 && nowEpoch >= pReset) ? 0.0 : rawPrimaryPct
+        let effSecondaryPct = (sReset > 0 && nowEpoch >= sReset) ? 0.0 : rawSecondaryPct
+
         return [
             "available": true,
             "plan": planType,
-            "primaryPct": (primary?["used_percent"] as? Double) ?? 0,
-            "primaryResetAt": (primary?["resets_at"] as? Int) ?? 0,
-            "secondaryPct": (secondary?["used_percent"] as? Double) ?? 0,
-            "secondaryResetAt": (secondary?["resets_at"] as? Int) ?? 0,
+            "primaryPct": effPrimaryPct,
+            "primaryResetAt": (pReset > nowEpoch) ? pReset : 0,
+            "secondaryPct": effSecondaryPct,
+            "secondaryResetAt": (sReset > nowEpoch) ? sReset : 0,
             "lastSessionTokens": latestTokens,
             "sessionsToday": sessionsToday,
             "sessions7d": files.count

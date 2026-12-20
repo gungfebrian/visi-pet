@@ -212,11 +212,24 @@ const QUICK_ACCENTS: AccentName[] = [
   "lean-in",
 ];
 
-// Crisp 1.75px monochrome geometric line icons (matching gungporto)
+// Bespoke Liquid Glass Visi Emblem (replaces generic 4-point star) + Crisp 1.75px monochrome icons
 const Icon = {
-  Spark: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4Z" />
+  VisiMark: () => (
+    <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
+      <defs>
+        <radialGradient id="visiOrb" cx="35%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.98" />
+          <stop offset="48%" stopColor="#d8e3f2" stopOpacity="0.88" />
+          <stop offset="100%" stopColor="#6f7c92" stopOpacity="0.72" />
+        </radialGradient>
+      </defs>
+      <rect x="4" y="4" width="20" height="20" rx="9" fill="url(#visiOrb)" />
+      <rect x="4.5" y="4.5" width="19" height="19" rx="8.5" stroke="#ffffff" strokeOpacity="0.65" strokeWidth="1" />
+      <ellipse cx="11.1" cy="13.8" rx="1.65" ry="2.6" fill="#0d0f14" />
+      <ellipse cx="16.9" cy="13.8" rx="1.65" ry="2.6" fill="#0d0f14" />
+      <circle cx="10.6" cy="12.7" r="0.55" fill="#ffffff" />
+      <circle cx="16.4" cy="12.7" r="0.55" fill="#ffffff" />
+      <path d="M9.5 7.6C11.4 6.6 15.2 6.6 17.5 7.8" stroke="#ffffff" strokeOpacity="0.75" strokeWidth="1.15" strokeLinecap="round" />
     </svg>
   ),
   Chat: () => (
@@ -386,6 +399,7 @@ export function GlassPanelApp() {
   const [usageSub, setUsageSub] = useState<UsageSub>("quotas");
   const [backupOpen, setBackupOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [renamingName, setRenamingName] = useState(false);
   const [newAccountInput, setNewAccountInput] = useState("");
   const [padOpen, setPadOpen] = useState(false);
   const [glassVisible, setGlassVisible] = useState(false);
@@ -1025,7 +1039,7 @@ export function GlassPanelApp() {
     turnSeqRef.current += 1;
     postHost({ type: "cancelBrain" });
     setBusy(false);
-    sendVisi({ activity: "idle", pill: null });
+    sendVisi({ activity: "idle", pill: null, thinkingBar: null });
   }
 
   function cancelVoiceListen() {
@@ -1212,8 +1226,9 @@ export function GlassPanelApp() {
       }
     }
 
-    setThinkingStage(useScreen ? "Reading screen..." : "Thinking...");
-    sendVisi({ activity: "thinking", pill: useScreen ? "Reading screen..." : "Thinking...", pillDuration: 0 });
+    const initStage = useScreen ? "Reading screen..." : "Thinking...";
+    setThinkingStage(initStage);
+    sendVisi({ activity: "thinking", thinkingBar: initStage, pill: null });
 
     try {
       const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
@@ -1238,18 +1253,18 @@ export function GlassPanelApp() {
         latencyMs: elapsedMs,
         usedBackup,
       });
-      sendVisi({ pill: null });
 
       // Execute any LLM-proposed typed macOS agent actions safely through Owner-Only AgentControlEngine!
       if (actions && actions.length > 0) {
         for (const act of actions) {
-          setThinkingStage(
+          const actStage =
             act.type === "delegate_ai"
               ? `Consulting ${act.args.target || "AI"}...`
               : act.type === "web_search"
                 ? "Searching web..."
-                : `Running ${act.type.replace(/_/g, " ")}...`,
-          );
+                : `Running ${act.type.replace(/_/g, " ")}...`;
+          setThinkingStage(actStage);
+          sendVisi({ thinkingBar: actStage });
           const out = await invokeHost<{
             ok?: boolean;
             message?: string;
@@ -1272,6 +1287,8 @@ export function GlassPanelApp() {
           }
         }
       }
+
+      sendVisi({ thinkingBar: null, pill: null });
 
       if (expr) {
         if (expr.form) sendVisi({ form: expr.form });
@@ -1299,7 +1316,7 @@ export function GlassPanelApp() {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const isScreenPerm = rawMsg.startsWith("PERMISSION_SCREEN:");
       const cleanMsg = isScreenPerm ? rawMsg.replace("PERMISSION_SCREEN:", "").trim() : rawMsg;
-      sendVisi({ activity: "idle", feeling: "unsure", hold: 3, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
+      sendVisi({ activity: "idle", feeling: "unsure", hold: 3, thinkingBar: null, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
       appendMessage({
         id: `e-${Date.now()}`,
         role: "assistant",
@@ -1560,12 +1577,36 @@ export function GlassPanelApp() {
       {/* Minimal Monochrome Header — Click Model Pill for Instant Family/Tier Switcher */}
       <header className="header">
         <div className="brand">
-          <div className="brand-mark">
-            <Icon.Spark />
+          <div className="brand-mark emblem" title="Click name to personalize">
+            <Icon.VisiMark />
           </div>
           <div className="brand-text">
             <div className="brand-row">
-              <h1>{settings.companionName.trim() || "Visi"}</h1>
+              {renamingName ? (
+                <input
+                  type="text"
+                  autoFocus
+                  className="brand-rename-input"
+                  value={settings.companionName}
+                  maxLength={20}
+                  onChange={(e) => updateSettings({ companionName: e.target.value })}
+                  onBlur={() => setRenamingName(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") {
+                      e.preventDefault();
+                      setRenamingName(false);
+                    }
+                  }}
+                />
+              ) : (
+                <h1
+                  className="brand-name-btn"
+                  onClick={() => setRenamingName(true)}
+                  title="Click to rename your companion"
+                >
+                  {settings.companionName.trim() || "Visi"}
+                </h1>
+              )}
               <button
                 type="button"
                 className={`meta-pill clickable ${quickModelOpen ? "open" : ""}`}
@@ -2279,25 +2320,6 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
-          <div className="seg-mini cols-3">
-            {(
-              [
-                ["restricted", "Restricted"],
-                ["ask", "Ask First"],
-                ["full", "Full Access"],
-              ] as [HarnessPermissionMode, string][]
-            ).map(([pm, label]) => (
-              <button
-                key={pm}
-                type="button"
-                className={settings.permissionMode === pm ? "active" : ""}
-                onClick={() => updateSettings({ permissionMode: pm })}
-                title="AI Harness Permission Mode (Gung Only)"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
@@ -2544,25 +2566,6 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
-          <div className="seg-mini cols-3">
-            {(
-              [
-                ["restricted", "Restricted"],
-                ["ask", "Ask First"],
-                ["full", "Full Access"],
-              ] as [HarnessPermissionMode, string][]
-            ).map(([pm, label]) => (
-              <button
-                key={pm}
-                type="button"
-                className={settings.permissionMode === pm ? "active" : ""}
-                onClick={() => updateSettings({ permissionMode: pm })}
-                title="AI Harness Permission Mode (Gung Only)"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
@@ -2611,9 +2614,19 @@ export function GlassPanelApp() {
                   <span className="well-title">
                     Codex {usage.codex?.plan ? `· ${usage.codex.plan}` : ""}
                   </span>
-                  <button type="button" className="gpill xs" onClick={() => refreshUsage(true)} disabled={usageLoading}>
-                    <Icon.Refresh />
-                  </button>
+                  <div className="pill-wrap compact-gap">
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      onClick={() => postHost({ type: "switchAccount", provider: "codex" })}
+                      title="Login or switch ChatGPT / Codex CLI account"
+                    >
+                      Login
+                    </button>
+                    <button type="button" className="gpill xs" onClick={() => refreshUsage(true)} disabled={usageLoading}>
+                      <Icon.Refresh />
+                    </button>
+                  </div>
                 </div>
 
                 {usage.codex?.available ? (
@@ -2875,25 +2888,6 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
-          <div className="seg-mini cols-3">
-            {(
-              [
-                ["restricted", "Restricted"],
-                ["ask", "Ask First"],
-                ["full", "Full Access"],
-              ] as [HarnessPermissionMode, string][]
-            ).map(([pm, label]) => (
-              <button
-                key={pm}
-                type="button"
-                className={settings.permissionMode === pm ? "active" : ""}
-                onClick={() => updateSettings({ permissionMode: pm })}
-                title="AI Harness Permission Mode (Gung Only)"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
@@ -3741,25 +3735,6 @@ export function GlassPanelApp() {
               </div>
             </>
           )}
-          <div className="seg-mini cols-3">
-            {(
-              [
-                ["restricted", "Restricted"],
-                ["ask", "Ask First"],
-                ["full", "Full Access"],
-              ] as [HarnessPermissionMode, string][]
-            ).map(([pm, label]) => (
-              <button
-                key={pm}
-                type="button"
-                className={settings.permissionMode === pm ? "active" : ""}
-                onClick={() => updateSettings({ permissionMode: pm })}
-                title="AI Harness Permission Mode (Gung Only)"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
     </div>

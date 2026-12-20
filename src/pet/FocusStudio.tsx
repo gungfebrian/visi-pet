@@ -38,12 +38,26 @@ export type AlarmItem = {
   minute: number;
   enabled: boolean;
   repeatDaily: boolean;
-  repeatDays?: number[]; // 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
+  repeatDays?: number[];
   sound?: string;
   speakAlert?: boolean;
   customMessage?: string;
   snoozeMin?: number;
   oneShotEpochMs?: number | null;
+};
+
+export type CustomGoal = {
+  id: string;
+  label: string;
+  count: number;
+  goal: number;
+};
+
+export type TodoItem = {
+  id: string;
+  text: string;
+  done: boolean;
+  createdAt: number;
 };
 
 export type WeeklyPillars = {
@@ -69,6 +83,8 @@ export type StudySnapshot = {
   recentBlocks: StudyBlockRecord[];
   alarms: AlarmItem[];
   pillars: WeeklyPillars;
+  customGoals?: CustomGoal[];
+  todos?: TodoItem[];
 };
 
 export const DEFAULT_STUDY_SNAPSHOT: StudySnapshot = {
@@ -91,22 +107,18 @@ export const DEFAULT_STUDY_SNAPSHOT: StudySnapshot = {
     sleepProtectedDays: 0,
     sleepGoal: 7,
   },
+  customGoals: [],
+  todos: [],
 };
 
-type SubView = "timer" | "blocks" | "alarms";
-type PillarKey =
-  | "deepBlocks"
-  | "blankCoding"
-  | "gymSessions"
-  | "musicSessions"
-  | "sleepProtectedDays";
+type SubView = "timer" | "plan";
 
 const TRACK_PRESETS: { name: string; defaultMin: number }[] = [
-  { name: "Go · HyperDispatch", defaultMin: 60 },
-  { name: "Swift DSA", defaultMin: 50 },
+  { name: "Deep Work", defaultMin: 60 },
   { name: "TA · Avatar", defaultMin: 50 },
+  { name: "Swift DSA", defaultMin: 50 },
+  { name: "Go Backend", defaultMin: 60 },
   { name: "iOS · Swift", defaultMin: 50 },
-  { name: "Deep Work", defaultMin: 90 },
 ];
 
 const DURATION_OPTIONS: { min: number; label: string }[] = [
@@ -124,18 +136,18 @@ const BREAK_OPTIONS: { min: number; label: string }[] = [
   { min: 0, label: "Off" },
 ];
 
-const ALARM_SOUNDS = ["Glass", "Hero", "Ping", "Purr", "Funk", "Submarine", "Silent"] as const;
-const SNOOZE_OPTIONS = [5, 10, 15] as const;
-// Calendar.current weekday indices: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
-const WEEKDAYS: { day: number; short: string; label: string }[] = [
-  { day: 2, short: "M", label: "Mon" },
-  { day: 3, short: "T", label: "Tue" },
-  { day: 4, short: "W", label: "Wed" },
-  { day: 5, short: "T", label: "Thu" },
-  { day: 6, short: "F", label: "Fri" },
-  { day: 7, short: "S", label: "Sat" },
-  { day: 1, short: "S", label: "Sun" },
-];
+const VISIBILITY_KEY = "visipet_focus_visibility_v1";
+type HiddenSections = { todo: boolean; goals: boolean; blocks: boolean };
+
+function loadHiddenSections(): HiddenSections {
+  try {
+    const raw = localStorage.getItem(VISIBILITY_KEY);
+    if (raw) return { todo: false, goals: false, blocks: false, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return { todo: false, goals: false, blocks: false };
+}
 
 export function formatClock(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -158,19 +170,6 @@ export function formatDurationShort(totalMin: number): string {
 
 function pad2(n: number): string {
   return String(Math.max(0, Math.floor(n))).padStart(2, "0");
-}
-
-function formatAlarmSchedule(alarm: AlarmItem): string {
-  if (alarm.oneShotEpochMs) return "Timer";
-  const days = (alarm.repeatDays ?? []).filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b);
-  if (days.length === 7 || alarm.repeatDaily) return "Daily";
-  if (days.length === 5 && days.join(",") === "2,3,4,5,6") return "Mon–Fri";
-  if (days.length === 2 && days.join(",") === "1,7") return "Weekend";
-  if (days.length > 0) {
-    const map: Record<number, string> = { 1: "Sun", 2: "Mon", 3: "Tue", 4: "Wed", 5: "Thu", 6: "Fri", 7: "Sat" };
-    return days.map((d) => map[d]).join(", ");
-  }
-  return "Once";
 }
 
 function toEpochMs(ts: number): number {
@@ -208,24 +207,13 @@ const StudioIcon = {
     </svg>
   ),
   Check: () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M5 12.5l4.5 4.5L19 7.5" />
     </svg>
   ),
   Close: () => (
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
       <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  ),
-  Edit: () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" />
-    </svg>
-  ),
-  Play: () => (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M7 5.5v13l11-6.5-11-6.5z" />
     </svg>
   ),
   Minus: () => (
@@ -238,12 +226,17 @@ const StudioIcon = {
       <path d="M12 5v14M5 12h14" />
     </svg>
   ),
+  Chevron: () => (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  ),
 };
 
 export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
   const [subView, setSubView] = useState<SubView>("timer");
 
-  // Idle timer configuration state (supports presets + custom hours/minutes up to 6h!)
+  // Obvious Timer state (fast & tactile)
   const [track, setTrack] = useState<string>(TRACK_PRESETS[0].name);
   const [objective, setObjective] = useState<string>("");
   const [plannedMin, setPlannedMin] = useState<number>(TRACK_PRESETS[0].defaultMin);
@@ -251,22 +244,16 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
   const [customHours, setCustomHours] = useState<number>(1);
   const [customMins, setCustomMins] = useState<number>(30);
   const [breakMin, setBreakMin] = useState<number>(10);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
-  // Copy feedback state for Notion logs
+  // Plan Tab: Hideable sections, To-Do, Customizable Weekly Goals, Clearable Recent Blocks
+  const [hidden, setHidden] = useState<HiddenSections>(() => loadHiddenSections());
+  const [todoInput, setTodoInput] = useState<string>("");
+  const [editingGoals, setEditingGoals] = useState<boolean>(false);
+  const [newGoalLabel, setNewGoalLabel] = useState<string>("");
+  const [newGoalTarget, setNewGoalTarget] = useState<number>(5);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-
-  // Full Customizable Alarm Editor state (creates new OR edits any existing alarm!)
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [alarmTime, setAlarmTime] = useState<string>("23:00");
-  const [alarmLabel, setAlarmLabel] = useState<string>("");
-  const [repeatDaily, setRepeatDaily] = useState<boolean>(false);
-  const [repeatDays, setRepeatDays] = useState<number[]>([]);
-  const [alarmSound, setAlarmSound] = useState<string>("Glass");
-  const [speakAlert, setSpeakAlert] = useState<boolean>(true);
-  const [customMessage, setCustomMessage] = useState<string>("");
-  const [snoozeMin, setSnoozeMin] = useState<number>(5);
-  const [alarmOptionsOpen, setAlarmOptionsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     return () => {
@@ -274,24 +261,39 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
     };
   }, []);
 
+  function toggleHidden(key: keyof HiddenSections) {
+    setHidden((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(VISIBILITY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
   const active = snapshot.active;
-  const pillars = snapshot.pillars ?? DEFAULT_STUDY_SNAPSHOT.pillars;
   const recentBlocks = snapshot.recentBlocks ?? [];
-  const alarms = snapshot.alarms ?? [];
+  const activeReminders = (snapshot.alarms ?? []).filter((a) => a.enabled);
+  const goals = snapshot.customGoals ?? [];
+  const todos = snapshot.todos ?? [];
+
+  const effectivePreviewMin = customDurOpen
+    ? Math.max(1, Math.min(360, customHours * 60 + customMins))
+    : plannedMin;
 
   function handleStartBlock(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    const finalMin = customDurOpen
-      ? Math.max(1, Math.min(360, customHours * 60 + customMins))
-      : plannedMin;
     postHost({
       type: "studyStart",
       track,
       objective: objective.trim(),
-      plannedMin: finalMin,
+      plannedMin: effectivePreviewMin,
       breakMin,
     });
     setObjective("");
+    setDetailsOpen(false);
   }
 
   function handleCopyNotion(block: StudyBlockRecord) {
@@ -302,115 +304,22 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
     copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
   }
 
-  function resetAlarmForm() {
-    setEditingId(null);
-    setAlarmTime("23:00");
-    setAlarmLabel("");
-    setRepeatDaily(false);
-    setRepeatDays([]);
-    setAlarmSound("Glass");
-    setSpeakAlert(true);
-    setCustomMessage("");
-    setSnoozeMin(5);
-    setAlarmOptionsOpen(false);
-  }
-
-  function startEditingAlarm(alarm: AlarmItem) {
-    setEditingId(alarm.id);
-    setAlarmTime(`${pad2(alarm.hour)}:${pad2(alarm.minute)}`);
-    setAlarmLabel(alarm.label || "");
-    const days = Array.isArray(alarm.repeatDays) ? alarm.repeatDays : [];
-    setRepeatDays(days);
-    setRepeatDaily(days.length === 0 && Boolean(alarm.repeatDaily));
-    setAlarmSound(alarm.sound || "Glass");
-    setSpeakAlert(alarm.speakAlert ?? true);
-    setCustomMessage(alarm.customMessage || "");
-    setSnoozeMin(alarm.snoozeMin || 5);
-    setAlarmOptionsOpen(true);
-  }
-
-  function toggleWeekday(day: number) {
-    setRepeatDaily(false);
-    setRepeatDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b),
-    );
-  }
-
-  function handleSaveAlarm(e: React.FormEvent) {
+  function handleAddTodo(e: React.FormEvent) {
     e.preventDefault();
-    const [hStr, mStr] = alarmTime.split(":");
-    const hour = Math.max(0, Math.min(23, Number(hStr) || 0));
-    const minute = Math.max(0, Math.min(59, Number(mStr) || 0));
-    const isAllDays = repeatDays.length === 7;
-    const effDaily = isAllDays || (repeatDays.length === 0 && repeatDaily);
-    const effDays = isAllDays ? [] : repeatDays;
-
-    if (editingId) {
-      postHost({
-        type: "alarmUpdate",
-        alarmId: editingId,
-        label: alarmLabel.trim() || `Alarm ${pad2(hour)}:${pad2(minute)}`,
-        hour,
-        minute,
-        repeatDaily: effDaily,
-        repeatDays: effDays,
-        sound: alarmSound,
-        speakAlert,
-        customMessage: customMessage.trim(),
-        snoozeMin,
-      });
-    } else {
-      postHost({
-        type: "alarmAdd",
-        label: alarmLabel.trim() || `Alarm ${pad2(hour)}:${pad2(minute)}`,
-        hour,
-        minute,
-        repeatDaily: effDaily,
-        repeatDays: effDays,
-        sound: alarmSound,
-        speakAlert,
-        customMessage: customMessage.trim(),
-        snoozeMin,
-      });
-    }
-    resetAlarmForm();
+    const clean = todoInput.trim();
+    if (!clean) return;
+    postHost({ type: "todoAdd", text: clean });
+    setTodoInput("");
   }
 
-  function handleQuickInMinutes(mins: number) {
-    const target = new Date(Date.now() + mins * 60_000);
-    postHost({
-      type: "alarmAdd",
-      label: `+${formatDurationShort(mins)} Timer`,
-      hour: target.getHours(),
-      minute: target.getMinutes(),
-      repeatDaily: false,
-      sound: alarmSound,
-      speakAlert,
-      snoozeMin,
-      inMinutes: mins,
-    });
+  function handleAddGoal(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = newGoalLabel.trim();
+    if (!clean) return;
+    postHost({ type: "goalAdd", label: clean, goal: newGoalTarget });
+    setNewGoalLabel("");
+    setNewGoalTarget(5);
   }
-
-  function handleSleepGuardPreset() {
-    postHost({
-      type: "alarmAdd",
-      label: "Sleep Guard",
-      hour: 23,
-      minute: 0,
-      repeatDaily: true,
-      sound: "Glass",
-      speakAlert: true,
-      snoozeMin: 10,
-    });
-  }
-
-  const pillarRows: { key: PillarKey; label: string; value: number; goal: number }[] = [
-    { key: "deepBlocks", label: "Deep blocks", value: pillars.deepBlocks, goal: pillars.deepBlocksGoal || 5 },
-    { key: "blankCoding", label: "Code from blank", value: pillars.blankCoding, goal: pillars.blankCodingGoal || 3 },
-    { key: "gymSessions", label: "Gym / Easy run", value: pillars.gymSessions, goal: pillars.gymGoal || 4 },
-    { key: "musicSessions", label: "Guitar / Vocal", value: pillars.musicSessions, goal: pillars.musicGoal || 3 },
-    { key: "sleepProtectedDays", label: "7-8h Sleep", value: pillars.sleepProtectedDays, goal: pillars.sleepGoal || 7 },
-  ];
 
   // Progress computation for active session
   let progressPct = 0;
@@ -428,17 +337,13 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
     } else if (active.phase === "break") {
       phaseLabel = `Break · Net ${formatDurationShort(netMin)}`;
     } else {
-      phaseLabel = `Study · Net ${formatDurationShort(netMin)}`;
+      phaseLabel = `Focusing · Net ${formatDurationShort(netMin)}`;
     }
   }
 
-  const effectivePreviewMin = customDurOpen
-    ? Math.max(1, Math.min(360, customHours * 60 + customMins))
-    : plannedMin;
-
   return (
     <div className="body-scroll">
-      {/* Compact Stats Strip (Shows hours cleanly when >= 60m!) */}
+      {/* Compact 1-Row Stats Bar */}
       <div className="stat-grid focus-stats">
         <div className="stat-cell">
           <span>Today</span>
@@ -454,33 +359,76 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
         </div>
       </div>
 
-      {/* 3-Pill Mini Switcher */}
-      <div className="seg-mini cols-3">
-        {(
-          [
-            ["timer", "Timer"],
-            ["blocks", "Blocks"],
-            ["alarms", "Alarms"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={subView === id ? "active" : ""}
-            onClick={() => setSubView(id)}
-          >
-            {label}
-          </button>
-        ))}
+      {/* 2 Clean Sub-Views: Timer (Obvious) vs Plan (Goals · To-Do · History) — Zero Alarm Bloat! */}
+      <div className="seg-mini cols-2">
+        <button
+          type="button"
+          className={subView === "timer" ? "active" : ""}
+          onClick={() => setSubView("timer")}
+        >
+          Focus Timer
+        </button>
+        <button
+          type="button"
+          className={subView === "plan" ? "active" : ""}
+          onClick={() => setSubView("plan")}
+        >
+          Plan &amp; To-Do{todos.filter((t) => !t.done).length > 0 ? ` (${todos.filter((t) => !t.done).length})` : ""}
+        </button>
       </div>
 
-      {/* SUB-VIEW 1: TIMER */}
+      {/* SUB-VIEW 1: OBVIOUS TIMER */}
       {subView === "timer" && !active && (
-        <form className="well" onSubmit={handleStartBlock}>
-          <div className="well-head">
-            <span className="well-title">Track</span>
-            <span className="well-meta">{formatDurationShort(effectivePreviewMin)} block</span>
+        <form className="well focus-hero-well" onSubmit={handleStartBlock}>
+          {/* OBVIOUS: Big crisp duration display + 1-tap presets + 1 Emerald CTA */}
+          <div className="focus-hero-top">
+            <span className="focus-hero-track">{track}</span>
+            <span className="well-meta">{breakMin > 0 ? `+ ${breakMin}m break` : "No break"}</span>
           </div>
+
+          <div className="focus-clock idle">{formatDurationShort(effectivePreviewMin)}</div>
+
+          {!customDurOpen ? (
+            <div className="seg-mini cols-5">
+              {DURATION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.min}
+                  type="button"
+                  className={plannedMin === opt.min ? "active" : ""}
+                  onClick={() => setPlannedMin(opt.min)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="custom-dur-row">
+              <div className="custom-dur-unit">
+                <input
+                  type="number"
+                  min={0}
+                  max={6}
+                  className="focus-input"
+                  value={customHours}
+                  onChange={(e) => setCustomHours(Math.max(0, Math.min(6, Number(e.target.value) || 0)))}
+                />
+                <span>hr</span>
+              </div>
+              <div className="custom-dur-unit">
+                <input
+                  type="number"
+                  min={0}
+                  max={59}
+                  className="focus-input"
+                  value={customMins}
+                  onChange={(e) => setCustomMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))}
+                />
+                <span>min</span>
+              </div>
+            </div>
+          )}
+
+          {/* IMPORTANT: Compact track chips */}
           <div className="pill-wrap compact-gap">
             {TRACK_PRESETS.map((preset) => (
               <button
@@ -496,97 +444,65 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
                 {preset.name}
               </button>
             ))}
+            <button
+              type="button"
+              className={`gpill xs ${customDurOpen ? "active" : ""}`}
+              onClick={() => {
+                setCustomDurOpen((v) => {
+                  if (!v) {
+                    setCustomHours(Math.floor(plannedMin / 60));
+                    setCustomMins(plannedMin % 60);
+                  }
+                  return !v;
+                });
+              }}
+            >
+              Custom
+            </button>
           </div>
 
-          <div className="field">
-            <label>Objective</label>
-            <input
-              type="text"
-              className="focus-input"
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              placeholder="One clear objective for this block..."
-            />
-          </div>
-
-          <div className="field">
-            <div className="well-head">
-              <label>Duration</label>
-              <button
-                type="button"
-                className={`gpill xs ${customDurOpen ? "active" : ""}`}
-                onClick={() => {
-                  setCustomDurOpen((v) => {
-                    if (!v) {
-                      setCustomHours(Math.floor(plannedMin / 60));
-                      setCustomMins(plannedMin % 60);
-                    }
-                    return !v;
-                  });
-                }}
-              >
-                Custom
-              </button>
-            </div>
-            {!customDurOpen ? (
-              <div className="seg-mini cols-5">
-                {DURATION_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.min}
-                    type="button"
-                    className={plannedMin === opt.min ? "active" : ""}
-                    onClick={() => setPlannedMin(opt.min)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="custom-dur-row">
-                <div className="custom-dur-unit">
-                  <input
-                    type="number"
-                    min={0}
-                    max={6}
-                    className="focus-input"
-                    value={customHours}
-                    onChange={(e) => setCustomHours(Math.max(0, Math.min(6, Number(e.target.value) || 0)))}
-                  />
-                  <span>hr</span>
-                </div>
-                <div className="custom-dur-unit">
-                  <input
-                    type="number"
-                    min={0}
-                    max={59}
-                    className="focus-input"
-                    value={customMins}
-                    onChange={(e) => setCustomMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))}
-                  />
-                  <span>min</span>
+          {/* UNIMPORTANT: Collapsed Objective & Break fine-tuning */}
+          <div className="persona-disclosure">
+            <button
+              type="button"
+              className="persona-summary compact"
+              onClick={() => setDetailsOpen((v) => !v)}
+              aria-expanded={detailsOpen}
+            >
+              <span className="persona-kicker">
+                {objective.trim() ? `Goal: ${objective.trim()}` : "Optional: objective & break"}
+              </span>
+              <span className={`persona-chev ${detailsOpen ? "open" : ""}`}>
+                <StudioIcon.Chevron />
+              </span>
+            </button>
+            {detailsOpen && (
+              <div className="persona-drawer">
+                <input
+                  type="text"
+                  className="focus-input"
+                  value={objective}
+                  onChange={(e) => setObjective(e.target.value)}
+                  placeholder="One clear objective for this block..."
+                />
+                <div className="seg-mini cols-4">
+                  {BREAK_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.min}
+                      type="button"
+                      className={breakMin === opt.min ? "active" : ""}
+                      onClick={() => setBreakMin(opt.min)}
+                    >
+                      {opt.label === "Off" ? "No brk" : `${opt.label} brk`}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="field">
-            <label>Break</label>
-            <div className="seg-mini cols-4">
-              {BREAK_OPTIONS.map((opt) => (
-                <button
-                  key={opt.min}
-                  type="button"
-                  className={breakMin === opt.min ? "active" : ""}
-                  onClick={() => setBreakMin(opt.min)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
           <button type="submit" className="gpill emerald focus-cta">
-            Start {formatDurationShort(effectivePreviewMin)} Block
+            Start {formatDurationShort(effectivePreviewMin)} Focus
           </button>
         </form>
       )}
@@ -604,7 +520,10 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
           <div className="focus-clock">{formatClock(active.remainingSec)}</div>
 
           <div className="focus-progress">
-            <div className="focus-progress-fill" style={{ width: `${progressPct}%` }} />
+            <div
+              className={`focus-progress-fill ${active.phase === "break" ? "is-break" : ""}`}
+              style={{ width: `${Math.max(2, progressPct)}%` }}
+            />
           </div>
 
           <div className="focus-session-meta">
@@ -651,343 +570,310 @@ export function FocusStudio({ snapshot }: { snapshot: StudySnapshot }) {
         </div>
       )}
 
-      {/* SUB-VIEW 2: BLOCKS (Weekly Five Things + Recent Logged Blocks) */}
-      {subView === "blocks" && (
-        <>
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Weekly Five Things</span>
-              <span className="well-meta">{pillars.weekKey || "This week"}</span>
-            </div>
-
-            {pillarRows.map((row) => {
-              const pct = Math.min(100, Math.round((row.value / Math.max(1, row.goal)) * 100));
-              return (
-                <div key={row.key} className="pillar-row">
-                  <div className="pillar-top">
-                    <span className="pillar-label">{row.label}</span>
-                    <div className="pillar-ctrl">
-                      <span className="pillar-count">
-                        {row.value} / {row.goal}
-                      </span>
-                      <button
-                        type="button"
-                        className="micro-btn"
-                        disabled={row.value <= 0}
-                        onClick={() => postHost({ type: "pillarBump", key: row.key, delta: -1 })}
-                        aria-label={`Decrease ${row.label}`}
-                      >
-                        <StudioIcon.Minus />
-                      </button>
-                      <button
-                        type="button"
-                        className="micro-btn"
-                        onClick={() => postHost({ type: "pillarBump", key: row.key, delta: 1 })}
-                        aria-label={`Increase ${row.label}`}
-                      >
-                        <StudioIcon.Plus />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="usage-track thin">
-                    <div className="usage-fill" style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-              );
-            })}
+      {/* Voice/Chat Reminders Strip (ONLY shown when you told Visi "remind me..." — zero clutter when empty!) */}
+      {subView === "timer" && activeReminders.length > 0 && (
+        <div className="well compact-reminders">
+          <div className="well-head">
+            <span className="well-title">Active Reminders</span>
+            <span className="well-meta">Say &quot;remind me...&quot;</span>
           </div>
-
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Recent Blocks</span>
-              <span className="well-meta">{recentBlocks.length}</span>
-            </div>
-
-            {recentBlocks.length === 0 ? (
-              <span className="well-meta">No study blocks logged yet.</span>
-            ) : (
-              recentBlocks.map((block) => {
-                const range = formatTimeRange(block.startedAt, block.endedAt);
-                const isCopied = copiedId === block.id;
-                return (
-                  <div key={block.id} className="block-card">
-                    <div className="block-top">
-                      <div className="block-title-wrap">
-                        <strong>{block.track}</strong>
-                        <span className="meta-pill">{block.state}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className={`gpill sm block-copy ${isCopied ? "active" : ""}`}
-                        onClick={() => handleCopyNotion(block)}
-                        title="Copy Notion Learning Sessions log"
-                      >
-                        {isCopied ? <StudioIcon.Check /> : <StudioIcon.Copy />}
-                        <span>{isCopied ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
-                    {block.objective && <div className="block-obj">{block.objective}</div>}
-                    <div className="block-meta">
-                      <span>{formatDurationShort(block.netStudyMin)} net</span>
-                      {block.excludedBreakMin > 0 && <span>· {block.excludedBreakMin}m brk</span>}
-                      {range && <span>· {range}</span>}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </>
-      )}
-
-      {/* SUB-VIEW 3: FULLY CUSTOMIZABLE ALARMS */}
-      {subView === "alarms" && (
-        <>
-          <form className="well" onSubmit={handleSaveAlarm}>
-            <div className="well-head">
-              <span className="well-title">{editingId ? "Edit Alarm" : "New Alarm"}</span>
-              <div className="pill-wrap compact-gap">
-                <button
-                  type="button"
-                  className={`gpill xs ${alarmOptionsOpen ? "active" : ""}`}
-                  onClick={() => setAlarmOptionsOpen((v) => !v)}
-                >
-                  {alarmOptionsOpen ? "Hide Options" : "Customize"}
-                </button>
-                {editingId && (
-                  <button type="button" className="gpill xs danger-hover" onClick={resetAlarmForm}>
-                    Cancel
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="alarm-add-row">
-              <input
-                type="time"
-                className="alarm-time-input"
-                value={alarmTime}
-                onChange={(e) => setAlarmTime(e.target.value)}
-                required
-              />
-              <input
-                type="text"
-                className="focus-input"
-                value={alarmLabel}
-                onChange={(e) => setAlarmLabel(e.target.value)}
-                placeholder="Alarm label (e.g. Sleep Guard, TA)..."
-              />
-              <button type="submit" className="gpill sm emerald">
-                {editingId ? "Save" : "Add"}
+          {activeReminders.map((rem) => (
+            <div key={rem.id} className="reminder-chip-row">
+              <span className="reminder-chip-time">{pad2(rem.hour)}:{pad2(rem.minute)}</span>
+              <span className="reminder-chip-label">{rem.label}</span>
+              <button
+                type="button"
+                className="micro-btn danger-hover"
+                onClick={() => postHost({ type: "alarmDelete", id: rem.id })}
+                title="Remove reminder"
+              >
+                <StudioIcon.Close />
               </button>
             </div>
+          ))}
+        </div>
+      )}
 
-            {/* Repeat Schedule Presets + Custom Day Toggles */}
-            <div className="alarm-sched-row">
+      {/* SUB-VIEW 2: PLAN (Customizable To-Do, Editable/Hideable Weekly Goals, Clearable/Hideable Recent Blocks) */}
+      {subView === "plan" && (
+        <>
+          {/* 1. Quick To-Do List */}
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">To-Do</span>
               <div className="pill-wrap compact-gap">
+                {!hidden.todo && todos.some((t) => t.done) && (
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() => postHost({ type: "todoClearDone" })}
+                  >
+                    Clear Done
+                  </button>
+                )}
                 <button
                   type="button"
-                  className={`gpill xs ${!repeatDaily && repeatDays.length === 0 ? "active" : ""}`}
-                  onClick={() => {
-                    setRepeatDaily(false);
-                    setRepeatDays([]);
-                  }}
+                  className="gpill xs"
+                  onClick={() => toggleHidden("todo")}
                 >
-                  Once
-                </button>
-                <button
-                  type="button"
-                  className={`gpill xs ${repeatDaily && repeatDays.length === 0 ? "active" : ""}`}
-                  onClick={() => {
-                    setRepeatDaily(true);
-                    setRepeatDays([]);
-                  }}
-                >
-                  Daily
-                </button>
-                <button
-                  type="button"
-                  className={`gpill xs ${repeatDays.join(",") === "2,3,4,5,6" ? "active" : ""}`}
-                  onClick={() => {
-                    setRepeatDaily(false);
-                    setRepeatDays([2, 3, 4, 5, 6]);
-                  }}
-                >
-                  Mon–Fri
+                  {hidden.todo ? "Show" : "Hide"}
                 </button>
               </div>
             </div>
 
-            {alarmOptionsOpen && (
-              <div className="alarm-custom-box">
-                <div className="field">
-                  <label>Custom Days</label>
-                  <div className="weekday-row">
-                    {WEEKDAYS.map((wd) => {
-                      const on = repeatDaily || repeatDays.includes(wd.day);
-                      return (
-                        <button
-                          key={wd.day}
-                          type="button"
-                          className={`weekday-pill ${on ? "active" : ""}`}
-                          onClick={() => {
-                            if (repeatDaily) {
-                              setRepeatDaily(false);
-                              setRepeatDays(WEEKDAYS.map((x) => x.day).filter((d) => d !== wd.day));
-                            } else {
-                              toggleWeekday(wd.day);
-                            }
-                          }}
-                          title={wd.label}
-                        >
-                          {wd.short}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid-2">
-                  <div className="field">
-                    <label>Sound Chime</label>
-                    <div className="sound-pick-row">
-                      <select value={alarmSound} onChange={(e) => setAlarmSound(e.target.value)}>
-                        {ALARM_SOUNDS.map((s) => (
-                          <option key={s} value={s}>{s}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="micro-btn"
-                        disabled={alarmSound === "Silent"}
-                        onClick={() => postHost({ type: "previewAlarmSound", sound: alarmSound })}
-                        title="Preview chime sound"
-                      >
-                        <StudioIcon.Play />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>Snooze</label>
-                    <div className="seg-mini cols-3">
-                      {SNOOZE_OPTIONS.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={snoozeMin === m ? "active" : ""}
-                          onClick={() => setSnoozeMin(m)}
-                        >
-                          {m}m
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="toggle-row">
-                  <span className="toggle-label">Visi voice announcement</span>
+            {!hidden.todo && (
+              <>
+                <form className="alarm-add-row" onSubmit={handleAddTodo}>
                   <input
-                    type="checkbox"
-                    className="glass-switch"
-                    checked={speakAlert}
-                    onChange={(e) => setSpeakAlert(e.target.checked)}
+                    type="text"
+                    className="focus-input"
+                    value={todoInput}
+                    onChange={(e) => setTodoInput(e.target.value)}
+                    placeholder="Add a task for today..."
                   />
-                </div>
+                  <button type="submit" className="gpill xs active" disabled={!todoInput.trim()}>
+                    Add
+                  </button>
+                </form>
 
-                {speakAlert && (
-                  <div className="field">
-                    <label>Custom Spoken Message (optional)</label>
+                {todos.length === 0 ? (
+                  <span className="well-meta">No tasks yet.</span>
+                ) : (
+                  <div className="todo-list">
+                    {todos.map((item) => (
+                      <div key={item.id} className={`todo-row ${item.done ? "done" : ""}`}>
+                        <button
+                          type="button"
+                          className={`todo-check ${item.done ? "checked" : ""}`}
+                          onClick={() => postHost({ type: "todoToggle", todoId: item.id })}
+                          aria-label={item.done ? "Mark incomplete" : "Mark done"}
+                        >
+                          {item.done && <StudioIcon.Check />}
+                        </button>
+                        <span
+                          className="todo-text"
+                          onClick={() => postHost({ type: "todoToggle", todoId: item.id })}
+                        >
+                          {item.text}
+                        </span>
+                        <button
+                          type="button"
+                          className="micro-btn danger-hover"
+                          onClick={() => postHost({ type: "todoDelete", todoId: item.id })}
+                          title="Delete task"
+                        >
+                          <StudioIcon.Close />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* 2. Customizable Weekly Goals (Editable, Deletable & Hideable!) */}
+          <div className="well">
+            <div className="well-head">
+              <span className="well-title">Weekly Goals</span>
+              <div className="pill-wrap compact-gap">
+                {!hidden.goals && (
+                  <button
+                    type="button"
+                    className={`gpill xs ${editingGoals ? "active" : ""}`}
+                    onClick={() => setEditingGoals((v) => !v)}
+                  >
+                    {editingGoals ? "Done" : "Edit"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gpill xs"
+                  onClick={() => toggleHidden("goals")}
+                >
+                  {hidden.goals ? "Show" : "Hide"}
+                </button>
+              </div>
+            </div>
+
+            {!hidden.goals && (
+              <>
+                {goals.length === 0 ? (
+                  <span className="well-meta">No weekly goals. Click Edit to add one.</span>
+                ) : (
+                  goals.map((row) => {
+                    const pct = Math.min(100, Math.round((row.count / Math.max(1, row.goal)) * 100));
+                    return (
+                      <div key={row.id} className="pillar-row">
+                        <div className="pillar-top">
+                          {editingGoals ? (
+                            <input
+                              type="text"
+                              className="goal-inline-input"
+                              defaultValue={row.label}
+                              onBlur={(e) => {
+                                const val = e.target.value.trim();
+                                if (val && val !== row.label) {
+                                  postHost({ type: "goalUpdate", goalId: row.id, label: val });
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span className="pillar-label">{row.label}</span>
+                          )}
+                          <div className="pillar-ctrl">
+                            {editingGoals ? (
+                              <>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={30}
+                                  className="goal-target-input"
+                                  defaultValue={row.goal}
+                                  onBlur={(e) => {
+                                    const n = Math.max(1, Math.min(30, Number(e.target.value) || 1));
+                                    if (n !== row.goal) {
+                                      postHost({ type: "goalUpdate", goalId: row.id, goal: n });
+                                    }
+                                  }}
+                                  title="Weekly target"
+                                />
+                                <button
+                                  type="button"
+                                  className="micro-btn danger-hover"
+                                  onClick={() => postHost({ type: "goalDelete", goalId: row.id })}
+                                  title="Delete goal"
+                                >
+                                  <StudioIcon.Close />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <span className="pillar-count">
+                                  {row.count} / {row.goal}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="micro-btn"
+                                  disabled={row.count <= 0}
+                                  onClick={() => postHost({ type: "goalUpdate", goalId: row.id, delta: -1 })}
+                                >
+                                  <StudioIcon.Minus />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="micro-btn"
+                                  onClick={() => postHost({ type: "goalUpdate", goalId: row.id, delta: 1 })}
+                                >
+                                  <StudioIcon.Plus />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="usage-track thin">
+                          <div className="usage-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
+                {editingGoals && (
+                  <form className="alarm-add-row" onSubmit={handleAddGoal}>
                     <input
                       type="text"
                       className="focus-input"
-                      value={customMessage}
-                      onChange={(e) => setCustomMessage(e.target.value)}
-                      placeholder="e.g. Waktunya minum dan stretching, Gung!"
+                      value={newGoalLabel}
+                      onChange={(e) => setNewGoalLabel(e.target.value)}
+                      placeholder="New goal (e.g. DSA Practice)..."
                     />
-                  </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      className="goal-target-input"
+                      value={newGoalTarget}
+                      onChange={(e) => setNewGoalTarget(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
+                      title="Weekly target"
+                    />
+                    <button type="submit" className="gpill xs active" disabled={!newGoalLabel.trim()}>
+                      Add
+                    </button>
+                  </form>
                 )}
-              </div>
+              </>
             )}
+          </div>
 
-            {!editingId && (
-              <div className="pill-wrap compact-gap">
-                <button type="button" className="gpill xs" onClick={() => handleQuickInMinutes(10)}>
-                  +10m
-                </button>
-                <button type="button" className="gpill xs" onClick={() => handleQuickInMinutes(30)}>
-                  +30m
-                </button>
-                <button type="button" className="gpill xs" onClick={() => handleQuickInMinutes(60)}>
-                  +1h
-                </button>
-                <button type="button" className="gpill xs" onClick={handleSleepGuardPreset}>
-                  23:00 Sleep Guard
-                </button>
-              </div>
-            )}
-          </form>
-
+          {/* 3. Recent Blocks (Individual Delete, Clear All & Hide!) */}
           <div className="well">
             <div className="well-head">
-              <span className="well-title">Scheduled</span>
-              <span className="well-meta">{alarms.filter((a) => a.enabled).length} on</span>
+              <span className="well-title">Recent Blocks ({recentBlocks.length})</span>
+              <div className="pill-wrap compact-gap">
+                {!hidden.blocks && recentBlocks.length > 0 && (
+                  <button
+                    type="button"
+                    className="gpill xs danger-hover"
+                    onClick={() => postHost({ type: "blockClear" })}
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gpill xs"
+                  onClick={() => toggleHidden("blocks")}
+                >
+                  {hidden.blocks ? "Show" : "Hide"}
+                </button>
+              </div>
             </div>
 
-            {alarms.length === 0 ? (
-              <span className="well-meta">No alarms set.</span>
-            ) : (
-              alarms.map((alarm) => {
-                const isEditing = editingId === alarm.id;
-                const soundTag = alarm.sound && alarm.sound !== "Silent" ? alarm.sound : "Silent";
-                const voiceTag = alarm.speakAlert === false ? "" : " · Voice";
-                return (
-                  <div key={alarm.id} className={`alarm-row ${alarm.enabled ? "" : "off"} ${isEditing ? "editing" : ""}`}>
-                    <div
-                      className="alarm-info clickable"
-                      onClick={() => startEditingAlarm(alarm)}
-                      title="Click to customize alarm"
-                    >
-                      <div className="alarm-time">
-                        {pad2(alarm.hour)}:{pad2(alarm.minute)}
+            {!hidden.blocks && (
+              recentBlocks.length === 0 ? (
+                <span className="well-meta">No study blocks logged yet.</span>
+              ) : (
+                recentBlocks.map((block) => {
+                  const range = formatTimeRange(block.startedAt, block.endedAt);
+                  const isCopied = copiedId === block.id;
+                  return (
+                    <div key={block.id} className="block-card">
+                      <div className="block-top">
+                        <div className="block-title-wrap">
+                          <strong>{block.track}</strong>
+                          <span className="meta-pill">{block.state}</span>
+                        </div>
+                        <div className="pill-wrap compact-gap">
+                          <button
+                            type="button"
+                            className={`gpill xs block-copy ${isCopied ? "active" : ""}`}
+                            onClick={() => handleCopyNotion(block)}
+                            title="Copy Notion log"
+                          >
+                            {isCopied ? <StudioIcon.Check /> : <StudioIcon.Copy />}
+                            <span>{isCopied ? "Copied" : "Copy"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="micro-btn danger-hover"
+                            onClick={() => postHost({ type: "blockDelete", blockId: block.id })}
+                            title="Delete block"
+                          >
+                            <StudioIcon.Close />
+                          </button>
+                        </div>
                       </div>
-                      <div className="alarm-sub">
-                        {alarm.label || "Alarm"} · {formatAlarmSchedule(alarm)} · {soundTag}{voiceTag}
+                      {block.objective && <div className="block-obj">{block.objective}</div>}
+                      <div className="block-meta">
+                        <span>{formatDurationShort(block.netStudyMin)} net</span>
+                        {block.excludedBreakMin > 0 && <span>· {block.excludedBreakMin}m brk</span>}
+                        {range && <span>· {range}</span>}
                       </div>
                     </div>
-                    <div className="alarm-controls">
-                      <button
-                        type="button"
-                        className={`micro-btn ${isEditing ? "active" : ""}`}
-                        onClick={() => (isEditing ? resetAlarmForm() : startEditingAlarm(alarm))}
-                        title="Customize alarm"
-                        aria-label={`Edit ${alarm.label || "alarm"}`}
-                      >
-                        <StudioIcon.Edit />
-                      </button>
-                      <input
-                        type="checkbox"
-                        className="glass-switch"
-                        checked={alarm.enabled}
-                        onChange={(e) =>
-                          postHost({ type: "alarmToggle", id: alarm.id, enabled: e.target.checked })
-                        }
-                        aria-label={`Toggle ${alarm.label || "alarm"}`}
-                      />
-                      <button
-                        type="button"
-                        className="micro-btn danger-hover"
-                        onClick={() => {
-                          if (isEditing) resetAlarmForm();
-                          postHost({ type: "alarmDelete", id: alarm.id });
-                        }}
-                        aria-label={`Delete ${alarm.label || "alarm"}`}
-                      >
-                        <StudioIcon.Close />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })
+              )
             )}
           </div>
         </>

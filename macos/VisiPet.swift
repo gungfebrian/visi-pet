@@ -40,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var userPetSize: CGFloat = 180
     private var petSize: CGFloat = 180
     private var hasActiveStudyBar = false
+    private var hasThinkingBar = false
+    private var hasBottomHud: Bool { hasActiveStudyBar || hasThinkingBar }
     private var isGlassOpen = false
     private var isSnoozed = false
     private var isDragging = false
@@ -304,19 +306,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func petWindowSize() -> NSSize {
         // Exact 1:1 match with pet.css padding:
         //   Idle: 36px crown headroom + 10px bottom, 14px left/right -> ZERO face cropping!
-        //   Timer Active: adds +38px bottom dock clearance & min width 182px so hours + progress bar stay crystal clear even in Notch mode!
-        if hasActiveStudyBar {
+        //   Bottom HUD Active (Timer OR Thinking Loading Bar): adds +38px bottom dock clearance & min width 182px!
+        if hasBottomHud {
             return NSSize(width: max(petSize + 28, 182), height: petSize + 84)
         }
         return NSSize(width: petSize + 28, height: petSize + 46)
     }
 
-    private func syncPetFrameForStudyBar(active: Bool) {
-        guard active != hasActiveStudyBar else { return }
-        hasActiveStudyBar = active
+    private func syncPetFrameForBottomHud(studyActive: Bool? = nil, thinkingActive: Bool? = nil) {
+        let prev = hasBottomHud
+        if let s = studyActive { hasActiveStudyBar = s }
+        if let t = thinkingActive { hasThinkingBar = t }
+        guard hasBottomHud != prev else { return }
         let old = petPanel.frame
         let nextSize = petWindowSize()
-        // Keep Visi's top/head pinned in place while the sleek bottom Timer Dock opens or closes smoothly!
+        // Keep Visi's top/head pinned in place while the sleek bottom HUD Dock opens or closes smoothly!
         let nextOrigin = NSPoint(
             x: old.midX - nextSize.width * 0.5,
             y: old.maxY - nextSize.height
@@ -718,7 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let self = self else { return }
             let isTimerActive = (snap["active"] as? [String: Any]) != nil
             DispatchQueue.main.async {
-                self.syncPetFrameForStudyBar(active: isTimerActive)
+                self.syncPetFrameForBottomHud(studyActive: isTimerActive)
             }
             self.sendGlassEvent(["type": "studyState", "snapshot": snap])
             self.sendPetCommand(["studyBar": self.studyBarPayload(from: snap)])
@@ -806,7 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
         let initSnap = studyEngine.snapshotDict()
-        syncPetFrameForStudyBar(active: (initSnap["active"] as? [String: Any]) != nil)
+        syncPetFrameForBottomHud(studyActive: (initSnap["active"] as? [String: Any]) != nil)
         updateStudyMenuBar(from: initSnap)
     }
 
@@ -860,7 +864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 behaviorEngine.applyConfig(next)
             }
             let snap = studyEngine.snapshotDict()
-            syncPetFrameForStudyBar(active: (snap["active"] as? [String: Any]) != nil)
+            syncPetFrameForBottomHud(studyActive: (snap["active"] as? [String: Any]) != nil)
             sendPetCommand(["studyBar": studyBarPayload(from: snap)])
         case "openFocus":
             triggerFocusHotkey()
@@ -892,6 +896,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         case "visiCmd":
             if let cmd = body["cmd"] as? [String: Any] {
+                if let tb = cmd["thinkingBar"] as? String {
+                    syncPetFrameForBottomHud(thinkingActive: !tb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else if cmd["thinkingBar"] is NSNull {
+                    syncPetFrameForBottomHud(thinkingActive: false)
+                } else if let act = cmd["activity"] as? String {
+                    if act == "thinking" {
+                        syncPetFrameForBottomHud(thinkingActive: true)
+                    } else if act == "idle" || act == "speaking" {
+                        syncPetFrameForBottomHud(thinkingActive: false)
+                    }
+                }
                 sendPetCommand(cmd)
             }
         case "petState":
@@ -1247,6 +1262,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let id = body["id"] as? String {
                 resolveProxy(on: senderWebView, id: id, payload: studyEngine.snapshotDict())
             }
+        case "blockDelete":
+            if let bid = body["blockId"] as? String, !bid.isEmpty {
+                studyEngine.deleteBlock(id: bid)
+            }
+        case "blockClear":
+            studyEngine.clearBlocks()
+        case "goalAdd":
+            let label = (body["label"] as? String) ?? ""
+            let target = intVal(body["goal"]) ?? 5
+            studyEngine.addGoal(label: label, target: target)
+        case "goalUpdate":
+            let gid = (body["goalId"] as? String) ?? ""
+            if !gid.isEmpty {
+                studyEngine.updateGoal(
+                    id: gid,
+                    label: body["label"] as? String,
+                    target: intVal(body["goal"]),
+                    delta: intVal(body["delta"])
+                )
+            }
+        case "goalDelete":
+            let gid = (body["goalId"] as? String) ?? ""
+            if !gid.isEmpty { studyEngine.deleteGoal(id: gid) }
+        case "todoAdd":
+            let text = (body["text"] as? String) ?? ""
+            studyEngine.addTodo(text: text)
+        case "todoToggle":
+            let tid = (body["todoId"] as? String) ?? ""
+            if !tid.isEmpty { studyEngine.toggleTodo(id: tid) }
+        case "todoDelete":
+            let tid = (body["todoId"] as? String) ?? ""
+            if !tid.isEmpty { studyEngine.deleteTodo(id: tid) }
+        case "todoClearDone":
+            studyEngine.clearDoneTodos()
         case "pillarBump":
             let key = (body["key"] as? String) ?? ""
             let delta = intVal(body["delta"]) ?? 1

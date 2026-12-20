@@ -3,8 +3,29 @@ import { postHost } from "./llm";
 
 type ParsedCard =
   | { kind: "map"; query: string; label: string; googleUrl: string; appleUrl: string }
+  | { kind: "youtube"; videoId: string; title: string; url: string; thumbUrl: string }
   | { kind: "image"; alt: string; url: string }
   | { kind: "link"; label: string; url: string; domain: string };
+
+function extractYouTubeId(urlStr: string): string | null {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    if (host === "youtu.be") {
+      const id = u.pathname.replace(/^\//, "").split("/")[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host === "youtube.com" || host === "m.youtube.com") {
+      const v = u.searchParams.get("v");
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/);
+      if (m) return m[1];
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function safeHttpsUrl(raw: string): string | null {
   try {
@@ -64,14 +85,23 @@ function parseRichCards(raw: string): { cleanText: string; cards: ParsedCard[] }
     return "";
   });
 
-  // 3. Markdown links [label](https://...) — upgrade Maps URLs to interactive Map Cards!
+  // 3. Markdown links [label](https://...) — upgrade Maps & YouTube URLs to rich interactive cards!
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (full, label: string, url: string) => {
     const safe = safeHttpsUrl(url);
     if (!safe) return full;
     if (!seenUrls.has(safe)) {
       seenUrls.add(safe);
       const low = safe.toLowerCase();
-      if (low.includes("google.com/maps") || low.includes("maps.google.com") || low.includes("maps.apple.com")) {
+      const ytId = extractYouTubeId(safe);
+      if (ytId) {
+        cards.push({
+          kind: "youtube",
+          videoId: ytId,
+          title: label.trim() || "YouTube Video",
+          url: safe,
+          thumbUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        });
+      } else if (low.includes("google.com/maps") || low.includes("maps.google.com") || low.includes("maps.apple.com")) {
         cards.push(makeMapCard(label.trim() || "Location", safe));
       } else {
         cards.push({ kind: "link", label: label.trim() || domainOf(safe), url: safe, domain: domainOf(safe) });
@@ -89,7 +119,16 @@ function parseRichCards(raw: string): { cleanText: string; cards: ParsedCard[] }
     if (!safe || seenUrls.has(safe)) continue;
     seenUrls.add(safe);
     const low = safe.toLowerCase();
-    if (/\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(low)) {
+    const ytId = extractYouTubeId(safe);
+    if (ytId) {
+      cards.push({
+        kind: "youtube",
+        videoId: ytId,
+        title: "Watch on YouTube",
+        url: safe,
+        thumbUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+      });
+    } else if (/\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(low)) {
       cards.push({ kind: "image", alt: "Image", url: safe });
     } else if (low.includes("google.com/maps") || low.includes("maps.google.com") || low.includes("maps.apple.com")) {
       const qParam = (() => {
@@ -253,6 +292,30 @@ export function RichChatBubble({
       {cards.length > 0 && (
         <div className="rich-cards">
           {cards.map((card, cIdx) => {
+            if (card.kind === "youtube") {
+              return (
+                <button
+                  key={`yt-${cIdx}`}
+                  type="button"
+                  className="rich-yt-card"
+                  onClick={() => postHost({ type: "openURL", url: card.url })}
+                  title={`Play on YouTube: ${card.title}`}
+                >
+                  <div className="rich-yt-thumb-wrap">
+                    <img src={card.thumbUrl} alt={card.title} loading="lazy" />
+                    <span className="rich-yt-play" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                      </svg>
+                    </span>
+                  </div>
+                  <div className="rich-yt-meta">
+                    <strong>{card.title}</strong>
+                    <span>youtube.com ↗</span>
+                  </div>
+                </button>
+              );
+            }
             if (card.kind === "image") {
               return <RichImageCard key={`img-${cIdx}`} url={card.url} alt={card.alt} />;
             }

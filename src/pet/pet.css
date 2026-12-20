@@ -249,6 +249,39 @@ body,
   box-shadow: none;
 }
 
+/* Luminous Indeterminate Thinking Loading Bar (Pure CSS GPU transform -> 0 JS loops!) */
+.study-dock-below.is-thinking .thinking-text {
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.study-dock-thinking-bar {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 44%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), #6eeba5, transparent);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.72);
+  animation: thinkingSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes thinkingSweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
+/* Zero-Idle-Cost Teleport Particle Canvas Overlay */
+.teleport-particles {
+  position: absolute;
+  inset: -14%;
+  width: 128%;
+  height: 128%;
+  pointer-events: none;
+  z-index: 5;
+}
+
 /* Exact 1:1 fit inside padded stage-shell -> ZERO face cropping at any size! */
 .pet-avatar-wrap {
   position: relative;

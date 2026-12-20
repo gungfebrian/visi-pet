@@ -60,6 +60,169 @@ function shortTrackName(track: string): string {
   return first.length > 9 ? `${first.slice(0, 8)}…` : first;
 }
 
+// Zero-Idle-Cost Particle System: ONLY mounts during 450ms teleport depart/arrive, unmounts to 0% CPU when idle!
+function TeleportParticles({ phase }: { phase: "depart" | "arrive" }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || 160;
+    const h = canvas.clientHeight || 160;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.scale(dpr, dpr);
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxR = Math.min(w, h) * 0.44;
+    const count = phase === "arrive" ? 28 : 22;
+
+    type Spark = {
+      angle: number;
+      dist: number;
+      vDist: number;
+      vAngle: number;
+      size: number;
+      tint: string;
+      alpha: number;
+      twinkle: number;
+    };
+
+    const palette = ["#ffffff", "#d9f9ff", "#6eeba5", "#e2d9ff", "#ffffff"];
+    const sparks: Spark[] = Array.from({ length: count }, (_, i) => {
+      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+      if (phase === "depart") {
+        return {
+          angle: a,
+          dist: maxR * (0.48 + Math.random() * 0.55),
+          vDist: -(maxR * (2.2 + Math.random() * 1.4)),
+          vAngle: 4.5 + Math.random() * 3.5,
+          size: 1.5 + Math.random() * 2.4,
+          tint: palette[i % palette.length],
+          alpha: 0.95,
+          twinkle: Math.random() * Math.PI * 2,
+        };
+      }
+      return {
+        angle: a,
+        dist: maxR * (0.08 + Math.random() * 0.16),
+        vDist: maxR * (1.7 + Math.random() * 1.9),
+        vAngle: (Math.random() - 0.5) * 2.2,
+        size: 1.4 + Math.random() * 2.6,
+        tint: palette[i % palette.length],
+        alpha: 1,
+        twinkle: Math.random() * Math.PI * 2,
+      };
+    });
+
+    const durationMs = phase === "depart" ? 280 : 480;
+    const start = performance.now();
+    let last = start;
+    let rafId = 0;
+
+    const draw = (now: number) => {
+      const elapsed = now - start;
+      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
+      last = now;
+      const t = Math.min(1, elapsed / durationMs);
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Luminous portal shockwave rings
+      if (phase === "arrive") {
+        const ringR = maxR * (0.18 + 0.92 * (1 - Math.pow(1 - t, 3)));
+        const ringAlpha = Math.max(0, (1 - t) * 0.78);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${ringAlpha.toFixed(3)})`;
+        ctx.lineWidth = 2.2 * (1 - t * 0.65);
+        ctx.shadowColor = "rgba(110, 235, 165, 0.85)";
+        ctx.shadowBlur = 12;
+        ctx.stroke();
+
+        // Inner secondary emerald refraction ring
+        const innerR = ringR * 0.68;
+        ctx.beginPath();
+        ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(110, 235, 165, ${(ringAlpha * 0.65).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const ringR = Math.max(2, maxR * (0.95 * (1 - t * t)));
+        const ringAlpha = Math.max(0, (1 - t * 0.7) * 0.82);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${ringAlpha.toFixed(3)})`;
+        ctx.lineWidth = 2.0;
+        ctx.shadowColor = "rgba(255, 255, 255, 0.85)";
+        ctx.shadowBlur = 14;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Physics particles
+      for (const p of sparks) {
+        p.dist = Math.max(0, p.dist + p.vDist * dt);
+        p.angle += p.vAngle * dt;
+        if (phase === "arrive") {
+          p.vDist *= Math.pow(0.08, dt); // smooth exponential air drag
+        }
+        const x = cx + Math.cos(p.angle) * p.dist;
+        const y = cy + Math.sin(p.angle) * p.dist;
+        const fade = phase === "depart" ? 1 - t * 0.85 : Math.pow(1 - t, 1.35);
+        const pulse = 0.72 + 0.28 * Math.sin(p.twinkle + elapsed * 0.025);
+        const a = Math.max(0, Math.min(1, p.alpha * fade * pulse));
+        if (a <= 0.01) continue;
+
+        // Subtle motion trail streak
+        const tailDist = Math.max(0, p.dist - (phase === "depart" ? -6 : 6) * (1 - t));
+        const tx = cx + Math.cos(p.angle - p.vAngle * 0.025) * tailDist;
+        const ty = cy + Math.sin(p.angle - p.vAngle * 0.025) * tailDist;
+
+        ctx.save();
+        ctx.globalAlpha = a * 0.55;
+        ctx.strokeStyle = p.tint;
+        ctx.lineWidth = Math.max(0.8, p.size * 0.65);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.tint;
+        ctx.shadowColor = p.tint;
+        ctx.shadowBlur = 7;
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(0.7, p.size * (1 - t * 0.45)), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (t < 1) {
+        rafId = window.requestAnimationFrame(draw);
+      } else {
+        ctx.clearRect(0, 0, w, h);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [phase]);
+
+  return <canvas ref={canvasRef} className="teleport-particles" aria-hidden="true" />;
+}
+
 type HostWindow = Window & {
   webkit?: {
     messageHandlers?: {
@@ -240,6 +403,7 @@ export function PetStage() {
   const [gazeMode, setGazeMode] = useState<GazeMode>(boot.gazeMode);
   const [pill, setPill] = useState<string | null>(null);
   const [studyBar, setStudyBar] = useState<PetStudyBar | null>(null);
+  const [thinkingBar, setThinkingBar] = useState<string | null>(null);
   const [portalPhase, setPortalPhase] = useState<"idle" | "depart" | "arrive">("idle");
   const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
@@ -483,6 +647,12 @@ export function PetStage() {
         if (Object.keys(cmd).length === 1) return;
       }
 
+      if ("thinkingBar" in cmd) {
+        const tb = cmd.thinkingBar;
+        setThinkingBar(typeof tb === "string" && tb.trim() ? tb.trim() : null);
+        if (Object.keys(cmd).length === 1) return;
+      }
+
       if (cmd.pageTarget && typeof cmd.pageTarget === "object") {
         const pt = cmd.pageTarget as { x?: number; y?: number };
         if (typeof pt.x === "number" && typeof pt.y === "number") {
@@ -525,9 +695,9 @@ export function PetStage() {
           if (cmd.portalFx === "arrive") {
             v.feel("delighted", { hold: 2.2, over: 0.28 });
             v.accent("up-nod");
-            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 360);
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 500);
           } else {
-            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 450);
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 360);
           }
           if (Object.keys(cmd).length === 1) return;
         }
@@ -604,11 +774,17 @@ export function PetStage() {
 
         if (typeof cmd.activity === "string") {
           const a = cmd.activity as Activity;
-          if (a === "idle") v.idle();
-          else if (a === "listening") v.listen();
-          else if (a === "thinking") v.think();
-          else if (a === "speaking") v.speak();
-          else if (a === "working") v.work();
+          if (a === "idle") {
+            v.idle();
+            if (!("thinkingBar" in cmd)) setThinkingBar(null);
+          } else if (a === "listening") v.listen();
+          else if (a === "thinking") {
+            v.think();
+            if (!("thinkingBar" in cmd)) setThinkingBar("Thinking...");
+          } else if (a === "speaking") {
+            v.speak();
+            if (!("thinkingBar" in cmd)) setThinkingBar(null);
+          } else if (a === "working") v.work();
         }
 
         if (cmd.feeling === null) {
@@ -724,8 +900,10 @@ export function PetStage() {
       ? Math.max(2, Math.min(100, ((studyBar.totalSec - studyBar.remainingSec) / studyBar.totalSec) * 100))
       : 0;
 
+  const hasBottomHud = Boolean(thinkingBar || studyBar);
+
   return (
-    <div className={`stage-shell ${studyBar ? "has-timer" : ""}`}>
+    <div className={`stage-shell ${hasBottomHud ? "has-timer" : ""}`}>
       {pill && <div className="micro-pill">{pill}</div>}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
@@ -738,11 +916,34 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
-        {portalPhase !== "idle" && <div className={`portal-ring ${portalPhase}`} aria-hidden="true" />}
+        {portalPhase !== "idle" && <TeleportParticles phase={portalPhase} />}
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
-      {studyBar && (
+      {thinkingBar ? (
+        <button
+          type="button"
+          className="study-dock-below is-thinking"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            postHost({ type: "openGlass", tab: "chat" });
+          }}
+          title="Thinking — klik untuk buka chat"
+        >
+          <span className="study-dock-row">
+            <span className="study-dock-label thinking-text">{thinkingBar}</span>
+            {studyBar && (
+              <span className="study-dock-clock">
+                <strong>{formatMiniClock(studyBar.remainingSec)}</strong>
+              </span>
+            )}
+          </span>
+          <span className="study-dock-track" aria-hidden="true">
+            <span className="study-dock-thinking-bar" />
+          </span>
+        </button>
+      ) : studyBar ? (
         <button
           type="button"
           className={`study-dock-below ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
@@ -770,7 +971,7 @@ export function PetStage() {
             <span className="study-dock-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
           </span>
         </button>
-      )}
+      ) : null}
     </div>
   );
 }
