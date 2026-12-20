@@ -248,9 +248,46 @@ body,
   font-size: 11.5px;
 }
 
+/* Luminous Shiny Liquid Glass Voice/Active Pulse (ZERO jarring red — 100% glass harmony!) */
 .gpill.recording {
-  background: linear-gradient(-75deg, rgba(255, 72, 92, 0.85), rgba(255, 118, 132, 0.9), rgba(255, 72, 92, 0.85));
-  color: #fff;
+  background: linear-gradient(
+    -75deg,
+    rgba(255, 255, 255, 0.96),
+    rgba(220, 248, 236, 0.96),
+    rgba(255, 255, 255, 0.92)
+  );
+  color: #0e1015;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    0 0 0 2px rgba(255, 255, 255, 0.22),
+    0 0 18px rgba(176, 244, 216, 0.36);
+  animation: glassVoicePulse 1.8s ease-in-out infinite;
+}
+
+.gpill.recording::after {
+  background: conic-gradient(
+    from var(--glass-angle-1) at 50% 50%,
+    rgba(255, 255, 255, 0.95),
+    rgba(167, 243, 208, 0.7) 25%,
+    rgba(255, 255, 255, 0.95) 50%,
+    rgba(167, 243, 208, 0.7) 75%,
+    rgba(255, 255, 255, 0.95)
+  );
+}
+
+@keyframes glassVoicePulse {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.9),
+      0 0 0 1.5px rgba(255, 255, 255, 0.20),
+      0 0 14px rgba(176, 244, 216, 0.26);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.95),
+      0 0 0 3px rgba(255, 255, 255, 0.28),
+      0 0 22px rgba(176, 244, 216, 0.46);
+  }
 }
 
 /* ============================================================
@@ -574,14 +611,21 @@ body,
   letter-spacing: -0.01em;
 }
 
-/* Live Voice Dictation Dock (Never cuts off mid-sentence!) */
+/* Live Voice Dictation Dock — Pure Frosted Liquid Glass (Never cuts off, zero red!) */
 .voice-live-dock {
   margin: 0 10px 6px;
-  padding: 7px 10px;
+  padding: 7px 11px;
   border-radius: 16px;
-  background: rgba(255, 76, 98, 0.14);
-  border: 1px solid rgba(255, 118, 134, 0.36);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.14),
+    rgba(176, 244, 216, 0.09),
+    rgba(255, 255, 255, 0.08)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    0 6px 18px rgba(0, 0, 0, 0.26);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -600,7 +644,8 @@ body,
   width: 3px;
   min-height: 4px;
   border-radius: 9999px;
-  background: #ffffff;
+  background: linear-gradient(180deg, #ffffff, rgba(167, 243, 208, 0.88));
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.35);
   transition: height 0.08s ease-out;
 }
 
@@ -629,8 +674,8 @@ body,
 }
 
 .cancel-inline:hover {
-  background: rgba(255, 92, 108, 0.32);
-  border-color: rgba(255, 130, 145, 0.55);
+  background: rgba(255, 255, 255, 0.20);
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
 .composer {
@@ -643,7 +688,8 @@ body,
 }
 
 .composer.is-listening {
-  border-top-color: rgba(255, 118, 134, 0.32);
+  border-top-color: rgba(255, 255, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .composer-textarea {

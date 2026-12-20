@@ -13,7 +13,7 @@ export type Provider =
   | "ollama"
   | "local";
 
-export type VoiceEngineType = "piper" | "omnivoice" | "apple" | "openai";
+export type VoiceEngineType = "piper" | "pocket" | "turbo" | "omnivoice" | "apple" | "openai";
 export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type HarnessPermissionMode = "restricted" | "ask" | "full";
@@ -31,11 +31,17 @@ export type ModelOption = {
   tier: string;
 };
 
+export type VoiceHotkeyPreset = "ctrl_opt_space" | "ctrl_shift_space" | "opt_shift_v" | "fn_space" | "right_opt_double";
+export type ChatHotkeyPreset = "ctrl_opt_tab" | "ctrl_opt_v" | "opt_shift_space" | "fn_tab";
+
 export type AppSettings = {
   // Identity & Role
   companionName: string;
   agentMode: AgentMode;
   autoMoodColor: boolean;
+  // Global Shortcuts
+  voiceHotkey: VoiceHotkeyPreset;
+  chatHotkey: ChatHotkeyPreset;
   // Primary AI
   provider: Provider;
   apiKey: string;
@@ -300,6 +306,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   companionName: "Visi",
   agentMode: "auto",
   autoMoodColor: true,
+  voiceHotkey: "ctrl_opt_space",
+  chatHotkey: "ctrl_opt_tab",
   provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",
@@ -463,6 +471,8 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
         'open_app(name)',
         'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)',
         'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
+        'type_text(text, app?, submit?:"true|false")',
+        'press_key(key:"enter|tab|space|escape|backspace|up|down|left|right|a..z", modifiers?:"cmd|shift|opt|ctrl", app?)',
       );
     }
     if (full || settings.agentAllowBrowser) {
@@ -473,7 +483,7 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
         'move_tab(direction:"new_window|next_window|left|right")',
         'switch_tab(query)',
         'browser_control(action:"play_pause|new_tab|next_tab|prev_tab|reload|get_tab|close_tab")',
-        'media_control(action:"play_pause|next|prev|vol_up|vol_down|mute")',
+        'media_control(action:"play|pause|play_pause|play_query|now_playing|next|prev|vol_up|vol_down|mute", app?:"Spotify|Music", query?)',
       );
     }
     if (full || settings.agentAllowAntigravityMcp) {

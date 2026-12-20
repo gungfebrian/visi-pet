@@ -28,7 +28,8 @@ def build_visi_payload(event):
             "activity": "thinking",
             "feeling": "curious",
             "over": 0.45,
-            "pill": "🧠 Thinking...",
+            "pill": "Thinking...",
+            "thinkingBar": "Thinking...",
             "pillDuration": 0,
         }
     if name == "PostToolUse":
@@ -42,6 +43,7 @@ def build_visi_payload(event):
                 "feeling": "startled",
                 "hold": 2.5,
                 "pill": str(tool) + " error",
+                "thinkingBar": str(tool) + " error",
                 "pillDuration": 2800,
             }
         return {
@@ -49,6 +51,7 @@ def build_visi_payload(event):
             "activity": "working",
             "feeling": "curious",
             "pill": "Running " + str(tool),
+            "thinkingBar": "Running " + str(tool),
             "pillDuration": 2800,
         }
     if name == "Stop":
@@ -62,6 +65,7 @@ def build_visi_payload(event):
                 "feeling": "deflated",
                 "hold": 3.0,
                 "pill": "Stopped (error)",
+                "thinkingBar": None,
                 "pillDuration": 3000,
             }
         return {
@@ -71,6 +75,7 @@ def build_visi_payload(event):
             "hold": 3.0,
             "accent": "up-nod",
             "pill": "Done",
+            "thinkingBar": None,
             "pillDuration": 2600,
         }
     return None

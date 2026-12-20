@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Persistent on-demand local TTS worker for VisiPet (Apple Silicon M5 optimized).
 
-Engines:
-  - piper     : Ultra-fast offline Indonesian neural voice (<70ms, id_ID-news_tts-medium.onnx)
-  - omnivoice : Fast Apple Silicon MLX OmniVoice with cached ref_tokens + adaptive 14-16 step diffusion
-                + vectorized scipy denoise (0.7ms post-process) -> ~510-830ms warm on M5!
-  - turbo     : Optional Chatterbox-Turbo 8-bit MLX (sub-250ms EN zero-shot cloning if cached in HF hub)
+Engines (strict single-model RAM policy — switching engines unloads the previous model immediately!):
+  - piper     : Ultra-fast offline Indonesian neural voice (<70ms, ~100MB RAM, id_ID-news_tts-medium.onnx)
+  - pocket    : Kyutai Pocket-TTS 100M MLX (~240MB disk, ~559MB RAM, ~395ms warm, 15ms voice-clone prompt!)
+  - turbo     : Chatterbox-Turbo 8-bit 350M MLX (~708MB disk, 1-step MeanFlow, rich gravelly Rocky cloning!)
+  - omnivoice : Apple Silicon MLX OmniVoice (600+ langs incl. ID/EN + emotion instruct, cached ref_tokens)
 """
+import gc
 import json
 import os
 from pathlib import Path
@@ -33,9 +34,39 @@ VOICES_STORE = Path.home() / "Library/Application Support/VisiPet/voices"
 
 _piper_voice = None
 _omni_model = None
-_omni_ref_cache = {}  # (path, mtime) -> mx.array ref_tokens (eliminates repeated HiggsAudioTokenizer encode!)
+_omni_ref_cache = {}  # (path, mtime) -> mx.array ref_tokens
+_pocket_model = None
+_pocket_state_cache = {}  # (path, mtime) -> cached pocket-tts speaker model_state
 _turbo_model = None
-_turbo_conds_cache = {}  # (path, mtime) -> cached conditionals
+_turbo_conds_cache = {}  # (path, mtime) -> cached chatterbox-turbo conditionals
+
+POCKET_REPO = "mlx-community/pocket-tts"
+TURBO_REPO = "mlx-community/chatterbox-turbo-8bit"
+
+
+def _unload_other_mlx_models(keep: str) -> None:
+    """Zero-Waste RAM Guard: never keep two MLX neural voice models loaded at the same time!"""
+    global _omni_model, _pocket_model, _turbo_model
+    dropped = False
+    if keep != "omnivoice" and _omni_model is not None:
+        _omni_model = None
+        _omni_ref_cache.clear()
+        dropped = True
+    if keep != "pocket" and _pocket_model is not None:
+        _pocket_model = None
+        _pocket_state_cache.clear()
+        dropped = True
+    if keep != "turbo" and _turbo_model is not None:
+        _turbo_model = None
+        _turbo_conds_cache.clear()
+        dropped = True
+    if dropped:
+        gc.collect()
+        try:
+            import mlx.core as mx
+            mx.clear_cache()
+        except Exception:
+            pass
 
 BUILTIN_REFS = {
     "builtin:rocky-james": (
@@ -190,6 +221,7 @@ def synthesize_omnivoice(
 ) -> None:
     global _omni_model
     import numpy as np
+    _unload_other_mlx_models("omnivoice")
     if _omni_model is None:
         from mlx_audio.tts.utils import load_model
         _omni_model = load_model(OMNIVOICE_DIR)
@@ -244,6 +276,117 @@ def synthesize_omnivoice(
         wf.writeframes(int16.tobytes())
 
 
+def _resolve_best_ref_for_clone(ref_audio: str, prefer_full_rocky: bool = False) -> str:
+    resolved_ref, _, _ = resolve_ref(ref_audio, "", "")
+    if prefer_full_rocky and resolved_ref.endswith("rocky-james.wav"):
+        full_wav = VOICES_STORE / "rocky-james.full.wav"
+        if full_wav.is_file():
+            return str(full_wav)
+    if resolved_ref and Path(resolved_ref).is_file():
+        return resolved_ref
+    # Default clean studio voice reference when cloning engine is used without explicit custom WAV
+    fallback = VOICES_STORE / ("rocky-james.full.wav" if prefer_full_rocky else "jarvis-en.wav")
+    if fallback.is_file():
+        return str(fallback)
+    return ""
+
+
+def synthesize_pocket(text: str, out_path: str, ref_audio: str = "") -> None:
+    """Kyutai Pocket-TTS 100M MLX: ultra-light (~559 MB RAM, 240 MB disk, ~395ms warm, 15ms voice clone!)."""
+    global _pocket_model
+    import copy
+    import mlx.core as mx
+    import numpy as np
+
+    _unload_other_mlx_models("pocket")
+    if _pocket_model is None:
+        from mlx_audio.tts.utils import load_model
+        _pocket_model = load_model(POCKET_REPO)
+
+    ref_path = _resolve_best_ref_for_clone(ref_audio, prefer_full_rocky=False)
+    sr = int(getattr(_pocket_model, "sample_rate", 24000))
+
+    if ref_path and Path(ref_path).is_file():
+        p = Path(ref_path)
+        key = (str(p), p.stat().st_mtime)
+        if key not in _pocket_state_cache:
+            if len(_pocket_state_cache) >= 12:
+                _pocket_state_cache.pop(next(iter(_pocket_state_cache)))
+            _pocket_state_cache[key] = _pocket_model.get_state_for_audio_prompt(str(p))
+        base_state = _pocket_state_cache[key]
+        # Deep-copy only lightweight KV state dict so cached prompt state stays pristine across turns!
+        state = copy.deepcopy(base_state)
+        audio = _pocket_model.generate_audio(model_state=state, text_to_generate=text)
+        mx.eval(audio)
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    else:
+        parts = []
+        for res in _pocket_model.generate(text=text):
+            a = np.asarray(res.audio, dtype=np.float32).reshape(-1)
+            if a.size > 0:
+                parts.append(a)
+            if getattr(res, "sample_rate", None):
+                sr = int(res.sample_rate)
+        arr = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+    if arr.size == 0:
+        raise RuntimeError("Pocket-TTS returned empty audio")
+
+    full = denoise_and_normalize(arr, sr)
+    int16 = (full * 32767.0).astype(np.int16)
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(int16.tobytes())
+
+
+def synthesize_turbo(text: str, out_path: str, ref_audio: str = "") -> None:
+    """Chatterbox-Turbo 8-bit 350M MLX: 1-step distilled MeanFlow decoder with rich gravelly Rocky fidelity!"""
+    global _turbo_model
+    import mlx.core as mx
+    import numpy as np
+
+    _unload_other_mlx_models("turbo")
+    if _turbo_model is None:
+        from mlx_audio.tts.utils import load_model
+        _turbo_model = load_model(TURBO_REPO)
+
+    ref_path = _resolve_best_ref_for_clone(ref_audio, prefer_full_rocky=True)
+    sr = int(getattr(_turbo_model, "sample_rate", 24000))
+
+    if ref_path and Path(ref_path).is_file():
+        p = Path(ref_path)
+        key = (str(p), p.stat().st_mtime)
+        if key in _turbo_conds_cache:
+            _turbo_model._conds = _turbo_conds_cache[key]
+        else:
+            _turbo_model.prepare_conditionals(str(p))
+            if len(_turbo_conds_cache) >= 12:
+                _turbo_conds_cache.pop(next(iter(_turbo_conds_cache)))
+            _turbo_conds_cache[key] = _turbo_model._conds
+
+    parts = []
+    for res in _turbo_model.generate(text):
+        mx.eval(res.audio)
+        a = np.asarray(res.audio, dtype=np.float32).reshape(-1)
+        if a.size > 0:
+            parts.append(a)
+        if getattr(res, "sample_rate", None):
+            sr = int(res.sample_rate)
+
+    if not parts:
+        raise RuntimeError("Chatterbox-Turbo returned empty audio")
+
+    full = denoise_and_normalize(np.concatenate(parts), sr)
+    int16 = (full * 32767.0).astype(np.int16)
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(int16.tobytes())
+
+
 def main() -> None:
     emit({"ready": True})
     for line in sys.stdin:
@@ -266,7 +409,15 @@ def main() -> None:
                 raise ValueError("Missing text or out path")
 
             t0 = time.perf_counter()
-            if engine == "omnivoice":
+            if engine == "pocket":
+                if detect_speech_lang(text, language) == "id" and str(language).lower().startswith("id"):
+                    raise RuntimeError("pocket_en_only")
+                synthesize_pocket(text, out_path, ref_audio=ref_audio)
+            elif engine == "turbo":
+                if detect_speech_lang(text, language) == "id" and str(language).lower().startswith("id"):
+                    raise RuntimeError("turbo_en_only")
+                synthesize_turbo(text, out_path, ref_audio=ref_audio)
+            elif engine == "omnivoice":
                 synthesize_omnivoice(
                     text,
                     out_path,

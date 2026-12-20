@@ -193,11 +193,107 @@ enum VoiceCommandRouter {
         if lower == "pause video" || lower == "play video" || lower == "pause youtube" || lower == "play youtube" {
             return VoiceCommandResult(handled: true, reply: "Mengontrol video.", agentAction: AgentActionRequest(type: "browser_control", args: ["action": "play_pause"], reason: "Toggle video"))
         }
-        if lower == "pause spotify" || lower == "play spotify" || lower == "pause musik" || lower == "play musik" {
-            return VoiceCommandResult(handled: true, reply: "Mengontrol pemutar musik.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "play_pause"], reason: "Toggle music"))
+
+        // 0E. Natural Spotify & Music Controls (EN + ID — plays immediately, launches Spotify if closed, supports song/playlist queries!)
+        if lower.contains("pause spotify") || lower.contains("pause music") || lower.contains("pause the music") || lower.contains("stop music") || lower.contains("stop the music") || lower.contains("stop spotify") || lower.contains("pause musik") || lower.contains("jeda musik") || lower.contains("matikan musik") || lower.contains("matikan spotify") || lower.contains("pause lagu") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menjeda musik.",
+                visiCmd: ["feeling": "calm", "hold": 2.0, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(type: "media_control", args: ["action": "pause", "app": lower.contains("apple music") ? "Music" : "Spotify"], reason: "Pause music")
+            )
         }
-        if lower == "next lagu" || lower == "next song" || lower == "skip lagu" {
-            return VoiceCommandResult(handled: true, reply: "Skip ke track berikutnya.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "next"], reason: "Next track"))
+        if lower.contains("next lagu") || lower.contains("next song") || lower.contains("next track") || lower.contains("skip lagu") || lower.contains("skip song") || lower.contains("skip track") || lower.contains("lagu selanjutnya") || lower.contains("lagu berikutnya") || lower.contains("ganti lagu") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Skip ke lagu berikutnya.",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "up-nod"],
+                agentAction: AgentActionRequest(type: "media_control", args: ["action": "next"], reason: "Next track")
+            )
+        }
+        if lower.contains("previous song") || lower.contains("prev song") || lower.contains("previous track") || lower.contains("prev track") || lower.contains("lagu sebelumnya") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Kembali ke lagu sebelumnya.",
+                agentAction: AgentActionRequest(type: "media_control", args: ["action": "prev"], reason: "Previous track")
+            )
+        }
+        if lower.contains("what song") || lower.contains("what's playing") || lower.contains("whats playing") || lower.contains("lagu apa") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Cek lagu yang sedang diputar.",
+                agentAction: AgentActionRequest(type: "media_control", args: ["action": "now_playing"], reason: "Now playing")
+            )
+        }
+        if lower.contains("volume up") || lower.contains("turn up volume") || lower.contains("turn up the volume") || lower.contains("naikkan volume") || lower.contains("besarin suara") || lower.contains("kerasin suara") {
+            return VoiceCommandResult(handled: true, reply: "Volume dinaikkan.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "vol_up"], reason: "Volume up"))
+        }
+        if lower.contains("volume down") || lower.contains("turn down volume") || lower.contains("turn down the volume") || lower.contains("turunkan volume") || lower.contains("kecilin suara") || lower.contains("pelanin suara") {
+            return VoiceCommandResult(handled: true, reply: "Volume diturunkan.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "vol_down"], reason: "Volume down"))
+        }
+        if lower == "mute" || lower == "unmute" || lower == "mute audio" || lower == "bisukan" {
+            return VoiceCommandResult(handled: true, reply: "Toggle mute audio.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "mute"], reason: "Mute audio"))
+        }
+        // Play specific song/playlist on Spotify OR general "play the music on Spotify" / "putar musik di Spotify"
+        if lower.contains("spotify") && (lower.contains("play") || lower.contains("putar") || lower.contains("nyala") || lower.contains("dengar") || lower.contains("resume")) {
+            let cleaned = trimmed
+                .replacingOccurrences(of: #"^(?:please\s+|tolong\s+|coba\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"(?:on|in|di)\s+spotify\.?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"^(?:play|putar|putarkan|nyalakan|nyalain|resume|start)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"^(?:the\s+|some\s+)?(?:music|song|songs|musik|lagu|spotify)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty || cleaned.lowercased() == "spotify" {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Memutar musik di Spotify, Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
+                    agentAction: AgentActionRequest(type: "media_control", args: ["action": "play", "app": "Spotify"], reason: "Play Spotify")
+                )
+            } else {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Memutar '\(cleaned)' di Spotify, Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
+                    agentAction: AgentActionRequest(type: "media_control", args: ["action": "play_query", "app": "Spotify", "query": cleaned], reason: "Play query on Spotify")
+                )
+            }
+        }
+        if lower == "play music" || lower == "play the music" || lower == "play some music" || lower == "resume music" || lower == "play musik" || lower == "putar musik" || lower == "putar lagu" || lower == "nyalain musik" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Memutar musik di Spotify, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod"],
+                agentAction: AgentActionRequest(type: "media_control", args: ["action": "play", "app": "Spotify"], reason: "Play music")
+            )
+        }
+
+        // 0F. Native Keyboard Typing & Key Press ("type ...", "ketik ...", "press enter")
+        if lower.hasPrefix("type ") || lower.hasPrefix("ketik ") || lower.hasPrefix("ketikkan ") || lower.hasPrefix("tuliskan ") {
+            var body = trimmed
+                .replacingOccurrences(of: #"^(?:type|ketikkan|ketik|tuliskan)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var submit = false
+            if body.range(of: #"\s+(?:and\s+press\s+enter|and\s+enter|lalu\s+enter|terus\s+enter)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                submit = true
+                body = body.replacingOccurrences(of: #"\s+(?:and\s+press\s+enter|and\s+enter|lalu\s+enter|terus\s+enter)$"#, with: "", options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !body.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mengetik teks, Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(type: "type_text", args: ["text": body, "submit": submit ? "true" : "false"], reason: "Type text")
+                )
+            }
+        }
+        if lower == "press enter" || lower == "tekan enter" || lower == "hit enter" {
+            return VoiceCommandResult(handled: true, reply: "Menekan Enter.", agentAction: AgentActionRequest(type: "press_key", args: ["key": "enter"], reason: "Press enter"))
+        }
+        if lower == "press escape" || lower == "press esc" || lower == "tekan escape" || lower == "tekan esc" {
+            return VoiceCommandResult(handled: true, reply: "Menekan Escape.", agentAction: AgentActionRequest(type: "press_key", args: ["key": "escape"], reason: "Press escape"))
+        }
+        if lower == "press space" || lower == "tekan spasi" {
+            return VoiceCommandResult(handled: true, reply: "Menekan Space.", agentAction: AgentActionRequest(type: "press_key", args: ["key": "space"], reason: "Press space"))
         }
 
         // 1. Open personal project folders & macOS apps: "buka <target>" / "open <target>"

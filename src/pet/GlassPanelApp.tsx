@@ -26,6 +26,7 @@ import {
   saveSettings,
   type AgentMode,
   type AppSettings,
+  type ChatHotkeyPreset,
   type ChatMessage,
   type ExpressionCommand,
   type HarnessPermissionMode,
@@ -35,6 +36,7 @@ import {
   type Provider,
   type ResolvedRole,
   type VoiceEngineType,
+  type VoiceHotkeyPreset,
 } from "./llm";
 import { RichChatBubble } from "./RichChatBubble";
 import {
@@ -75,7 +77,7 @@ type PetSnapshot = {
 
 type SystemInfo = {
   clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
-  localVoices: { piper: boolean; omnivoice: boolean };
+  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean };
   hooksInstalled: boolean;
   launchAtLogin: boolean;
   liquidGlass: boolean;
@@ -200,6 +202,21 @@ function groupAgyModels(models: ModelOption[]): { family: string; items: ModelOp
 type GlassWindow = Window & {
   __glassEvent?: (ev: Record<string, unknown>) => void;
 };
+
+const VOICE_HOTKEY_OPTIONS: { id: VoiceHotkeyPreset; label: string; hint: string }[] = [
+  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Default · zero conflict" },
+  { id: "ctrl_shift_space", label: "⌃⇧Space", hint: "Left-hand chord" },
+  { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option" },
+  { id: "fn_space", label: "Fn + Space", hint: "Needs Accessibility" },
+  { id: "opt_shift_v", label: "⌥⇧V", hint: "Compact chord" },
+];
+
+const CHAT_HOTKEY_OPTIONS: { id: ChatHotkeyPreset; label: string; hint: string }[] = [
+  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "Default · zero conflict" },
+  { id: "fn_tab", label: "Fn + Tab", hint: "Needs Accessibility" },
+  { id: "ctrl_opt_v", label: "⌃⌥V", hint: "Classic Visi" },
+  { id: "opt_shift_space", label: "⌥⇧Space", hint: "Quick open" },
+];
 
 const QUICK_ACCENTS: AccentName[] = [
   "up-nod",
@@ -407,7 +424,7 @@ export function GlassPanelApp() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sysInfo, setSysInfo] = useState<SystemInfo>({
     clis: { antigravity: false, codex: false, gemini: false, claude: false },
-    localVoices: { piper: false, omnivoice: false },
+    localVoices: { piper: false, omnivoice: false, pocket: false, turbo: false },
     hooksInstalled: false,
     launchAtLogin: false,
     liquidGlass: true,
@@ -428,6 +445,7 @@ export function GlassPanelApp() {
     baseUrl: "http://127.0.0.1:11434",
   });
   const [ollamaBusy, setOllamaBusy] = useState(false);
+  const [fnNeedsAccess, setFnNeedsAccess] = useState(false);
   const [mlx, setMlx] = useState<MlxStatus>({
     installed: false,
     running: false,
@@ -816,6 +834,19 @@ export function GlassPanelApp() {
     });
   }
 
+  // Sync global hotkeys (Voice Command + Toggle Chat) cleanly to Swift!
+  useEffect(() => {
+    invokeHost<{ ok?: boolean; fnNeedsAccessibility?: boolean }>({
+      type: "setHotkeys",
+      voiceHotkey: settings.voiceHotkey,
+      chatHotkey: settings.chatHotkey,
+    }).then((res) => {
+      if (res && typeof res.fnNeedsAccessibility === "boolean") {
+        setFnNeedsAccess(res.fnNeedsAccessibility);
+      }
+    });
+  }, [settings.voiceHotkey, settings.chatHotkey]);
+
   // Sync active voice & persona prefs to Swift so study announcements, alarms, voice commands, and speaking choreography ALWAYS match!
   useEffect(() => {
     const lang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
@@ -824,10 +855,13 @@ export function GlassPanelApp() {
     const openaiKey =
       settings.openaiTtsKey.trim() || (settings.provider === "openai" ? settings.apiKey.trim() : "");
     const safeAppleVoice = resolveAppleVoiceForLang(persona, lang, settings.appleVoiceName);
-    const safeEngine =
-      settings.voiceEngine === "piper" && lang === "en"
-        ? (sysInfoRef.current.localVoices?.omnivoice ? "omnivoice" : "apple")
-        : settings.voiceEngine;
+    const lv = sysInfoRef.current.localVoices;
+    let safeEngine = settings.voiceEngine;
+    if (safeEngine === "piper" && lang === "en") {
+      safeEngine = lv?.pocket ? "pocket" : lv?.turbo ? "turbo" : lv?.omnivoice ? "omnivoice" : "apple";
+    } else if ((safeEngine === "pocket" || safeEngine === "turbo") && lang === "id") {
+      safeEngine = lv?.piper ? "piper" : lv?.omnivoice ? "omnivoice" : "apple";
+    }
     const allowRefClone = Boolean(persona.refAudioPath) && (!persona.refAudioLang || persona.refAudioLang === lang);
     postHost({
       type: "syncVoicePrefs",
@@ -1110,6 +1144,22 @@ export function GlassPanelApp() {
       return;
     }
 
+    if ((s.voiceEngine === "pocket" && localV?.pocket && lang === "en") || (s.voiceEngine === "turbo" && localV?.turbo && lang === "en")) {
+      postHost({
+        type: "speak",
+        engine: s.voiceEngine,
+        text: clean,
+        language: "en",
+        instruct: "",
+        fx,
+        refAudio: allowRefClone ? (persona.refAudioPath || "") : "",
+        refText: "",
+        refLang: "en",
+        volume: s.voiceVolume,
+      });
+      return;
+    }
+
     if (s.voiceEngine === "omnivoice" && localV?.omnivoice) {
       postHost({
         type: "speak",
@@ -1262,7 +1312,13 @@ export function GlassPanelApp() {
               ? `Consulting ${act.args.target || "AI"}...`
               : act.type === "web_search"
                 ? "Searching web..."
-                : `Running ${act.type.replace(/_/g, " ")}...`;
+                : act.type === "media_control"
+                  ? "Controlling Spotify..."
+                  : act.type === "type_text"
+                    ? "Typing..."
+                    : act.type === "press_key"
+                      ? "Pressing key..."
+                      : `Running ${act.type.replace(/_/g, " ")}...`;
           setThinkingStage(actStage);
           sendVisi({ thinkingBar: actStage });
           const out = await invokeHost<{
@@ -1276,7 +1332,7 @@ export function GlassPanelApp() {
             args: act.args,
             reason: act.reason || "",
           });
-          if (out && !out.pendingId && out.message && (!out.ok || act.type === "web_search" || act.type === "delegate_ai" || act.type === "antigravity_mcp")) {
+          if (out && !out.pendingId && out.message && (!out.ok || act.type === "web_search" || act.type === "delegate_ai" || act.type === "antigravity_mcp" || act.type === "media_control" || act.type === "type_text")) {
             appendMessage({
               id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               role: "assistant",
@@ -2046,7 +2102,11 @@ export function GlassPanelApp() {
                   postHost({ type: "startListen", locale: settings.sttLocale });
                 }
               }}
-              title={listening ? "Send voice now" : "Voice input (⌃⌥M)"}
+              title={
+                listening
+                  ? `Send voice now (${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌃⌥Space"})`
+                  : `Voice command (${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌃⌥Space"})`
+              }
             >
               <Icon.Mic />
             </button>
@@ -3369,9 +3429,21 @@ export function GlassPanelApp() {
               const nextLang: VoiceLang = nextLocale === "id-ID" ? "id" : "en";
               const currP = resolvePersona(settings.voicePersonaId, customPersonas);
               const patch: Partial<AppSettings> = { sttLocale: nextLocale };
-              // Never keep an ID-only engine (Piper) in English mode!
+              // Strictly keep engine matched to language capabilities!
               if (nextLang === "en" && settings.voiceEngine === "piper") {
-                patch.voiceEngine = sysInfo.localVoices?.omnivoice ? "omnivoice" : "apple";
+                patch.voiceEngine = sysInfo.localVoices?.pocket
+                  ? "pocket"
+                  : sysInfo.localVoices?.turbo
+                    ? "turbo"
+                    : sysInfo.localVoices?.omnivoice
+                      ? "omnivoice"
+                      : "apple";
+              } else if (nextLang === "id" && (settings.voiceEngine === "pocket" || settings.voiceEngine === "turbo")) {
+                patch.voiceEngine = sysInfo.localVoices?.piper
+                  ? "piper"
+                  : sysInfo.localVoices?.omnivoice
+                    ? "omnivoice"
+                    : "apple";
               }
               // Never keep an EN-only persona (Rocky clone) in Indonesian mode!
               if (!personaSupportsLang(currP, nextLang)) {
@@ -3384,6 +3456,28 @@ export function GlassPanelApp() {
               setVoiceHint("");
               updateSettings(patch);
             };
+            const bestEnCloneEngine: VoiceEngineType = sysInfo.localVoices?.pocket
+              ? "pocket"
+              : sysInfo.localVoices?.turbo
+                ? "turbo"
+                : sysInfo.localVoices?.omnivoice
+                  ? "omnivoice"
+                  : "apple";
+            const engineTabs: [VoiceEngineType, string, boolean, string][] =
+              activeLang === "en"
+                ? [
+                    ["pocket", "Pocket", Boolean(sysInfo.localVoices?.pocket), "Kyutai Pocket-TTS 100M (~395ms, 559MB RAM, custom EN clone)"],
+                    ["turbo", "Turbo", Boolean(sysInfo.localVoices?.turbo), "Chatterbox-Turbo 350M (richest gravelly Rocky EN clone)"],
+                    ["omnivoice", "Omni", Boolean(sysInfo.localVoices?.omnivoice), "OmniVoice MLX (instruct + clone)"],
+                    ["apple", "Apple", true, "Instant macOS Native (0 MB worker RAM)"],
+                    ["openai", "OpenAI", true, "OpenAI Neural TTS API"],
+                  ]
+                : [
+                    ["piper", "Piper ID", Boolean(sysInfo.localVoices?.piper), "Fast offline Indonesian neural (<70ms)"],
+                    ["omnivoice", "Omni", Boolean(sysInfo.localVoices?.omnivoice), "OmniVoice MLX (ID + EN)"],
+                    ["apple", "Apple", true, "Instant macOS Damayanti (0 MB worker RAM)"],
+                    ["openai", "OpenAI", true, "OpenAI Neural TTS API"],
+                  ];
             return (
             <div className="well">
               <div className="toggle-row">
@@ -3427,21 +3521,14 @@ export function GlassPanelApp() {
                 </button>
               </div>
 
-              <div className="seg-mini cols-4">
-                {(
-                  [
-                    ["piper", "Piper ID", activeLang === "id"],
-                    ["omnivoice", "Omni", true],
-                    ["apple", "Apple", true],
-                    ["openai", "OpenAI", true],
-                  ] as [VoiceEngineType, string, boolean][]
-                ).map(([eng, label, capable]) => (
+              <div className={`seg-mini ${activeLang === "en" ? "cols-5" : "cols-4"}`}>
+                {engineTabs.map(([eng, label, capable, tip]) => (
                   <button
                     key={eng}
                     type="button"
                     disabled={!capable}
                     className={settings.voiceEngine === eng ? "active" : ""}
-                    title={capable ? label : "Model Piper hanya mendukung Bahasa Indonesia"}
+                    title={tip}
                     onClick={() => {
                       if (!capable) return;
                       setVoiceHint("");
@@ -3452,6 +3539,19 @@ export function GlassPanelApp() {
                   </button>
                 ))}
               </div>
+              <span className="well-meta">
+                {settings.voiceEngine === "pocket"
+                  ? "Pocket 100M · ~395ms · 559MB RAM (lightest EN voice clone)"
+                  : settings.voiceEngine === "turbo"
+                    ? "Chatterbox-Turbo 350M · richest gravelly Rocky EN clone"
+                    : settings.voiceEngine === "piper"
+                      ? "Piper ONNX · ~65ms offline Indonesian neural"
+                      : settings.voiceEngine === "omnivoice"
+                        ? "OmniVoice MLX · multilingual ID/EN + emotion instruct"
+                        : settings.voiceEngine === "apple"
+                          ? "Apple Native · instant · 0 MB worker RAM"
+                          : "OpenAI Neural TTS API"}
+              </span>
 
               <div className="slider-row">
                 <span>Volume</span>
@@ -3472,11 +3572,14 @@ export function GlassPanelApp() {
                 customPersonas={customPersonas}
                 onSelect={(p) => {
                   const refMatches = Boolean(p.refAudioPath) && (!p.refAudioLang || p.refAudioLang === activeLang);
-                  const wantOmni = refMatches && Boolean(sysInfo.localVoices?.omnivoice);
+                  const alreadyCloneEngine =
+                    settings.voiceEngine === "pocket" ||
+                    settings.voiceEngine === "turbo" ||
+                    settings.voiceEngine === "omnivoice";
                   updateSettings({
                     voicePersonaId: p.id,
                     omniInstruct: p.omniInstruct,
-                    ...(wantOmni ? { voiceEngine: "omnivoice" } : {}),
+                    ...(refMatches && !alreadyCloneEngine ? { voiceEngine: bestEnCloneEngine } : {}),
                     appleVoiceName: resolveAppleVoiceForLang(p, activeLang, settings.appleVoiceName),
                     ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
                     ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
@@ -3488,11 +3591,10 @@ export function GlassPanelApp() {
                   if (selectId) {
                     const chosen = resolvePersona(selectId, nextList);
                     const refMatches = Boolean(chosen.refAudioPath) && (!chosen.refAudioLang || chosen.refAudioLang === activeLang);
-                    const wantOmni = refMatches && Boolean(sysInfo.localVoices?.omnivoice);
                     updateSettings({
                       voicePersonaId: chosen.id,
                       omniInstruct: chosen.omniInstruct,
-                      ...(wantOmni ? { voiceEngine: "omnivoice" } : {}),
+                      ...(refMatches ? { voiceEngine: bestEnCloneEngine } : {}),
                     });
                   }
                 }}
@@ -3678,6 +3780,58 @@ export function GlassPanelApp() {
 
               <div className="well">
                 <div className="well-head">
+                  <span className="well-title">Global Shortcuts</span>
+                  <span className="well-meta">Zero conflict</span>
+                </div>
+                <div className="field">
+                  <label>Voice Command (Talk to {settings.companionName.trim() || "Visi"})</label>
+                  <div className="pill-wrap compact-gap">
+                    {VOICE_HOTKEY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`gpill xs ${settings.voiceHotkey === opt.id ? "active" : ""}`}
+                        title={opt.hint}
+                        onClick={() => updateSettings({ voiceHotkey: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Open / Toggle Chat Panel</label>
+                  <div className="pill-wrap compact-gap">
+                    {CHAT_HOTKEY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`gpill xs ${settings.chatHotkey === opt.id ? "active" : ""}`}
+                        title={opt.hint}
+                        onClick={() => updateSettings({ chatHotkey: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {fnNeedsAccess && (
+                  <div className="perm-row">
+                    <span className="perm-state">Fn+Space / Fn+Tab butuh izin Accessibility</span>
+                    <button
+                      type="button"
+                      className="gpill xs active"
+                      onClick={() => postHost({ type: "openSystemSettings", pane: "accessibility" })}
+                    >
+                      <span>Allow</span>
+                      <Icon.External />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="well">
+                <div className="well-head">
                   <span className="well-title">macOS Permissions</span>
                   <button type="button" className="micro-btn" onClick={refreshPermissions} title="Recheck permissions">
                     <Icon.Refresh />
@@ -3685,7 +3839,7 @@ export function GlassPanelApp() {
                 </div>
                 {(
                   [
-                    ["accessibility", "Accessibility (Move Window)", sysInfo.permissions?.accessibility],
+                    ["accessibility", "Accessibility (Window, Typing & Fn)", sysInfo.permissions?.accessibility],
                     ["screen", "Screen Recording", sysInfo.permissions?.screen],
                     ["microphone", "Microphone", sysInfo.permissions?.microphone],
                     ["speech", "Speech Recognition", sysInfo.permissions?.speech],

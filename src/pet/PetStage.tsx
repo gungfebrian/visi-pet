@@ -470,8 +470,9 @@ export function PetStage() {
       window.clearTimeout(pillTimerRef.current);
       pillTimerRef.current = null;
     }
-    setPill(text);
-    if (text && durationMs > 0) {
+    const clean = text ? text.replace(/🧠\s*/g, "").trim() : null;
+    setPill(clean || null);
+    if (clean && durationMs > 0) {
       pillTimerRef.current = window.setTimeout(() => setPill(null), durationMs);
     }
   }
@@ -649,7 +650,8 @@ export function PetStage() {
 
       if ("thinkingBar" in cmd) {
         const tb = cmd.thinkingBar;
-        setThinkingBar(typeof tb === "string" && tb.trim() ? tb.trim() : null);
+        const cleanTb = typeof tb === "string" ? tb.replace(/🧠\s*/g, "").trim() : "";
+        setThinkingBar(cleanTb || null);
         if (Object.keys(cmd).length === 1) return;
       }
 
@@ -900,11 +902,48 @@ export function PetStage() {
       ? Math.max(2, Math.min(100, ((studyBar.totalSec - studyBar.remainingSec) / studyBar.totalSec) * 100))
       : 0;
 
-  const hasBottomHud = Boolean(thinkingBar || studyBar);
+  const hasBottomHud = Boolean(studyBar);
+  const topThinkingLabel = thinkingBar || null;
+  const topPillLabel = !topThinkingLabel && pill ? pill : null;
+  const isListeningPill = Boolean(topPillLabel && topPillLabel.toLowerCase().startsWith("listening"));
 
   return (
     <div className={`stage-shell ${hasBottomHud ? "has-timer" : ""}`}>
-      {pill && <div className="micro-pill">{pill}</div>}
+      {topThinkingLabel ? (
+        <button
+          type="button"
+          className="micro-pill is-thinking"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            postHost({ type: "openGlass", tab: "chat" });
+          }}
+          title="Thinking — klik untuk buka chat"
+        >
+          <span className="pill-head-row">
+            <span className="pill-pulse-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span className="pill-text">{topThinkingLabel}</span>
+          </span>
+          <span className="pill-loading-track" aria-hidden="true">
+            <span className="pill-loading-sweep" />
+          </span>
+        </button>
+      ) : topPillLabel ? (
+        <div className={`micro-pill ${isListeningPill ? "is-listening" : ""}`}>
+          {isListeningPill && (
+            <span className="pill-pulse-bars is-voice" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
+          <span className="pill-text">{topPillLabel}</span>
+        </div>
+      ) : null}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
         style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
@@ -920,30 +959,7 @@ export function PetStage() {
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
-      {thinkingBar ? (
-        <button
-          type="button"
-          className="study-dock-below is-thinking"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            postHost({ type: "openGlass", tab: "chat" });
-          }}
-          title="Thinking — klik untuk buka chat"
-        >
-          <span className="study-dock-row">
-            <span className="study-dock-label thinking-text">{thinkingBar}</span>
-            {studyBar && (
-              <span className="study-dock-clock">
-                <strong>{formatMiniClock(studyBar.remainingSec)}</strong>
-              </span>
-            )}
-          </span>
-          <span className="study-dock-track" aria-hidden="true">
-            <span className="study-dock-thinking-bar" />
-          </span>
-        </button>
-      ) : studyBar ? (
+      {studyBar && (
         <button
           type="button"
           className={`study-dock-below ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
@@ -971,7 +987,7 @@ export function PetStage() {
             <span className="study-dock-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
           </span>
         </button>
-      ) : null}
+      )}
     </div>
   );
 }

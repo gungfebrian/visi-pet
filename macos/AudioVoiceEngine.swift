@@ -142,12 +142,23 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         shutdownLocalWorker()
     }
 
+    private static var hfHubDir: String { NSHomeDirectory() + "/.cache/huggingface/hub" }
+    private static var pocketCacheDir: String { hfHubDir + "/models--mlx-community--pocket-tts/snapshots" }
+    private static var turboCacheDir: String { hfHubDir + "/models--mlx-community--chatterbox-turbo-8bit/snapshots" }
+
+    private static func hasNonEmptyDir(_ path: String) -> Bool {
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: path) else { return false }
+        return !items.filter { !$0.hasPrefix(".") }.isEmpty
+    }
+
     static func localVoiceAvailability() -> [String: Bool] {
         let fm = FileManager.default
         let hasPy = fm.isExecutableFile(atPath: voiceLabPython)
         return [
             "piper": hasPy && fm.fileExists(atPath: piperModelPath),
-            "omnivoice": hasPy && fm.fileExists(atPath: omnivoiceModelPath)
+            "omnivoice": hasPy && fm.fileExists(atPath: omnivoiceModelPath),
+            "pocket": hasPy && hasNonEmptyDir(pocketCacheDir),
+            "turbo": hasPy && hasNonEmptyDir(turboCacheDir)
         ]
     }
 

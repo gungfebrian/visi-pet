@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon
 import Cocoa
 import Foundation
 
@@ -56,6 +57,23 @@ final class AgentControlEngine {
 
     private let lock = NSLock()
     private var pending: [String: PendingItem] = [:]
+
+    private static let extAppLock = NSLock()
+    private static weak var lastExternalApp: NSRunningApplication?
+
+    static func recordLastExternalApp(_ app: NSRunningApplication) {
+        extAppLock.lock()
+        lastExternalApp = app
+        extAppLock.unlock()
+    }
+
+    private static func getLastExternalApp() -> NSRunningApplication? {
+        extAppLock.lock()
+        let app = lastExternalApp
+        extAppLock.unlock()
+        if let app = app, !app.isTerminated { return app }
+        return nil
+    }
 
     private static let appAliases: [String: String] = [
         "chrome": "Google Chrome",
@@ -180,7 +198,7 @@ final class AgentControlEngine {
 
         // Category permission checks (Full Access unlocks categories cleanly for Gung while preserving domain safety!)
         switch req.type {
-        case "open_app", "move_window", "open_workflow":
+        case "open_app", "move_window", "open_workflow", "type_text", "press_key":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
@@ -364,7 +382,23 @@ final class AgentControlEngine {
 
             case "media_control":
                 let act = (req.args["action"] ?? "play_pause").lowercased()
-                let res = Self.controlMedia(action: act)
+                let app = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let query = req.args["query"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.controlMedia(action: act, preferredApp: app, query: query)
+                completion(res)
+
+            case "type_text":
+                let text = req.args["text"] ?? ""
+                let app = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let submit = (req.args["submit"] ?? "false").lowercased() == "true"
+                let res = Self.typeText(text, targetAppName: app, submit: submit)
+                completion(res)
+
+            case "press_key":
+                let key = (req.args["key"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let mods = (req.args["modifiers"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let app = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.pressKey(key, modifiers: mods, targetAppName: app)
                 completion(res)
 
             case "antigravity_mcp":
@@ -1025,28 +1059,174 @@ final class AgentControlEngine {
         }.resume()
     }
 
-    // MARK: - 4. Media & Spotify Control
-    private static func controlMedia(action: String) -> AgentActionOutcome {
-        let spotifyRunning = NSWorkspace.shared.runningApplications.contains { $0.localizedName == "Spotify" }
-        let musicRunning = NSWorkspace.shared.runningApplications.contains { $0.localizedName == "Music" }
-        let app = spotifyRunning ? "Spotify" : (musicRunning ? "Music" : nil)
+    // MARK: - 4. Media & Spotify Control (Auto-Launch + URI/Playlist Play + Track Readback)
+    private static func ensureMediaApp(_ preferred: String?) -> String? {
+        let pref = (preferred ?? "").lowercased()
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.localizedName })
+        let spotifyInstalled = FileManager.default.fileExists(atPath: "/Applications/Spotify.app")
+        let musicInstalled = FileManager.default.fileExists(atPath: "/System/Applications/Music.app") ||
+            FileManager.default.fileExists(atPath: "/Applications/Music.app")
+
+        if pref.contains("music") && !pref.contains("spotify") {
+            if !running.contains("Music") && musicInstalled {
+                _ = openApp("Music")
+                Thread.sleep(forTimeInterval: 0.9)
+            }
+            return musicInstalled || running.contains("Music") ? "Music" : nil
+        }
+        if pref.contains("spotify") || running.contains("Spotify") || spotifyInstalled {
+            if !running.contains("Spotify") && spotifyInstalled {
+                _ = openApp("Spotify")
+                // Poll briefly up to 2.4s until Spotify is ready to accept AppleScript
+                for _ in 0..<8 {
+                    Thread.sleep(forTimeInterval: 0.3)
+                    let probe = runAppleScript("tell application \"Spotify\" to get player state")
+                    if probe.ok { break }
+                }
+            }
+            return spotifyInstalled || running.contains("Spotify") ? "Spotify" : nil
+        }
+        if running.contains("Music") || musicInstalled {
+            return "Music"
+        }
+        return nil
+    }
+
+    private static func extractSpotifyUri(from raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("spotify:") { return s }
+        if let range = s.range(of: #"open\.spotify\.com/(?:intl-[a-z]+/)?(track|playlist|album|artist)/([A-Za-z0-9]+)"#, options: .regularExpression) {
+            let sub = String(s[range])
+            let parts = sub.split(separator: "/").map(String.init)
+            if parts.count >= 2 {
+                let kind = parts[parts.count - 2]
+                let id = parts[parts.count - 1]
+                return "spotify:\(kind):\(id)"
+            }
+        }
+        return nil
+    }
+
+    private static let spotifyMoodPlaylists: [(keys: [String], uri: String, label: String)] = [
+        (["lofi", "lo-fi", "lofi beats", "lo fi"], "spotify:playlist:37i9dQZF1DWWQRwui0ExPn", "Lofi Beats"),
+        (["deep focus", "focus", "fokus", "study", "belajar"], "spotify:playlist:37i9dQZF1DWZeKCadgRdKQ", "Deep Focus"),
+        (["coding", "code", "programming"], "spotify:playlist:37i9dQZF1DX5trt9i14X7j", "Coding Mode"),
+        (["chill", "santai", "relax"], "spotify:playlist:37i9dQZF1DX4WYpdgoIcn6", "Chill Hits"),
+        (["jazz", "coffee", "kopi"], "spotify:playlist:37i9dQZF1DX4wta20PHgwo", "Late Night Jazz"),
+    ]
+
+    private static func controlMedia(action: String, preferredApp: String? = nil, query: String? = nil) -> AgentActionOutcome {
+        let q = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         switch action {
-        case "play_pause":
-            if let app = app {
-                _ = runAppleScript("tell application \"\(app)\" to playpause")
-                return AgentActionOutcome(ok: true, message: "Play/pause \(app), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        case "play_query":
+            guard let app = ensureMediaApp(preferredApp ?? "Spotify") else {
+                return AgentActionOutcome(ok: false, message: "Spotify tidak ditemukan di Mac ini, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
             }
-            return AgentActionOutcome(ok: false, message: "Spotify/Music sedang tidak aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            if app == "Spotify" {
+                if let uri = extractSpotifyUri(from: q) {
+                    let res = runAppleScript("tell application \"Spotify\" to play track \"\(escapeAppleScriptString(uri))\"")
+                    if res.ok {
+                        Thread.sleep(forTimeInterval: 0.25)
+                        let info = runAppleScript("tell application \"Spotify\" to return (name of current track) & \" — \" & (artist of current track)")
+                        let trackLabel = (info.ok && !info.out.isEmpty) ? info.out : uri
+                        return AgentActionOutcome(ok: true, message: "Memutar \(trackLabel) di Spotify, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                    }
+                    return AgentActionOutcome(ok: false, message: "Gagal memutar di Spotify (\(res.err)). Cek izin Automation.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+                }
+                let qLow = q.lowercased()
+                if let preset = spotifyMoodPlaylists.first(where: { p in p.keys.contains(where: { qLow == $0 || qLow == "\($0) music" || qLow == "musik \($0)" }) }) {
+                    let res = runAppleScript("tell application \"Spotify\" to play track \"\(preset.uri)\"")
+                    if res.ok {
+                        return AgentActionOutcome(ok: true, message: "Memutar playlist \(preset.label) di Spotify, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                    }
+                }
+                if !q.isEmpty {
+                    let enc = q.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? q
+                    if let url = URL(string: "spotify:search:\(enc)") {
+                        DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+                        return AgentActionOutcome(ok: true, message: "Membuka pencarian '\(q)' di Spotify, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                    }
+                }
+            }
+            return controlMedia(action: "play", preferredApp: app)
+
+        case "play":
+            guard let app = ensureMediaApp(preferredApp) else {
+                return AgentActionOutcome(ok: false, message: "Spotify atau Apple Music tidak ditemukan di Mac ini.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let res = runAppleScript("tell application \"\(app)\" to play")
+            if !res.ok {
+                return AgentActionOutcome(ok: false, message: "Gagal mengontrol \(app) (\(res.err)). Cek izin Automation di System Settings.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+            let stateRes = runAppleScript("tell application \"\(app)\" to get player state")
+            // If Spotify freshly opened with an empty queue (stopped), start Deep Focus playlist so music actually plays!
+            if app == "Spotify" && stateRes.out.lowercased().contains("stopped") {
+                _ = runAppleScript("tell application \"Spotify\" to play track \"spotify:playlist:37i9dQZF1DWWQRwui0ExPn\"")
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            let info = runAppleScript("tell application \"\(app)\" to return (name of current track) & \" — \" & (artist of current track)")
+            let trackDesc = (info.ok && !info.out.isEmpty) ? "'\(info.out)'" : "musik"
+            return AgentActionOutcome(ok: true, message: "Memutar \(trackDesc) di \(app), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+
+        case "pause", "stop":
+            guard let app = ensureMediaApp(preferredApp) else {
+                return AgentActionOutcome(ok: false, message: "Tidak ada pemutar media aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let res = runAppleScript("tell application \"\(app)\" to pause")
+            if res.ok {
+                return AgentActionOutcome(ok: true, message: "\(app) dijeda, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Gagal menjeda \(app) (\(res.err)).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+
+        case "play_pause":
+            guard let app = ensureMediaApp(preferredApp) else {
+                return AgentActionOutcome(ok: false, message: "Spotify/Music tidak ditemukan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let res = runAppleScript("tell application \"\(app)\" to playpause")
+            if res.ok {
+                Thread.sleep(forTimeInterval: 0.15)
+                let st = runAppleScript("tell application \"\(app)\" to get player state").out.lowercased()
+                let info = runAppleScript("tell application \"\(app)\" to return (name of current track) & \" — \" & (artist of current track)")
+                if st.contains("playing") && info.ok && !info.out.isEmpty {
+                    return AgentActionOutcome(ok: true, message: "Memutar '\(info.out)' di \(app), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                }
+                return AgentActionOutcome(ok: true, message: st.contains("paused") ? "\(app) dijeda, Gung." : "Play/pause \(app), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Gagal mengontrol \(app) (\(res.err)). Cek izin Automation.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
+
+        case "now_playing":
+            guard let app = ensureMediaApp(preferredApp) else {
+                return AgentActionOutcome(ok: false, message: "Tidak ada pemutar media aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let info = runAppleScript("tell application \"\(app)\" to return (player state as text) & \"|\" & (name of current track) & \" — \" & (artist of current track)")
+            if info.ok && !info.out.isEmpty {
+                let parts = info.out.split(separator: "|", maxSplits: 1).map(String.init)
+                let stateTxt = parts.first ?? "playing"
+                let trackTxt = parts.count > 1 ? parts[1] : info.out
+                return AgentActionOutcome(ok: true, message: "Di \(app) (\(stateTxt)): **\(trackTxt)**.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            return AgentActionOutcome(ok: false, message: "Belum ada lagu aktif di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+
         case "next":
-            if let app = app {
-                _ = runAppleScript("tell application \"\(app)\" to next track")
-                return AgentActionOutcome(ok: true, message: "Lanjut ke track berikutnya di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            if let app = ensureMediaApp(preferredApp) {
+                let res = runAppleScript("tell application \"\(app)\" to next track")
+                if res.ok {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    let info = runAppleScript("tell application \"\(app)\" to return (name of current track) & \" — \" & (artist of current track)")
+                    let detail = (info.ok && !info.out.isEmpty) ? ": '\(info.out)'" : ""
+                    return AgentActionOutcome(ok: true, message: "Lanjut ke track berikutnya di \(app)\(detail).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                }
+                return AgentActionOutcome(ok: false, message: "Gagal skip lagu (\(res.err)).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
             }
         case "prev":
-            if let app = app {
-                _ = runAppleScript("tell application \"\(app)\" to previous track")
-                return AgentActionOutcome(ok: true, message: "Kembali ke track sebelumnya di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            if let app = ensureMediaApp(preferredApp) {
+                let res = runAppleScript("tell application \"\(app)\" to previous track")
+                if res.ok {
+                    return AgentActionOutcome(ok: true, message: "Kembali ke track sebelumnya di \(app).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+                }
+                return AgentActionOutcome(ok: false, message: "Gagal kembali ke lagu sebelumnya (\(res.err)).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
             }
         case "vol_up":
             _ = runAppleScript("set volume output volume (min(100, (output volume of (get volume settings)) + 12))")
@@ -1061,6 +1241,178 @@ final class AgentControlEngine {
             break
         }
         return AgentActionOutcome(ok: false, message: "Tidak ada pemutar media aktif.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+    }
+
+    // MARK: - 5. Native Keyboard Typing & Key Press (CGEvent Unicode — Zero Clipboard Clobber, Password Field Guard!)
+    private static func focusTargetAppForTyping(_ targetAppName: String?) -> String? {
+        if let raw = targetAppName, !raw.isEmpty {
+            let resolved = resolveAppName(raw)
+            let opened = openApp(resolved)
+            if opened.ok {
+                Thread.sleep(forTimeInterval: 0.25)
+                return resolved
+            }
+        }
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == myPid {
+            if let prev = getLastExternalApp() {
+                DispatchQueue.main.async { prev.activate() }
+                Thread.sleep(forTimeInterval: 0.20)
+                return prev.localizedName
+            }
+            if let fallback = NSWorkspace.shared.runningApplications.first(where: {
+                $0.activationPolicy == .regular && $0.processIdentifier != myPid && !$0.isHidden
+            }) {
+                DispatchQueue.main.async { fallback.activate() }
+                Thread.sleep(forTimeInterval: 0.20)
+                return fallback.localizedName
+            }
+        }
+        return NSWorkspace.shared.frontmostApplication?.localizedName
+    }
+
+    private static func isFocusedElementSecurePasswordField() -> Bool {
+        let sys = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let el = focusedRef else { return false }
+        var subroleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+           let sub = subroleRef as? String, sub == "AXSecureTextField" {
+            return true
+        }
+        return false
+    }
+
+    private static func postVirtualKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else { return }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        usleep(12_000)
+        up.post(tap: .cghidEventTap)
+    }
+
+    private static func typeText(_ rawText: String, targetAppName: String?, submit: Bool) -> AgentActionOutcome {
+        guard !rawText.isEmpty else {
+            return AgentActionOutcome(ok: false, message: "Teks yang mau diketik masih kosong, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        guard AXIsProcessTrusted() else {
+            return AgentActionOutcome(
+                ok: false,
+                message: "Butuh izin Accessibility supaya aku bisa mengetik ke aplikasi di Mac kamu, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+        let appLabel = focusTargetAppForTyping(targetAppName) ?? "aplikasi aktif"
+        if isFocusedElementSecurePasswordField() {
+            return AgentActionOutcome(
+                ok: false,
+                message: "Privacy Guard: aku tidak boleh mengetik otomatis ke kolom password, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+        guard let src = CGEventSource(stateID: .hidSystemState) else {
+            return AgentActionOutcome(ok: false, message: "Gagal membuat keyboard event source.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        // Send full Unicode text cleanly in chunks without overwriting Gung's clipboard!
+        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        for (lineIdx, line) in lines.enumerated() {
+            let utf16 = Array(line.utf16)
+            var idx = 0
+            while idx < utf16.count {
+                let end = min(utf16.count, idx + 16)
+                var chunk = Array(utf16[idx..<end])
+                if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+                   let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+                    down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                    up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                    down.post(tap: .cghidEventTap)
+                    up.post(tap: .cghidEventTap)
+                }
+                usleep(14_000)
+                idx = end
+            }
+            if lineIdx < lines.count - 1 {
+                postVirtualKey(CGKeyCode(kVK_Return))
+                usleep(18_000)
+            }
+        }
+        if submit {
+            usleep(25_000)
+            postVirtualKey(CGKeyCode(kVK_Return))
+        }
+        let preview = rawText.count > 44 ? String(rawText.prefix(44)) + "…" : rawText
+        return AgentActionOutcome(
+            ok: true,
+            message: "Sudah diketik di \(appLabel): \"\(preview)\"\(submit ? " (+ Enter)" : "").",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        )
+    }
+
+    private static let keyCodeTable: [String: CGKeyCode] = [
+        "enter": CGKeyCode(kVK_Return), "return": CGKeyCode(kVK_Return),
+        "tab": CGKeyCode(kVK_Tab), "space": CGKeyCode(kVK_Space),
+        "escape": CGKeyCode(kVK_Escape), "esc": CGKeyCode(kVK_Escape),
+        "backspace": CGKeyCode(kVK_Delete), "delete": CGKeyCode(kVK_Delete),
+        "up": CGKeyCode(kVK_UpArrow), "down": CGKeyCode(kVK_DownArrow),
+        "left": CGKeyCode(kVK_LeftArrow), "right": CGKeyCode(kVK_RightArrow),
+        "a": CGKeyCode(kVK_ANSI_A), "b": CGKeyCode(kVK_ANSI_B), "c": CGKeyCode(kVK_ANSI_C),
+        "d": CGKeyCode(kVK_ANSI_D), "e": CGKeyCode(kVK_ANSI_E), "f": CGKeyCode(kVK_ANSI_F),
+        "g": CGKeyCode(kVK_ANSI_G), "h": CGKeyCode(kVK_ANSI_H), "i": CGKeyCode(kVK_ANSI_I),
+        "j": CGKeyCode(kVK_ANSI_J), "k": CGKeyCode(kVK_ANSI_K), "l": CGKeyCode(kVK_ANSI_L),
+        "m": CGKeyCode(kVK_ANSI_M), "n": CGKeyCode(kVK_ANSI_N), "o": CGKeyCode(kVK_ANSI_O),
+        "p": CGKeyCode(kVK_ANSI_P), "q": CGKeyCode(kVK_ANSI_Q), "r": CGKeyCode(kVK_ANSI_R),
+        "s": CGKeyCode(kVK_ANSI_S), "t": CGKeyCode(kVK_ANSI_T), "u": CGKeyCode(kVK_ANSI_U),
+        "v": CGKeyCode(kVK_ANSI_V), "w": CGKeyCode(kVK_ANSI_W), "x": CGKeyCode(kVK_ANSI_X),
+        "y": CGKeyCode(kVK_ANSI_Y), "z": CGKeyCode(kVK_ANSI_Z),
+        "0": CGKeyCode(kVK_ANSI_0), "1": CGKeyCode(kVK_ANSI_1), "2": CGKeyCode(kVK_ANSI_2),
+        "3": CGKeyCode(kVK_ANSI_3), "4": CGKeyCode(kVK_ANSI_4), "5": CGKeyCode(kVK_ANSI_5),
+        "6": CGKeyCode(kVK_ANSI_6), "7": CGKeyCode(kVK_ANSI_7), "8": CGKeyCode(kVK_ANSI_8),
+        "9": CGKeyCode(kVK_ANSI_9)
+    ]
+
+    private static func pressKey(_ rawKey: String, modifiers: String, targetAppName: String?) -> AgentActionOutcome {
+        guard AXIsProcessTrusted() else {
+            return AgentActionOutcome(
+                ok: false,
+                message: "Butuh izin Accessibility supaya aku bisa menekan tombol keyboard, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+        let k = rawKey.lowercased()
+        guard let code = keyCodeTable[k] else {
+            return AgentActionOutcome(ok: false, message: "Tombol '\(rawKey)' belum dikenali.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        let mLow = modifiers.lowercased()
+        var flags: CGEventFlags = []
+        if mLow.contains("cmd") || mLow.contains("command") { flags.insert(.maskCommand) }
+        if mLow.contains("shift") { flags.insert(.maskShift) }
+        if mLow.contains("opt") || mLow.contains("alt") { flags.insert(.maskAlternate) }
+        if mLow.contains("ctrl") || mLow.contains("control") { flags.insert(.maskControl) }
+
+        // Block dangerous system force-quit shortcut
+        if flags.contains(.maskCommand) && flags.contains(.maskAlternate) && code == CGKeyCode(kVK_Escape) {
+            return AgentActionOutcome(ok: false, message: "Shortcut sistem ini diblokir oleh Safety Guard.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "policy", petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        let appLabel = focusTargetAppForTyping(targetAppName) ?? "aplikasi aktif"
+        postVirtualKey(code, flags: flags)
+        let desc = modifiers.isEmpty ? rawKey : "\(modifiers)+\(rawKey)"
+        return AgentActionOutcome(
+            ok: true,
+            message: "Tombol \(desc) ditekan di \(appLabel), Gung.",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        )
     }
 }
 

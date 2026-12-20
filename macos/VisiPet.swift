@@ -31,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var clickThroughItem: NSMenuItem!
     private var snoozeItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var openChatMenuItem: NSMenuItem?
+    private var voiceCmdMenuItem: NSMenuItem?
     private var studyStatusMenuItem: NSMenuItem!
 
     private var httpLock = NSLock()
@@ -40,8 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var userPetSize: CGFloat = 180
     private var petSize: CGFloat = 180
     private var hasActiveStudyBar = false
-    private var hasThinkingBar = false
-    private var hasBottomHud: Bool { hasActiveStudyBar || hasThinkingBar }
+    private var hasBottomHud: Bool { hasActiveStudyBar }
     private var isGlassOpen = false
     private var isSnoozed = false
     private var isDragging = false
@@ -56,10 +57,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var activeProvider: String = "antigravity-cli"
     private var activeModel: String = CliBridge.defaultAntigravityModel
     private var httpListener: NWListener?
+    private var hotKeyHandlerInstalled = false
     private var hotKeyRef: EventHotKeyRef?
+    private var legacyChatHotKeyRef: EventHotKeyRef?
     private var voiceHotKeyRef: EventHotKeyRef?
+    private var legacyVoiceHotKeyRef: EventHotKeyRef?
     private var focusHotKeyRef: EventHotKeyRef?
+    private var fnEventTap: CFMachPort?
+    private var fnRunLoopSource: CFRunLoopSource?
+    private var rightOptGlobalMonitor: Any?
+    private var rightOptLocalMonitor: Any?
+    private var rightOptDown = false
+    private var rightOptOtherKey = false
+    private var lastRightOptTapAt: TimeInterval = 0
+    private var voiceHotkeyPreset: String = "ctrl_opt_space"
+    private var chatHotkeyPreset: String = "ctrl_opt_tab"
     private var appResignObserver: NSObjectProtocol?
+    private var workspaceActivateObserver: NSObjectProtocol?
     private let serverPort: UInt16 = 4789
 
     private struct SyncedVoicePrefs {
@@ -99,6 +113,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         wireStudyEngine()
         wireAgentEngine()
         registerGlobalHotkey()
+        // Track the last active external macOS app (0% CPU observer!) so type_text & press_key always land in Gung's real app!
+        workspaceActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+               app.activationPolicy == .regular {
+                AgentControlEngine.recordLastExternalApp(app)
+            }
+        }
         // Auto-hide GlassPanel cleanly like a native macOS popover when clicking another app!
         appResignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -122,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func applicationWillTerminate(_ notification: Notification) {
         if let obs = appResignObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = workspaceActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
         gazeTimer?.invalidate()
         idleSweepTimer?.invalidate()
         stillThinkingTimer?.invalidate()
@@ -134,54 +161,225 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         CliBridge.stopMlxServer { _ in }
         SystemMetricsBridge.cleanupStaleTempFiles()
         httpListener?.cancel()
-        if let hk = hotKeyRef { UnregisterEventHotKey(hk) }
-        if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk) }
-        if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk) }
+        teardownGlobalHotkeys()
     }
 
-    // Zero-permission global hotkeys:
-    //   Control + Option + V -> Toggle Liquid Glass panel
-    //   Control + Option + M -> Instant Voice Command (listen immediately from any app!)
-    //   Control + Option + F -> Open Focus Studio (Study Blocks, Pomodoro, Alarms, Pillars)
+    // Customizable Zero-Waste Global Hotkeys:
+    //   Default Voice Command: ⌃⌥Space (zero overlap with Cmd/Alt/Fn, works everywhere!) + legacy ⌃⌥M
+    //   Default Open Chat:     ⌃⌥Tab   (zero overlap with Cmd+Tab / Alt+Tab / Fn!)     + legacy ⌃⌥V
+    //   Focus Studio:          ⌃⌥F
+    //   Optional presets:      Fn+Space, Fn+Tab (via on-demand CGEventTap), Right ⌥ ×2 (flags monitor), ⌃⇧Space, ⌥⇧V, ⌥⇧Space
+    private func teardownGlobalHotkeys() {
+        if let hk = hotKeyRef { UnregisterEventHotKey(hk); hotKeyRef = nil }
+        if let lhk = legacyChatHotKeyRef { UnregisterEventHotKey(lhk); legacyChatHotKeyRef = nil }
+        if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk); voiceHotKeyRef = nil }
+        if let lvhk = legacyVoiceHotKeyRef { UnregisterEventHotKey(lvhk); legacyVoiceHotKeyRef = nil }
+        if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk); focusHotKeyRef = nil }
+        if let tap = fnEventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            if let src = fnRunLoopSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            }
+            fnEventTap = nil
+            fnRunLoopSource = nil
+        }
+        if let m = rightOptGlobalMonitor { NSEvent.removeMonitor(m); rightOptGlobalMonitor = nil }
+        if let m = rightOptLocalMonitor { NSEvent.removeMonitor(m); rightOptLocalMonitor = nil }
+    }
+
+    private static func hotkeyLabel(_ preset: String) -> String {
+        switch preset {
+        case "ctrl_opt_space": return "⌃⌥Space"
+        case "ctrl_shift_space": return "⌃⇧Space"
+        case "opt_shift_v": return "⌥⇧V"
+        case "fn_space": return "Fn+Space"
+        case "right_opt_double": return "Right ⌥ ×2"
+        case "ctrl_opt_tab": return "⌃⌥Tab"
+        case "ctrl_opt_v": return "⌃⌥V"
+        case "opt_shift_space": return "⌥⇧Space"
+        case "fn_tab": return "Fn+Tab"
+        default: return preset
+        }
+    }
+
     private func registerGlobalHotkey() {
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, event, _ -> OSStatus in
-                var hkID = EventHotKeyID()
-                GetEventParameter(
-                    event,
-                    EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID),
-                    nil,
-                    MemoryLayout<EventHotKeyID>.size,
-                    nil,
-                    &hkID
-                )
-                DispatchQueue.main.async {
-                    if hkID.id == 2 {
-                        AppDelegate.sharedDelegate?.triggerVoiceHotkey()
-                    } else if hkID.id == 3 {
-                        AppDelegate.sharedDelegate?.triggerFocusHotkey()
-                    } else {
-                        AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
+        if !hotKeyHandlerInstalled {
+            var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                { _, event, _ -> OSStatus in
+                    var hkID = EventHotKeyID()
+                    GetEventParameter(
+                        event,
+                        EventParamName(kEventParamDirectObject),
+                        EventParamType(typeEventHotKeyID),
+                        nil,
+                        MemoryLayout<EventHotKeyID>.size,
+                        nil,
+                        &hkID
+                    )
+                    DispatchQueue.main.async {
+                        if hkID.id == 2 || hkID.id == 4 {
+                            AppDelegate.sharedDelegate?.triggerVoiceHotkey()
+                        } else if hkID.id == 3 {
+                            AppDelegate.sharedDelegate?.triggerFocusHotkey()
+                        } else {
+                            AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
+                        }
+                    }
+                    return noErr
+                },
+                1,
+                &eventType,
+                nil,
+                nil
+            )
+            hotKeyHandlerInstalled = true
+        }
+        applyHotkeyPresets(voicePreset: voiceHotkeyPreset, chatPreset: chatHotkeyPreset)
+    }
+
+    @discardableResult
+    private func applyHotkeyPresets(voicePreset: String, chatPreset: String) -> [String: Any] {
+        teardownGlobalHotkeys()
+        voiceHotkeyPreset = voicePreset
+        chatHotkeyPreset = chatPreset
+
+        let sig = OSType(0x56495349)
+
+        // 1. Open/Toggle Chat Hotkey (id 1 = primary, id 5 = legacy ⌃⌥V if not duplicate)
+        switch chatPreset {
+        case "ctrl_opt_v":
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+        case "opt_shift_space":
+            RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey | shiftKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
+        case "fn_tab":
+            // Keep ⌃⌥V as zero-permission backup while Fn+Tab runs via CGEventTap
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
+        default: // "ctrl_opt_tab"
+            RegisterEventHotKey(UInt32(kVK_Tab), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
+        }
+
+        // 2. Voice Command Hotkey (id 2 = primary, id 4 = legacy ⌃⌥M)
+        switch voicePreset {
+        case "ctrl_shift_space":
+            RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
+        case "opt_shift_v":
+            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(optionKey | shiftKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
+        case "fn_space", "right_opt_double":
+            break
+        default: // "ctrl_opt_space"
+            RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
+        }
+        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
+
+        // 3. Focus Studio Hotkey (id 3 = ⌃⌥F)
+        RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 3), GetApplicationEventTarget(), 0, &focusHotKeyRef)
+
+        // 4. On-Demand Fn+Space / Fn+Tab CGEventTap (0% overhead unless actually chosen!)
+        var fnTapActive = true
+        if voicePreset == "fn_space" || chatPreset == "fn_tab" {
+            fnTapActive = installFnChordEventTap()
+        }
+
+        // 5. On-Demand Double-Tap Right Option (⌥ ×2) flagsChanged monitor (works without Accessibility!)
+        if voicePreset == "right_opt_double" {
+            installRightOptionDoubleTapMonitor()
+        }
+
+        // Update Menu Bar titles cleanly
+        let cLbl = Self.hotkeyLabel(chatPreset)
+        let vLbl = Self.hotkeyLabel(voicePreset)
+        openChatMenuItem?.title = "Open Chat (\(cLbl))"
+        voiceCmdMenuItem?.title = "Voice Command (\(vLbl))"
+        statusItem?.button?.toolTip = "VisiPet · Chat \(cLbl) · Voice \(vLbl)"
+
+        return [
+            "ok": true,
+            "voiceHotkey": voicePreset,
+            "chatHotkey": chatPreset,
+            "fnNeedsAccessibility": (voicePreset == "fn_space" || chatPreset == "fn_tab") && !fnTapActive
+        ]
+    }
+
+    private func installFnChordEventTap() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let callback: CGEventTapCallBack = { _, type, event, _ in
+            guard let app = AppDelegate.sharedDelegate else { return Unmanaged.passUnretained(event) }
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = app.fnEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            if type == .keyDown {
+                let flags = event.flags
+                let isFn = flags.contains(.maskSecondaryFn)
+                let noExtraMods = !flags.contains(.maskCommand) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate)
+                if isFn && noExtraMods {
+                    let code = event.getIntegerValueField(.keyboardEventKeycode)
+                    if code == Int64(kVK_Space) && app.voiceHotkeyPreset == "fn_space" {
+                        DispatchQueue.main.async { app.triggerVoiceHotkey() }
+                        return nil
+                    }
+                    if code == Int64(kVK_Tab) && app.chatHotkeyPreset == "fn_tab" {
+                        DispatchQueue.main.async { app.toggleGlassFromHotkey() }
+                        return nil
                     }
                 }
-                return noErr
-            },
-            1,
-            &eventType,
-            nil,
-            nil
-        )
-        let toggleID = EventHotKeyID(signature: OSType(0x56495349), id: 1)
-        RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), toggleID, GetApplicationEventTarget(), 0, &hotKeyRef)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        ) else {
+            return false
+        }
+        let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        fnEventTap = tap
+        fnRunLoopSource = src
+        return true
+    }
 
-        let voiceID = EventHotKeyID(signature: OSType(0x56495349), id: 2)
-        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), voiceID, GetApplicationEventTarget(), 0, &voiceHotKeyRef)
-
-        let focusID = EventHotKeyID(signature: OSType(0x56495349), id: 3)
-        RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), focusID, GetApplicationEventTarget(), 0, &focusHotKeyRef)
+    private func installRightOptionDoubleTapMonitor() {
+        let handleFlags: (NSEvent) -> Void = { [weak self] ev in
+            guard let self = self else { return }
+            if ev.type == .keyDown {
+                self.rightOptOtherKey = true
+                return
+            }
+            guard ev.keyCode == UInt16(kVK_RightOption) else { return }
+            let optPressed = ev.modifierFlags.contains(.option)
+            let otherMods = ev.modifierFlags.intersection([.command, .control, .shift]).isEmpty == false
+            if optPressed && !otherMods {
+                self.rightOptDown = true
+                self.rightOptOtherKey = false
+            } else if !optPressed && self.rightOptDown {
+                self.rightOptDown = false
+                if !self.rightOptOtherKey {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - self.lastRightOptTapAt <= 0.38 {
+                        self.lastRightOptTapAt = 0
+                        DispatchQueue.main.async { self.triggerVoiceHotkey() }
+                    } else {
+                        self.lastRightOptTapAt = now
+                    }
+                }
+            }
+        }
+        rightOptGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: handleFlags)
+        rightOptLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { ev in
+            handleFlags(ev)
+            return ev
+        }
     }
 
     private func toggleGlassFromHotkey() {
@@ -305,18 +503,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func petWindowSize() -> NSSize {
         // Exact 1:1 match with pet.css padding:
-        //   Idle: 36px crown headroom + 10px bottom, 14px left/right -> ZERO face cropping!
-        //   Bottom HUD Active (Timer OR Thinking Loading Bar): adds +38px bottom dock clearance & min width 182px!
+        //   Idle (and Thinking — thinking pill lives cleanly ON TOP of Visi's head!): 38px crown + 10px bottom, 14px sides!
+        //   Active Focus Timer only: adds +38px bottom dock clearance & min width 182px!
         if hasBottomHud {
-            return NSSize(width: max(petSize + 28, 182), height: petSize + 84)
+            return NSSize(width: max(petSize + 28, 182), height: petSize + 86)
         }
-        return NSSize(width: petSize + 28, height: petSize + 46)
+        return NSSize(width: petSize + 28, height: petSize + 48)
     }
 
-    private func syncPetFrameForBottomHud(studyActive: Bool? = nil, thinkingActive: Bool? = nil) {
+    private func syncPetFrameForBottomHud(studyActive: Bool? = nil) {
         let prev = hasBottomHud
         if let s = studyActive { hasActiveStudyBar = s }
-        if let t = thinkingActive { hasThinkingBar = t }
         guard hasBottomHud != prev else { return }
         let old = petPanel.frame
         let nextSize = petWindowSize()
@@ -571,7 +768,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 fx: fx,
                 volume: voicePrefs.volume
             )
-        } else if (eng == "piper" && local["piper"] == true && voicePrefs.language.lowercased().hasPrefix("id")) || (eng == "omnivoice" && local["omnivoice"] == true) {
+        } else if (eng == "piper" && local["piper"] == true && voicePrefs.language.lowercased().hasPrefix("id")) ||
+                  (eng == "pocket" && local["pocket"] == true && !voicePrefs.language.lowercased().hasPrefix("id")) ||
+                  (eng == "turbo" && local["turbo"] == true && !voicePrefs.language.lowercased().hasPrefix("id")) ||
+                  (eng == "omnivoice" && local["omnivoice"] == true) {
             voiceEngine.speakLocalNeural(
                 engineName: eng,
                 text: trimmed,
@@ -896,18 +1096,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         case "visiCmd":
             if let cmd = body["cmd"] as? [String: Any] {
-                if let tb = cmd["thinkingBar"] as? String {
-                    syncPetFrameForBottomHud(thinkingActive: !tb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else if cmd["thinkingBar"] is NSNull {
-                    syncPetFrameForBottomHud(thinkingActive: false)
-                } else if let act = cmd["activity"] as? String {
-                    if act == "thinking" {
-                        syncPetFrameForBottomHud(thinkingActive: true)
-                    } else if act == "idle" || act == "speaking" {
-                        syncPetFrameForBottomHud(thinkingActive: false)
-                    }
-                }
                 sendPetCommand(cmd)
+            }
+        case "setHotkeys":
+            let vPreset = (body["voiceHotkey"] as? String) ?? voiceHotkeyPreset
+            let cPreset = (body["chatHotkey"] as? String) ?? chatHotkeyPreset
+            let res = applyHotkeyPresets(voicePreset: vPreset, chatPreset: cPreset)
+            if let id = body["id"] as? String {
+                resolveProxy(on: senderWebView, id: id, payload: res)
             }
         case "petState":
             if isGlassOpen {
@@ -1345,7 +1541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             // Zero-Waste Voice: if BOTH autoSpeak & agentVoiceCues are OFF, immediately release CoreAudio + Python TTS (0 MB / 0% CPU)!
             if !voicePrefs.autoSpeak && !voicePrefs.agentVoiceCues {
                 voiceEngine.powerDownForVoiceOff()
-            } else if (prevEngine == "piper" || prevEngine == "omnivoice") &&
+            } else if (prevEngine == "piper" || prevEngine == "omnivoice" || prevEngine == "pocket" || prevEngine == "turbo") &&
                (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") {
                 voiceEngine.shutdownLocalWorker()
             }
@@ -1460,7 +1656,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let apiKey = (body["apiKey"] as? String) ?? ""
                 let model = (body["model"] as? String) ?? "gpt-4o-mini-tts"
                 voiceEngine.speakOpenAI(text: text, apiKey: apiKey, voice: voice, model: model, fx: fx, volume: vol)
-            } else if (engineName == "piper" && language.lowercased().hasPrefix("id")) || engineName == "omnivoice" {
+            } else if (engineName == "piper" && language.lowercased().hasPrefix("id")) ||
+                      ((engineName == "pocket" || engineName == "turbo") && !language.lowercased().hasPrefix("id")) ||
+                      engineName == "omnivoice" {
                 voiceEngine.speakLocalNeural(
                     engineName: engineName,
                     text: text,
@@ -1804,7 +2002,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         menu = NSMenu()
-        menu.addItem(withTitle: "Open Panel (⌃⌥V)", action: #selector(toggleGlassMenu), keyEquivalent: "")
+        let openChatItem = NSMenuItem(title: "Open Chat (\(Self.hotkeyLabel(chatHotkeyPreset)))", action: #selector(toggleGlassMenu), keyEquivalent: "")
+        openChatMenuItem = openChatItem
+        menu.addItem(openChatItem)
+        let voiceItem = NSMenuItem(title: "Voice Command (\(Self.hotkeyLabel(voiceHotkeyPreset)))", action: #selector(voiceCommandMenu), keyEquivalent: "")
+        voiceCmdMenuItem = voiceItem
+        menu.addItem(voiceItem)
         menu.addItem(withTitle: "Focus Studio (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
         studyStatusMenuItem = NSMenuItem(title: "Study: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
         menu.addItem(studyStatusMenuItem)
@@ -1865,6 +2068,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
+    @objc private func voiceCommandMenu() { triggerVoiceHotkey() }
     @objc private func openFocusMenu() { triggerFocusHotkey() }
     @objc private func openUsageMenu() { setGlassOpen(true, tab: "usage") }
     @objc private func startFocusMenu() { startFocusSession(minutes: 25) }
@@ -2041,7 +2245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     let refText = (obj["refText"] as? String) ?? ""
                     let vol = (obj["volume"] as? Double).map { Float(max(0.25, min(2.5, $0))) } ?? voicePrefs.volume
                     DispatchQueue.main.async { [weak self] in
-                        if eng == "piper" || eng == "omnivoice" {
+                        if eng == "piper" || eng == "omnivoice" || eng == "pocket" || eng == "turbo" {
                             self?.voiceEngine.speakLocalNeural(
                                 engineName: eng,
                                 text: speakText,
