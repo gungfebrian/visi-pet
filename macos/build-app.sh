@@ -45,6 +45,9 @@ swiftc -O \
 echo "3/4 Updating $APP IN-PLACE (preserves macOS TCC permissions — never reinstalls)..."
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
+if [ -f "$ROOT/macos/AppIcon.icns" ]; then
+  cp "$ROOT/macos/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 rsync -a --delete "$ROOT/dist-pet/" "$APP/Contents/Resources/web/"
 cp "$ROOT/voice/local_tts_worker.py" "$APP/Contents/Resources/local_tts_worker.py"
 # Replace binary atomically inside existing bundle
@@ -80,7 +83,8 @@ else
   codesign --force --deep --sign - --identifier local.visi.pet "$APP" >/dev/null 2>&1 || true
 fi
 
-# Refresh LaunchServices metadata for the single canonical /Applications/VisiPet.app
+# Refresh LaunchServices & Finder/Spotlight icon cache for the single canonical /Applications/VisiPet.app
+touch "$APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
 
 echo "Done! Updated in-place at $APP"

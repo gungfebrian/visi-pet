@@ -159,6 +159,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private static var pocketCacheDir: String { hfHubDir + "/models--mlx-community--pocket-tts/snapshots" }
     private static var turboCacheDir: String { hfHubDir + "/models--mlx-community--chatterbox-turbo-8bit/snapshots" }
     private static var qwen3AsrCacheDir: String { hfHubDir + "/models--mlx-community--Qwen3-ASR-0.6B-4bit/snapshots" }
+    private static var whisperTurboCacheDir: String { hfHubDir + "/models--mlx-community--whisper-large-v3-turbo-q4/snapshots" }
 
     private static func hasNonEmptyDir(_ path: String) -> Bool {
         guard let items = try? FileManager.default.contentsOfDirectory(atPath: path) else { return false }
@@ -173,7 +174,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             "omnivoice": hasPy && fm.fileExists(atPath: omnivoiceModelPath),
             "pocket": hasPy && hasNonEmptyDir(pocketCacheDir),
             "turbo": hasPy && hasNonEmptyDir(turboCacheDir),
-            "qwen3Asr": hasPy && hasNonEmptyDir(qwen3AsrCacheDir)
+            "qwen3Asr": hasPy && hasNonEmptyDir(qwen3AsrCacheDir),
+            "whisperTurbo": hasPy && hasNonEmptyDir(whisperTurboCacheDir)
         ]
     }
 
@@ -1027,7 +1029,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }.resume()
     }
 
-    // MARK: - Dedicated STT Input (Apple Native 0 MB OR Qwen3-ASR 0.6B 4-bit Offline Auto ID+EN!)
+    // MARK: - Dedicated STT Input (Apple 0 MB · Qwen3-ASR 0.6B Auto ID+EN · Whisper Large-v3-Turbo Q4!)
     func startListening(locale: String, sttEngine: String = "apple") {
         if isSpeakingFlag { stopSpeaking() }
         // Pressing voice again while already listening MUST send the captured speech, NEVER retry/restart!
@@ -1037,11 +1039,21 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
         isStartingListen = true
 
-        let wantQwen = (sttEngine == "qwen3-asr") && (Self.localVoiceAvailability()["qwen3Asr"] == true)
-        sttActiveEngine = wantQwen ? "qwen3-asr" : "apple"
+        let avail = Self.localVoiceAvailability()
+        let useOfflineMlx: Bool
+        if sttEngine == "qwen3-asr" && avail["qwen3Asr"] == true {
+            sttActiveEngine = "qwen3-asr"
+            useOfflineMlx = true
+        } else if sttEngine == "whisper-turbo" && avail["whisperTurbo"] == true {
+            sttActiveEngine = "whisper-turbo"
+            useOfflineMlx = true
+        } else {
+            sttActiveEngine = "apple"
+            useOfflineMlx = false
+        }
 
-        if wantQwen {
-            // 100% offline MLX Qwen3-ASR needs ONLY Microphone access (never hits Apple Speech server!)
+        if useOfflineMlx {
+            // 100% offline MLX STT needs ONLY Microphone access (never hits Apple Speech server!)
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] micGranted in
                 DispatchQueue.main.async {
                     guard let self = self, self.isStartingListen else { return }
@@ -1050,7 +1062,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                         self.onSttEvent?(["listening": false, "permission": "microphone", "error": "Izin Mikrofon dibutuhkan untuk perintah suara."])
                         return
                     }
-                    self.beginQwen3Recording(locale: locale)
+                    self.beginOfflineMlxRecording(locale: locale)
                 }
             }
             return
@@ -1079,7 +1091,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func beginQwen3Recording(locale: String) {
+    private func beginOfflineMlxRecording(locale: String) {
         guard isStartingListen else { return }
         sttActiveLocale = locale
 
@@ -1170,7 +1182,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         sttSilenceTimer = nil
         sttFlushTimer?.invalidate()
         sttFlushTimer = nil
-        onSttEvent?(["listening": true, "text": "Qwen3 Auto (ID+EN)...", "isFinal": false])
+        let liveCaption = sttActiveEngine == "whisper-turbo" ? "Whisper Turbo (Offline)..." : "Qwen3 Auto (ID+EN)..."
+        onSttEvent?(["listening": true, "text": liveCaption, "isFinal": false])
     }
 
     private static func writeWav16kMono(samples: [Int16], to url: URL) -> Bool {
@@ -1220,19 +1233,20 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
 
-        // Ignore ultra-short accidental taps (<0.28s)
-        guard captured.count >= 4500 else {
+        // Ignore ultra-short accidental taps (<0.28s) or pure silence (prevents Whisper silence hallucinations!)
+        guard captured.count >= 4500 && qwenDetectedSpeech else {
             sttSubmitted = true
             onSttEvent?(["listening": false])
             return
         }
 
+        let activeSttModel = sttActiveEngine
         sttSubmitted = true
         onSttEvent?(["listening": false, "transcribing": true])
 
         let wavURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-stt-\(UUID().uuidString).wav")
         guard Self.writeWav16kMono(samples: captured, to: wavURL) else {
-            onSttEvent?(["listening": false, "error": "Gagal menyimpan audio untuk Qwen3-ASR."])
+            onSttEvent?(["listening": false, "error": "Gagal menyimpan audio untuk transkripsi lokal."])
             return
         }
 
@@ -1249,7 +1263,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
                 try? FileManager.default.removeItem(at: wavURL)
                 DispatchQueue.main.async {
-                    self.onSttEvent?(["listening": false, "error": "Worker Qwen3-ASR tidak tersedia."])
+                    self.onSttEvent?(["listening": false, "error": "Worker STT lokal tidak tersedia."])
                 }
                 return
             }
@@ -1262,14 +1276,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                     if ok && !clean.isEmpty {
                         self.onSttEvent?(["listening": false, "text": clean, "isFinal": true])
                     } else if !ok, let err = err, !err.isEmpty {
-                        self.onSttEvent?(["listening": false, "error": "Qwen3-ASR error: \(err)"])
+                        self.onSttEvent?(["listening": false, "error": "\(activeSttModel) error: \(err)"])
                     } else {
                         self.onSttEvent?(["listening": false])
                     }
                 }
             }
 
-            let req: [String: Any] = ["id": reqId, "op": "transcribe", "audio": wavURL.path]
+            let req: [String: Any] = ["id": reqId, "op": "transcribe", "audio": wavURL.path, "sttModel": activeSttModel]
             if let data = try? JSONSerialization.data(withJSONObject: req),
                var line = String(data: data, encoding: .utf8) {
                 line.append("\n")
@@ -1625,7 +1639,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func finalizeAndStopListening(flushTail: Bool) {
-        if sttActiveEngine == "qwen3-asr" {
+        if sttActiveEngine == "qwen3-asr" || sttActiveEngine == "whisper-turbo" {
             finalizeQwen3Recording(cancelled: false)
             return
         }
@@ -1665,7 +1679,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     // Discards partial transcript without submitting (` backtick / Cancel button / Esc)
     func cancelListening() {
         if !isListeningActive && recognitionTask == nil && micEngine == nil { return }
-        if sttActiveEngine == "qwen3-asr" {
+        if sttActiveEngine == "qwen3-asr" || sttActiveEngine == "whisper-turbo" {
             finalizeQwen3Recording(cancelled: true)
             return
         }

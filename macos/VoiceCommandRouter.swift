@@ -110,7 +110,7 @@ enum VoiceCommandRouter {
             .replacingOccurrences(of: #"^(?:hey\s+visi|visi|tolong|coba|please|can\s+you|bisa\s+tolong|bisa)\s*,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cmdLow = cmdTrim.lowercased()
-        let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah ") || cmdLow.hasPrefix("pindahkan ") || cmdLow.hasPrefix("pindahin ") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ")
+        let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ")
         let mentionsDisplay = cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") || cmdLow.contains("mi monitor") || cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary screen") || cmdLow.contains("primary display") || cmdLow.contains("display 1") || cmdLow.contains("display 2") || cmdLow.contains("monitor 1") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 1") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("next display") || cmdLow.contains("other display") || cmdLow.contains("layar sebelah") || cmdLow.contains("monitor sebelah") || cmdLow.contains("display sebelah") || cmdLow.contains("layar kiri") || cmdLow.contains("layar kanan")
         let isPetSelfMove = cmdLow.hasPrefix("move to ") || cmdLow.hasPrefix("pindah ke ") || cmdLow.hasPrefix("geser ke ") || cmdLow.hasPrefix("teleport")
         if (cmdLow.contains("jendela") || cmdLow.contains("window") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || (isMoveVerb && mentionsDisplay && !isPetSelfMove)) {
@@ -139,7 +139,7 @@ enum VoiceCommandRouter {
             // Extract optional target app name (e.g. "pindahin spotify ke sini" or "move spotify here")
             var extractedApp = ""
             let appPatterns = [
-                #"^(?:move|pindahkan|pindahin|pindah|geser|bawa|tarik|tile|snap)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28}?)\s+(?:to|ke|kesini|on|di|here)\b"#,
+                #"^(?:move|pindah[a-z]*|geser|bawa|tarik|tile|snap)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28}?)\s+(?:to|ke|kesini|on|di|here)\b"#,
             ]
             for pat in appPatterns {
                 if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),

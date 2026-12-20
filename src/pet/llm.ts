@@ -14,7 +14,7 @@ export type Provider =
   | "local";
 
 export type VoiceEngineType = "piper" | "pocket" | "turbo" | "omnivoice" | "apple" | "openai";
-export type SttEngineType = "apple" | "qwen3-asr";
+export type SttEngineType = "apple" | "qwen3-asr" | "whisper-turbo";
 export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type HarnessPermissionMode = "restricted" | "ask" | "full";

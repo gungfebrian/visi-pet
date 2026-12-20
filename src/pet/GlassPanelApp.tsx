@@ -106,7 +106,7 @@ type PetSnapshot = {
 
 type SystemInfo = {
   clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
-  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean; qwen3Asr?: boolean };
+  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean; qwen3Asr?: boolean; whisperTurbo?: boolean };
   hooksInstalled: boolean;
   launchAtLogin: boolean;
   liquidGlass: boolean;
@@ -3294,11 +3294,12 @@ export function GlassPanelApp() {
 
                     <div className="field">
                       <label>Speech Input (STT · Voice Command)</label>
-                      <div className="seg-mini cols-2">
+                      <div className="seg-mini cols-3">
                         {(
                           [
-                            ["apple", "Apple (0 MB)", true, "Instant native macOS speech (EN offline · ID Apple server)"],
-                            ["qwen3-asr", "Qwen3-ASR (Auto ID+EN)", Boolean(sysInfo.localVoices?.qwen3Asr), "100% offline M5 MLX · auto-detects Indonesian + English code-switching (0 MB idle!)"],
+                            ["apple", "Apple", true, "0 MB RAM · live captions (EN offline · ID via Apple server)"],
+                            ["qwen3-asr", "Qwen3-ASR", Boolean(sysInfo.localVoices?.qwen3Asr), "100% Offline MLX · best Indo+EN code-switching (~320ms, 0 MB idle)"],
+                            ["whisper-turbo", "Whisper", Boolean(sysInfo.localVoices?.whisperTurbo), "100% Offline OpenAI Whisper Large-v3-Turbo Q4 · strong on long/noisy audio (0 MB idle)"],
                           ] as [SttEngineType, string, boolean, string][]
                         ).map(([eng, label, capable, tip]) => (
                           <button
@@ -3315,8 +3316,10 @@ export function GlassPanelApp() {
                       </div>
                       <span className="well-meta">
                         {settings.sttEngine === "qwen3-asr"
-                          ? "Qwen3-ASR 0.6B 4-bit · 100% offline · Auto-detect Indo + Inggris · auto-sleep 0 MB saat idle"
-                          : "Apple Native · 0 MB RAM · pakai pilihan bahasa ID / EN di bawah"}
+                          ? "Qwen3-ASR 0.6B (OSS · Offline) · paling jago campur Indo+Inggris & cepat (~320ms), auto-sleep 0 MB"
+                          : settings.sttEngine === "whisper-turbo"
+                            ? "Whisper Large-v3-Turbo Q4 (OpenAI OSS · Offline) · paling tahan noise & kalimat panjang, auto-sleep 0 MB"
+                            : "Apple Native · paling ringan (0 MB RAM) + live caption real-time, tapi harus pilih ID atau EN"}
                       </span>
                     </div>
 
@@ -4361,7 +4364,7 @@ export function GlassPanelApp() {
                     </div>
                     {(!sysInfo.permissions?.accessibility || !sysInfo.permissions?.screen) && (
                       <span className="well-meta">
-                        Jika toggle Accessibility / Screen Recording di Mac sudah ON tapi masih Needs access, matikan lalu nyalakan lagi 1× (build ini sudah tersign permanen).
+                        Jika VisiPet sudah ON di Accessibility / Screen Recording tapi masih Needs access: klik VisiPet lalu klik tombol − (hapus entry lama), lalu klik + dan pilih /Applications/VisiPet.app (cukup 1×, tidak perlu restart Mac!).
                       </span>
                     )}
                     {(

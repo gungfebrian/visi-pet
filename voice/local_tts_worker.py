@@ -40,10 +40,32 @@ _pocket_state_cache = {}  # (path, mtime) -> cached pocket-tts speaker model_sta
 _turbo_model = None
 _turbo_conds_cache = {}  # (path, mtime) -> cached chatterbox-turbo conditionals
 _qwen3_asr_model = None
+_whisper_stt_model = None
 
 POCKET_REPO = "mlx-community/pocket-tts"
 TURBO_REPO = "mlx-community/chatterbox-turbo-8bit"
 QWEN3_ASR_REPO = "mlx-community/Qwen3-ASR-0.6B-4bit"
+WHISPER_TURBO_REPO = "mlx-community/whisper-large-v3-turbo-q4"
+WHISPER_PROC_REPO = "openai/whisper-large-v3-turbo"
+
+
+def _unload_other_stt_models(keep: str) -> None:
+    """Zero-Waste RAM Guard: never keep two local STT models loaded simultaneously!"""
+    global _qwen3_asr_model, _whisper_stt_model
+    dropped = False
+    if keep != "qwen3-asr" and _qwen3_asr_model is not None:
+        _qwen3_asr_model = None
+        dropped = True
+    if keep != "whisper-turbo" and _whisper_stt_model is not None:
+        _whisper_stt_model = None
+        dropped = True
+    if dropped:
+        gc.collect()
+        try:
+            import mlx.core as mx
+            mx.clear_cache()
+        except Exception:
+            pass
 
 
 def _unload_other_mlx_models(keep: str) -> None:
@@ -394,15 +416,32 @@ def transcribe_qwen3_asr(audio_path: str) -> str:
     global _qwen3_asr_model
     if not audio_path or not Path(audio_path).is_file():
         raise ValueError("Missing audio file for transcription")
+    _unload_other_stt_models("qwen3-asr")
     if _qwen3_asr_model is None:
         from mlx_audio.stt.utils import load_model
         _qwen3_asr_model = load_model(QWEN3_ASR_REPO)
     res = _qwen3_asr_model.generate(audio_path)
     raw = str(getattr(res, "text", res) or "").strip()
-    # Strip any special <|...|> or language prefix markers if emitted
     clean = re.sub(r"<\|[^|>]+\|>", "", raw).strip()
     clean = re.sub(r"^language\s+[A-Za-z]+\s*", "", clean, flags=re.IGNORECASE).strip()
     return clean
+
+
+def transcribe_whisper_turbo(audio_path: str) -> str:
+    """100% offline OpenAI Whisper Large-v3-Turbo Q4 via MLX (auto-detect language, strong on long/noisy audio)."""
+    global _whisper_stt_model
+    if not audio_path or not Path(audio_path).is_file():
+        raise ValueError("Missing audio file for transcription")
+    _unload_other_stt_models("whisper-turbo")
+    if _whisper_stt_model is None:
+        from mlx_audio.stt.utils import load_model
+        from transformers import WhisperProcessor
+        _whisper_stt_model = load_model(WHISPER_TURBO_REPO)
+        if getattr(_whisper_stt_model, "_processor", None) is None:
+            _whisper_stt_model._processor = WhisperProcessor.from_pretrained(WHISPER_PROC_REPO)
+    res = _whisper_stt_model.generate(audio_path)
+    raw = str(getattr(res, "text", res) or "").strip()
+    return re.sub(r"<\|[^|>]+\|>", "", raw).strip()
 
 
 def main() -> None:
@@ -419,7 +458,11 @@ def main() -> None:
             if op == "transcribe":
                 t0 = time.perf_counter()
                 audio_path = str(req.get("audio", "") or "")
-                transcript = transcribe_qwen3_asr(audio_path)
+                stt_model = str(req.get("sttModel", "qwen3-asr") or "qwen3-asr")
+                if stt_model == "whisper-turbo":
+                    transcript = transcribe_whisper_turbo(audio_path)
+                else:
+                    transcript = transcribe_qwen3_asr(audio_path)
                 ms = round((time.perf_counter() - t0) * 1000)
                 emit({"id": req_id, "ok": True, "text": transcript, "ms": ms})
                 continue

@@ -1088,10 +1088,8 @@ enum CliBridge {
                 proc.environment = env
 
                 var outFile: String?
-                var schemaFile: String?
                 defer {
                     if let f = outFile { try? FileManager.default.removeItem(atPath: f) }
-                    if let s = schemaFile { try? FileManager.default.removeItem(atPath: s) }
                 }
 
                 switch cli {
