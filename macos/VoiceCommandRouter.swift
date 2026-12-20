@@ -14,6 +14,7 @@ struct VoiceCommandResult {
     let alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)?
     let openFocus: Bool
     let setPersonaId: String?
+    let setVoiceMuted: Bool?
     let agentAction: AgentActionRequest?
 
     init(
@@ -29,6 +30,7 @@ struct VoiceCommandResult {
         alarmAdd: (label: String, hour: Int, minute: Int, inMinutes: Int?)? = nil,
         openFocus: Bool = false,
         setPersonaId: String? = nil,
+        setVoiceMuted: Bool? = nil,
         agentAction: AgentActionRequest? = nil
     ) {
         self.handled = handled
@@ -43,6 +45,7 @@ struct VoiceCommandResult {
         self.alarmAdd = alarmAdd
         self.openFocus = openFocus
         self.setPersonaId = setPersonaId
+        self.setVoiceMuted = setVoiceMuted
         self.agentAction = agentAction
     }
 }
@@ -231,8 +234,73 @@ enum VoiceCommandRouter {
         if lower.contains("volume down") || lower.contains("turn down volume") || lower.contains("turn down the volume") || lower.contains("turunkan volume") || lower.contains("kecilin suara") || lower.contains("pelanin suara") {
             return VoiceCommandResult(handled: true, reply: "Volume diturunkan.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "vol_down"], reason: "Volume down"))
         }
-        if lower == "mute" || lower == "unmute" || lower == "mute audio" || lower == "bisukan" {
-            return VoiceCommandResult(handled: true, reply: "Toggle mute audio.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "mute"], reason: "Mute audio"))
+
+        // 0E-1. Instant Visi / Companion Voice Mute & Unmute (0 MB RAM when muted!)
+        //   - "mute", "be quiet", "diam", "matikan suara", "shut up", "silent mode", "mute visi/rocky/voice" -> mutes Visi's voice immediately!
+        //   - "unmute", "speak", "nyalakan suara", "voice on", "unmute visi/rocky/voice" -> turns Visi's voice back ON!
+        //   - "mute mac" / "mute system" / "mute audio" -> still toggles macOS system audio!
+        if lower == "mute mac" || lower == "unmute mac" || lower == "mute system" || lower == "unmute system" || lower == "mute audio" || lower == "unmute audio" || lower == "mute computer" || lower == "bisukan mac" {
+            return VoiceCommandResult(handled: true, reply: "Toggle mute audio Mac.", agentAction: AgentActionRequest(type: "media_control", args: ["action": "mute"], reason: "Mute Mac system audio"))
+        }
+        let isUnmuteVisi =
+            lower == "unmute" ||
+            lower == "voice on" ||
+            lower == "unmute voice" ||
+            lower == "unmute yourself" ||
+            lower == "unmute visi" ||
+            lower == "unmute rocky" ||
+            lower == "turn on voice" ||
+            lower == "turn your voice on" ||
+            lower == "speak again" ||
+            lower == "you can talk" ||
+            lower == "talk to me" ||
+            lower == "nyalakan suara" ||
+            lower == "nyalain suara" ||
+            lower == "aktifkan suara" ||
+            lower == "buka suara" ||
+            lower == "suara nyala" ||
+            lower == "suara on" ||
+            lower.hasPrefix("unmute ")
+        if isUnmuteVisi {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Suara aktif lagi, Gung.",
+                visiCmd: ["feeling": "warm", "hold": 2.0, "accent": "soft-nod", "pill": "Voice On", "pillDuration": 1800],
+                setVoiceMuted: false
+            )
+        }
+        let isMuteVisi =
+            lower == "mute" ||
+            lower == "silent" ||
+            lower == "quiet" ||
+            lower == "be quiet" ||
+            lower == "shut up" ||
+            lower == "stop talking" ||
+            lower == "stop speaking" ||
+            lower == "voice off" ||
+            lower == "silent mode" ||
+            lower == "mute voice" ||
+            lower == "mute yourself" ||
+            lower == "mute visi" ||
+            lower == "mute rocky" ||
+            lower == "turn off voice" ||
+            lower == "turn your voice off" ||
+            lower == "diam" ||
+            lower == "diem" ||
+            lower == "bisukan" ||
+            lower == "matikan suara" ||
+            lower == "matiin suara" ||
+            lower == "suara mati" ||
+            lower == "suara off" ||
+            lower == "jangan ngomong" ||
+            lower.hasPrefix("mute ")
+        if isMuteVisi {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Muted, Gung. Tinggal bilang \"unmute\" atau tekan ⌃⌥S kapan pun mau nyalain suara lagi.",
+                visiCmd: ["feeling": "calm", "hold": 1.8, "accent": "soft-nod", "pill": "Muted", "pillDuration": 1800],
+                setVoiceMuted: true
+            )
         }
         // Play specific song/playlist on Spotify OR general "play the music on Spotify" / "putar musik di Spotify"
         if lower.contains("spotify") && (lower.contains("play") || lower.contains("putar") || lower.contains("nyala") || lower.contains("dengar") || lower.contains("resume")) {

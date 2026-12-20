@@ -28,8 +28,8 @@ def build_visi_payload(event):
             "activity": "thinking",
             "feeling": "curious",
             "over": 0.45,
-            "pill": "Thinking...",
-            "thinkingBar": "Thinking...",
+            "pill": None,
+            "thinkingBar": "Loading",
             "pillDuration": 0,
         }
     if name == "PostToolUse":
@@ -50,9 +50,9 @@ def build_visi_payload(event):
             "hookEvent": name,
             "activity": "working",
             "feeling": "curious",
-            "pill": "Running " + str(tool),
+            "pill": None,
             "thinkingBar": "Running " + str(tool),
-            "pillDuration": 2800,
+            "pillDuration": 0,
         }
     if name == "Stop":
         reason = event.get("terminationReason", "")

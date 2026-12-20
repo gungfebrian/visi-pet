@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var loginItem: NSMenuItem!
     private var openChatMenuItem: NSMenuItem?
     private var voiceCmdMenuItem: NSMenuItem?
+    private var muteVoiceMenuItem: NSMenuItem?
     private var studyStatusMenuItem: NSMenuItem!
 
     private var httpLock = NSLock()
@@ -63,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var voiceHotKeyRef: EventHotKeyRef?
     private var legacyVoiceHotKeyRef: EventHotKeyRef?
     private var focusHotKeyRef: EventHotKeyRef?
+    private var muteHotKeyRef: EventHotKeyRef?
     private var fnEventTap: CFMachPort?
     private var fnRunLoopSource: CFRunLoopSource?
     private var rightOptGlobalMonitor: Any?
@@ -175,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let vhk = voiceHotKeyRef { UnregisterEventHotKey(vhk); voiceHotKeyRef = nil }
         if let lvhk = legacyVoiceHotKeyRef { UnregisterEventHotKey(lvhk); legacyVoiceHotKeyRef = nil }
         if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk); focusHotKeyRef = nil }
+        if let mhk = muteHotKeyRef { UnregisterEventHotKey(mhk); muteHotKeyRef = nil }
         if let tap = fnEventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let src = fnRunLoopSource {
@@ -223,6 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             AppDelegate.sharedDelegate?.triggerVoiceHotkey()
                         } else if hkID.id == 3 {
                             AppDelegate.sharedDelegate?.triggerFocusHotkey()
+                        } else if hkID.id == 6 {
+                            AppDelegate.sharedDelegate?.toggleVoiceMuteFromAnywhere()
                         } else {
                             AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
                         }
@@ -275,8 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
 
-        // 3. Focus Studio Hotkey (id 3 = ⌃⌥F)
+        // 3. Focus Studio Hotkey (id 3 = ⌃⌥F) & Instant Mute/Unmute Visi Voice (id 6 = ⌃⌥S)
         RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 3), GetApplicationEventTarget(), 0, &focusHotKeyRef)
+        RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 6), GetApplicationEventTarget(), 0, &muteHotKeyRef)
 
         // 4. On-Demand Fn+Space / Fn+Tab CGEventTap (0% overhead unless actually chosen!)
         var fnTapActive = true
@@ -389,6 +395,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func triggerVoiceHotkey() {
         if !isGlassOpen { setGlassOpen(true, tab: "chat") }
         sendGlassEvent(["type": "toggleVoiceHotkey"])
+    }
+
+    private func toggleVoiceMuteFromAnywhere() {
+        applyVoiceMuted(!voicePrefs.autoSpeak, showPetPill: true)
+    }
+
+    private func applyVoiceMuted(_ muted: Bool, showPetPill: Bool) {
+        let nextSpeak = !muted
+        voicePrefs.autoSpeak = nextSpeak
+        if muted {
+            voicePrefs.agentVoiceCues = false
+            stillThinkingTimer?.invalidate()
+            stillThinkingTimer = nil
+            voiceEngine.powerDownForVoiceOff()
+        }
+        muteVoiceMenuItem?.state = muted ? .on : .off
+        muteVoiceMenuItem?.title = muted ? "Unmute Voice (⌃⌥S)" : "Mute Voice (⌃⌥S)"
+        if showPetPill {
+            sendPetCommand(["pill": muted ? "Muted" : "Voice On", "pillDuration": 1600])
+        }
+        sendGlassEvent(["type": "voiceMuteChanged", "autoSpeak": nextSpeak])
     }
 
     private func triggerFocusHotkey() {
@@ -831,23 +858,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if event == "PreInvocation" {
+                // Never speak annoying "still thinking" chatter — keep only the silent top loading bar!
                 self.stillThinkingTimer?.invalidate()
                 self.stillThinkingTimer = nil
-                guard self.voicePrefs.agentVoiceCues, !self.isSnoozed else { return }
-                // Only speak "still thinking" if the task genuinely takes >16s (never spam short turns!)
-                self.stillThinkingTimer = Timer.scheduledTimer(withTimeInterval: 16.0, repeats: false) { [weak self] _ in
-                    guard let self = self,
-                          self.voicePrefs.agentVoiceCues,
-                          !self.isSnoozed,
-                          !self.voiceEngine.isCurrentlySpeaking,
-                          Date().timeIntervalSince(self.lastThinkingCueAt) >= 45.0 else { return }
-                    self.lastThinkingCueAt = Date()
-                    self.speakWithCurrentPrefs(self.formatAgentCue(kind: "thinking"))
-                }
             } else if event == "Stop" {
                 self.stillThinkingTimer?.invalidate()
                 self.stillThinkingTimer = nil
-                guard self.voicePrefs.agentVoiceCues,
+                guard self.voicePrefs.autoSpeak,
+                      self.voicePrefs.agentVoiceCues,
                       !self.isSnoozed,
                       !self.voiceEngine.isCurrentlySpeaking,
                       Date().timeIntervalSince(self.lastDoneCueAt) >= 12.0 else { return }
@@ -1200,6 +1218,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                                 self.sendGlassEvent(["type": "setTab", "tab": tab])
                             }
                         }
+                        if let muted = res.setVoiceMuted {
+                            self.applyVoiceMuted(muted, showPetPill: false)
+                        }
                         if let personaId = res.setPersonaId {
                             self.voicePrefs.personaId = personaId
                             self.sendPetCommand(["personaId": personaId])
@@ -1219,7 +1240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             "ok": true,
                             "handled": true,
                             "reply": stylized,
-                            "personaId": res.setPersonaId ?? NSNull()
+                            "personaId": res.setPersonaId ?? NSNull(),
+                            "voiceMuted": res.setVoiceMuted ?? NSNull()
                         ])
                     } else {
                         self.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "handled": false])
@@ -1525,7 +1547,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let ov = body["openaiVoice"] as? String { voicePrefs.openaiVoice = ov }
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
             if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
-            if let a = body["autoSpeak"] as? Bool { voicePrefs.autoSpeak = a }
+            if let a = body["autoSpeak"] as? Bool {
+                voicePrefs.autoSpeak = a
+                muteVoiceMenuItem?.state = a ? .off : .on
+                muteVoiceMenuItem?.title = a ? "Mute Voice (⌃⌥S)" : "Unmute Voice (⌃⌥S)"
+            }
             if let cues = body["agentVoiceCues"] as? Bool {
                 voicePrefs.agentVoiceCues = cues
                 if !cues {
@@ -2038,6 +2064,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let voiceItem = NSMenuItem(title: "Voice Command (\(Self.hotkeyLabel(voiceHotkeyPreset)))", action: #selector(voiceCommandMenu), keyEquivalent: "")
         voiceCmdMenuItem = voiceItem
         menu.addItem(voiceItem)
+        let muteItem = NSMenuItem(title: "Mute Voice (⌃⌥S)", action: #selector(toggleMuteVoiceMenu), keyEquivalent: "")
+        muteVoiceMenuItem = muteItem
+        menu.addItem(muteItem)
         menu.addItem(withTitle: "Focus Studio (⌃⌥F)", action: #selector(openFocusMenu), keyEquivalent: "")
         studyStatusMenuItem = NSMenuItem(title: "Study: Ready", action: #selector(openFocusMenu), keyEquivalent: "")
         menu.addItem(studyStatusMenuItem)
@@ -2099,6 +2128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
     @objc private func voiceCommandMenu() { triggerVoiceHotkey() }
+    @objc private func toggleMuteVoiceMenu() { toggleVoiceMuteFromAnywhere() }
     @objc private func openFocusMenu() { triggerFocusHotkey() }
     @objc private func openUsageMenu() { setGlassOpen(true, tab: "usage") }
     @objc private func startFocusMenu() { startFocusSession(minutes: 25) }

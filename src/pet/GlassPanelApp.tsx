@@ -1019,6 +1019,11 @@ export function GlassPanelApp() {
         updateSettings({ gazeMode: ev.gazeMode as AppSettings["gazeMode"] });
       } else if (t === "clickThroughChanged") {
         updateSettings({ clickThrough: Boolean(ev.enabled) });
+      } else if (t === "voiceMuteChanged" && typeof ev.autoSpeak === "boolean") {
+        updateSettings({
+          autoSpeak: ev.autoSpeak,
+          ...(ev.autoSpeak ? {} : { agentVoiceCues: false }),
+        });
       } else if (t === "personaChanged" && typeof ev.personaId === "string") {
         const nextP = resolvePersona(ev.personaId, customPersonasRef.current);
         updateSettings({
@@ -1265,6 +1270,7 @@ export function GlassPanelApp() {
         permission?: PermissionKind | null;
         pendingId?: string | null;
         personaId?: string | null;
+        voiceMuted?: boolean | null;
       }>({
         type: "voiceCommand",
         text,
@@ -1276,17 +1282,24 @@ export function GlassPanelApp() {
           overridePersona = resolvePersona(vc.personaId, customPersonasRef.current);
           updateSettings({ voicePersonaId: overridePersona.id, omniInstruct: overridePersona.omniInstruct });
         }
+        if (typeof vc.voiceMuted === "boolean") {
+          updateSettings({
+            autoSpeak: !vc.voiceMuted,
+            ...(vc.voiceMuted ? { agentVoiceCues: false } : {}),
+          });
+        }
         // Don't double-post if an actionApproval card already rendered
         if (!vc.pendingId) {
           appendMessage({
             id: `vc-${Date.now()}`,
             role: "assistant",
             text: vc.reply!,
-            expression: vc.personaId || "action",
+            expression: vc.personaId || (typeof vc.voiceMuted === "boolean" ? (vc.voiceMuted ? "muted" : "voice on") : "action"),
             permission: vc.permission || undefined,
           });
         }
-        if (settingsRef.current.autoSpeak && !vc.pendingId) {
+        const shouldSpeakVc = typeof vc.voiceMuted === "boolean" ? !vc.voiceMuted : settingsRef.current.autoSpeak;
+        if (shouldSpeakVc && !vc.pendingId) {
           speakText(vc.reply, { pleasure: 0.7, arousal: 0.4 }, overridePersona);
         }
         setBusy(false);
@@ -1761,8 +1774,8 @@ export function GlassPanelApp() {
             }}
             title={
               settings.autoSpeak
-                ? "Voice ON — click to turn OFF (frees TTS RAM & CoreAudio)"
-                : "Voice OFF (0 MB RAM) — click to turn ON"
+                ? "Voice ON (⌃⌥S to mute · or say 'mute' — frees TTS RAM)"
+                : "Muted (0 MB RAM · ⌃⌥S to unmute · or say 'unmute')"
             }
           >
             {settings.autoSpeak ? <Icon.VolumeOn /> : <Icon.VolumeOff />}
@@ -3579,18 +3592,18 @@ export function GlassPanelApp() {
                 />
               </div>
 
-              <div className="toggle-row">
-                <div className="perm-info">
-                  <span className="toggle-label">Agent voice cues</span>
-                  <span className="perm-state">Subtle &quot;thinking&quot; (&gt;16s) &amp; &quot;done&quot;</span>
+                <div className="toggle-row">
+                  <div className="perm-info">
+                    <span className="toggle-label">Task done voice cue</span>
+                    <span className="perm-state">Only announces when done (silent while loading)</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.agentVoiceCues}
+                    onChange={(e) => updateSettings({ agentVoiceCues: e.target.checked })}
+                  />
                 </div>
-                <input
-                  type="checkbox"
-                  className="glass-switch"
-                  checked={settings.agentVoiceCues}
-                  onChange={(e) => updateSettings({ agentVoiceCues: e.target.checked })}
-                />
-              </div>
 
               {/* Language First: strictly filters capable engines, Apple voices & personas! */}
               <div className="seg-mini cols-2">
@@ -3870,7 +3883,7 @@ export function GlassPanelApp() {
               <div className="well">
                 <div className="well-head">
                   <span className="well-title">Global Shortcuts</span>
-                  <span className="well-meta">Zero conflict</span>
+                  <span className="well-meta">Mute: ⌃⌥S · Focus: ⌃⌥F</span>
                 </div>
                 <div className="field">
                   <label>Voice Command (Talk to {settings.companionName.trim() || "Visi"})</label>

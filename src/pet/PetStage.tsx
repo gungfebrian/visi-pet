@@ -912,22 +912,15 @@ export function PetStage() {
       {topThinkingLabel ? (
         <button
           type="button"
-          className="micro-pill is-thinking"
+          className="micro-pill is-thinking-bar-only"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             postHost({ type: "openGlass", tab: "chat" });
           }}
-          title="Thinking — klik untuk buka chat"
+          title={topThinkingLabel}
+          aria-label={topThinkingLabel}
         >
-          <span className="pill-head-row">
-            <span className="pill-pulse-bars" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <span className="pill-text">{topThinkingLabel}</span>
-          </span>
           <span className="pill-loading-track" aria-hidden="true">
             <span className="pill-loading-sweep" />
           </span>
