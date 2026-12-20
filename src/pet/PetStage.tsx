@@ -23,6 +23,29 @@ import {
 
 export type GazeMode = "page" | "mouse" | "wander" | "still";
 
+type PetStudyBar = {
+  active: boolean;
+  phase: "study" | "break";
+  track: string;
+  paused: boolean;
+  remainingSec: number;
+  totalSec: number;
+};
+
+function formatMiniClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function shortTrackName(track: string): string {
+  const clean = track.trim();
+  if (!clean) return "Focus";
+  const first = clean.split("·")[0].trim();
+  return first.length > 10 ? `${first.slice(0, 9)}…` : first;
+}
+
 type HostWindow = Window & {
   webkit?: {
     messageHandlers?: {
@@ -202,6 +225,7 @@ export function PetStage() {
   const [aliveEnabled, setAliveEnabled] = useState(boot.aliveEnabled);
   const [gazeMode, setGazeMode] = useState<GazeMode>(boot.gazeMode);
   const [pill, setPill] = useState<string | null>(null);
+  const [studyBar, setStudyBar] = useState<PetStudyBar | null>(null);
   const [glassOpen, setGlassOpen] = useState(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
@@ -431,6 +455,16 @@ export function PetStage() {
         return;
       }
 
+      if ("studyBar" in cmd) {
+        const sb = cmd.studyBar;
+        if (sb && typeof sb === "object" && (sb as PetStudyBar).active) {
+          setStudyBar(sb as PetStudyBar);
+        } else {
+          setStudyBar(null);
+        }
+        if (Object.keys(cmd).length === 1) return;
+      }
+
       if (cmd.pageTarget && typeof cmd.pageTarget === "object") {
         const pt = cmd.pageTarget as { x?: number; y?: number };
         if (typeof pt.x === "number" && typeof pt.y === "number") {
@@ -646,9 +680,39 @@ export function PetStage() {
   // In mouse/still mode: pass null (mouse uses followPointer; still looks calmly ahead while still blinking!)
   const visiTarget = gazeMode === "page" || gazeMode === "wander" ? gazeAnchorRef : null;
 
+  const studyPct =
+    studyBar && studyBar.totalSec > 0
+      ? Math.max(2, Math.min(100, ((studyBar.totalSec - studyBar.remainingSec) / studyBar.totalSec) * 100))
+      : 0;
+
   return (
     <div className="stage-shell">
-      {pill && <div className="micro-pill">{pill}</div>}
+      {pill ? (
+        <div className="micro-pill">{pill}</div>
+      ) : studyBar ? (
+        <button
+          type="button"
+          className={`study-micro-bar ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            postHost({ type: "openFocus" });
+          }}
+          title={`${studyBar.track} — klik untuk buka Focus Studio`}
+        >
+          <span className="study-micro-label">
+            {studyBar.paused
+              ? "Paused"
+              : studyBar.phase === "break"
+                ? "Break"
+                : shortTrackName(studyBar.track)}
+          </span>
+          <span className="study-micro-time">{formatMiniClock(studyBar.remainingSec)}</span>
+          <span className="study-micro-track" aria-hidden="true">
+            <span className="study-micro-fill" style={{ width: `${studyPct.toFixed(1)}%` }} />
+          </span>
+        </button>
+      ) : null}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""}`}
         onPointerDown={onAvatarPointerDown}

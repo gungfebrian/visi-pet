@@ -47,6 +47,10 @@ import {
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
 type Tab = "chat" | "look" | "life" | "usage" | "settings" | "focus";
+type LookSub = "style" | "mood";
+type LifeSub = "behavior" | "window";
+type SettingsSub = "ai" | "voice" | "system";
+type UsageSub = "quotas" | "system";
 
 type PetSnapshot = {
   head: HeadName;
@@ -281,6 +285,17 @@ const Icon = {
       <path d="M6 9l6 6 6-6" />
     </svg>
   ),
+  Pause: () => (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+      <rect x="6" y="5" width="4" height="14" rx="1.2" />
+      <rect x="14" y="5" width="4" height="14" rx="1.2" />
+    </svg>
+  ),
+  Play: () => (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M7 5.5v13l11-6.5-11-6.5z" />
+    </svg>
+  ),
 };
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
@@ -330,6 +345,12 @@ function formatTokens(n?: number): string {
 
 export function GlassPanelApp() {
   const [tab, setTab] = useState<Tab>("chat");
+  const [lookSub, setLookSub] = useState<LookSub>("style");
+  const [lifeSub, setLifeSub] = useState<LifeSub>("behavior");
+  const [settingsSub, setSettingsSub] = useState<SettingsSub>("ai");
+  const [usageSub, setUsageSub] = useState<UsageSub>("quotas");
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [padOpen, setPadOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sysInfo, setSysInfo] = useState<SystemInfo>({
     clis: { antigravity: false, codex: false, gemini: false, claude: false },
@@ -356,7 +377,11 @@ export function GlassPanelApp() {
   const [ollamaBusy, setOllamaBusy] = useState(false);
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [freeingRam, setFreeingRam] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<"idle" | "generating" | "speaking">("idle");
+  const [voiceHint, setVoiceHint] = useState("");
   const [customPersonas, setCustomPersonas] = useState<VoicePersona[]>(() => loadCustomPersonas());
+  const sysInfoRef = useRef(sysInfo);
+  sysInfoRef.current = sysInfo;
   const customPersonasRef = useRef(customPersonas);
   customPersonasRef.current = customPersonas;
 
@@ -701,8 +726,18 @@ export function GlassPanelApp() {
         refreshUsage();
         refreshStudy();
         refreshPermissions();
-      } else if (t === "speechState") setSpeaking(Boolean(ev.speaking));
-      else if (t === "focusState") refreshStudy();
+      } else if (t === "speechState") {
+        const sp = Boolean(ev.speaking);
+        setSpeaking(sp);
+        if (sp) setVoiceStatus("speaking");
+        else setVoiceStatus((prev) => (prev === "speaking" ? "idle" : prev));
+      } else if (t === "voiceStatus") {
+        const st = (ev.state as string) || "idle";
+        if (st === "generating" || st === "speaking" || st === "idle") {
+          setVoiceStatus(st);
+        }
+        if (st === "idle") setVoiceHint("");
+      } else if (t === "focusState") refreshStudy();
       else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
@@ -795,25 +830,43 @@ export function GlassPanelApp() {
     const lang = s.sttLocale.startsWith("id") ? "id" : "en";
     const openaiKey = s.openaiTtsKey.trim() || (s.provider === "openai" ? s.apiKey.trim() : "");
     const fx = persona.voiceFx || "none";
-    const hasRefClone = Boolean(persona.refAudioPath);
-    const effectiveEngine =
-      hasRefClone && sysInfo.localVoices?.omnivoice ? "omnivoice" : s.voiceEngine;
+    const localV = sysInfoRef.current.localVoices;
 
-    if (effectiveEngine === "openai" && openaiKey) {
+    // Strictly respect user's chosen Voice Engine (never hijack Apple/Piper into a 5s OmniVoice cold load!)
+    setVoiceStatus("generating");
+    setVoiceHint("");
+
+    if (s.voiceEngine === "openai") {
+      if (openaiKey) {
+        postHost({
+          type: "speak",
+          engine: "openai",
+          text: clean,
+          voice: persona.openaiVoice || s.openaiVoice,
+          model: s.openaiTtsModel,
+          apiKey: openaiKey,
+          fx,
+          volume: s.voiceVolume,
+        });
+      } else {
+        setVoiceHint("OpenAI key belum diisi — memakai Apple voice.");
+        postHost({
+          type: "speak",
+          engine: "apple",
+          text: clean,
+          voice: persona.appleVoice || s.appleVoiceName,
+          rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+          fx,
+          volume: s.voiceVolume,
+        });
+      }
+      return;
+    }
+
+    if (s.voiceEngine === "omnivoice" && localV?.omnivoice) {
       postHost({
         type: "speak",
-        engine: "openai",
-        text: clean,
-        voice: persona.openaiVoice || s.openaiVoice,
-        model: s.openaiTtsModel,
-        apiKey: openaiKey,
-        fx,
-        volume: s.voiceVolume,
-      });
-    } else if (effectiveEngine === "piper" || effectiveEngine === "omnivoice") {
-      postHost({
-        type: "speak",
-        engine: effectiveEngine,
+        engine: "omnivoice",
         text: clean,
         language: lang,
         instruct: instructForExpression(expr, persona.omniInstruct || s.omniInstruct),
@@ -822,17 +875,34 @@ export function GlassPanelApp() {
         refText: persona.refText || "",
         volume: s.voiceVolume,
       });
-    } else {
+      return;
+    }
+
+    if (s.voiceEngine === "piper" && localV?.piper) {
       postHost({
         type: "speak",
-        engine: "apple",
+        engine: "piper",
         text: clean,
-        voice: persona.appleVoice || s.appleVoiceName,
-        rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+        language: lang,
+        instruct: "",
         fx,
+        refAudio: "",
+        refText: "",
         volume: s.voiceVolume,
       });
+      return;
     }
+
+    // Apple Native (or automatic safe fallback if local voice model unavailable)
+    postHost({
+      type: "speak",
+      engine: "apple",
+      text: clean,
+      voice: persona.appleVoice || s.appleVoiceName,
+      rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+      fx,
+      volume: s.voiceVolume,
+    });
   }
 
   function buildLiveContext(): string {
@@ -970,6 +1040,10 @@ export function GlassPanelApp() {
   const agyGroups = groupAgyModels(agyModels);
   const headerBadge = formatShortModelBadge(settings.provider, settings.model, agyModels);
 
+  function shortFamilyLabel(fam: string): string {
+    return fam.replace(/^Claude\s+/i, "").replace(/^Orchestrator$/i, "Orch");
+  }
+
   function renderDynamicModelPicker(
     targetProvider: Provider,
     currentModel: string,
@@ -977,6 +1051,7 @@ export function GlassPanelApp() {
     target: "primary" | "backup" = "primary",
     compact = false,
   ) {
+    const chipCls = compact ? "gpill xs" : "gpill sm";
     if (targetProvider === "antigravity-cli") {
       const effModel = currentModel.trim() || DEFAULT_MODELS["antigravity-cli"];
       const activeOpt = agyModels.find((m) => m.id === effModel);
@@ -986,15 +1061,16 @@ export function GlassPanelApp() {
       const activeGrp = agyGroups.find((g) => g.family === activeFam) ?? agyGroups[0];
       return (
         <div className={`model-picker ${compact ? "compact" : ""}`}>
-          <div className="pill-wrap">
+          <div className="pill-wrap compact-gap">
             {agyGroups.map((g) => (
               <button
                 key={g.family}
                 type="button"
-                className={`gpill sm ${activeFam === g.family ? "active" : ""}`}
+                className={`${chipCls} ${activeFam === g.family ? "active" : ""}`}
                 onClick={() => selectAntigravityFamily(g.family, target)}
+                title={g.family}
               >
-                {g.family}
+                {shortFamilyLabel(g.family)}
               </button>
             ))}
           </div>
@@ -1007,7 +1083,7 @@ export function GlassPanelApp() {
                   className={effModel === opt.id ? "active" : ""}
                   onClick={() => onPick(opt.id)}
                 >
-                  {opt.tier}
+                  {opt.tier === "Medium" ? "Med" : opt.tier}
                 </button>
               ))}
             </div>
@@ -1279,6 +1355,53 @@ export function GlassPanelApp() {
         ))}
       </nav>
 
+      {/* Compact Live Study Block Progress Bar (visible on Chat/Look/Life/Usage/Settings while a block runs!) */}
+      {study.active && tab !== "focus" && (() => {
+        const totalSec = Math.max(
+          1,
+          (study.active.phase === "break" ? study.active.breakMin : study.active.plannedMin) * 60,
+        );
+        const pct = Math.max(2, Math.min(100, ((totalSec - study.active.remainingSec) / totalSec) * 100));
+        return (
+          <div
+            className={`study-live-ribbon ${study.active.phase === "break" ? "is-break" : ""} ${study.active.paused ? "is-paused" : ""}`}
+            onClick={() => {
+              setTab("focus");
+              refreshStudy();
+            }}
+            role="button"
+            tabIndex={0}
+            title="Click to open Focus Studio"
+          >
+            <div className="study-ribbon-left">
+              <Icon.Timer />
+              <span className="study-ribbon-track">
+                {study.active.phase === "break" ? "Break" : study.active.track}
+              </span>
+            </div>
+            <div className="study-ribbon-right">
+              <strong className="study-ribbon-clock">
+                {study.active.paused ? "PAUSED" : formatClock(study.active.remainingSec)}
+              </strong>
+              <button
+                type="button"
+                className="micro-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  postHost({ type: study.active?.paused ? "studyResume" : "studyPause" });
+                }}
+                title={study.active.paused ? "Resume block" : "Pause block"}
+              >
+                {study.active.paused ? <Icon.Play /> : <Icon.Pause />}
+              </button>
+            </div>
+            <div className="study-ribbon-bar" aria-hidden="true">
+              <div className="study-ribbon-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+            </div>
+          </div>
+        );
+      })()}
+
       {/* TAB 1: CHAT */}
       {tab === "chat" && (
         <>
@@ -1414,1096 +1537,1155 @@ export function GlassPanelApp() {
         </>
       )}
 
-      {/* TAB 2: LOOK (Visual, Zero Clutter) */}
+      {/* TAB 2: LOOK (Compact 2-View Split: Style vs Mood — Zero Long Scroll!) */}
       {tab === "look" && (
         <div className="body-scroll">
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">State</span>
-              <div className="pill-wrap">
-                <button
-                  type="button"
-                  className={`gpill sm ${pet.form === "ball" ? "active" : ""}`}
-                  onClick={() => sendVisi({ form: pet.form === "ball" ? "figure" : "ball" })}
-                >
-                  Ball
-                </button>
-                <button
-                  type="button"
-                  className={`gpill sm ${pet.framing === "face" ? "active" : ""}`}
-                  onClick={() => sendVisi({ framing: pet.framing === "face" ? "bust" : "face" })}
-                >
-                  Face
-                </button>
-              </div>
-            </div>
-            <div className="pill-wrap">
-              {ACTIVITY_NAMES.map((a) => (
-                <button
-                  key={a}
-                  type="button"
-                  className={`gpill sm ${pet.activity === a ? "active" : ""}`}
-                  onClick={() => sendVisi({ activity: a })}
-                >
-                  {a}
-                </button>
-              ))}
-            </div>
+          <div className="seg-mini cols-2">
+            <button
+              type="button"
+              className={lookSub === "style" ? "active" : ""}
+              onClick={() => setLookSub("style")}
+            >
+              Character &amp; Finish
+            </button>
+            <button
+              type="button"
+              className={lookSub === "mood" ? "active" : ""}
+              onClick={() => setLookSub("mood")}
+            >
+              Mood &amp; Motion
+            </button>
           </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Mood</span>
-              <button type="button" className="gpill sm" onClick={() => sendVisi({ feeling: null })}>
-                Reset
-              </button>
-            </div>
-            <div className="pill-wrap">
-              {FEELING_NAMES.map((f) => (
-                <button key={f} type="button" className="gpill sm" onClick={() => sendVisi({ feeling: f })}>
-                  {f}
-                </button>
-              ))}
-            </div>
-            {(["pleasure", "arousal", "dominance"] as const).map((axis) => (
-              <div key={axis} className="slider-row">
-                <span>{axis}</span>
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.05}
-                  value={pad[axis]}
-                  onChange={(e) => {
-                    const next = { ...pad, [axis]: Number(e.target.value) };
-                    setPad(next);
-                    sendVisi(next);
-                  }}
-                />
-                <code>{pad[axis].toFixed(1)}</code>
+          {lookSub === "style" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Character</span>
+                  <div className="pill-wrap compact-gap">
+                    <button
+                      type="button"
+                      className={`gpill xs ${pet.form === "ball" ? "active" : ""}`}
+                      onClick={() => sendVisi({ form: pet.form === "ball" ? "figure" : "ball" })}
+                    >
+                      Ball
+                    </button>
+                    <button
+                      type="button"
+                      className={`gpill xs ${pet.framing === "face" ? "active" : ""}`}
+                      onClick={() => sendVisi({ framing: pet.framing === "face" ? "bust" : "face" })}
+                    >
+                      Face
+                    </button>
+                  </div>
+                </div>
+                <div className="pill-wrap compact-gap">
+                  {FIGURE_NAMES.map((fig) => (
+                    <button key={fig} type="button" className="gpill xs" onClick={() => sendVisi({ figure: fig })}>
+                      {fig}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Head</label>
+                    <select value={pet.head} onChange={(e) => sendVisi({ head: e.target.value as HeadName })}>
+                      {HEAD_NAMES.map((h) => <option key={h} value={h}>{h}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Body</label>
+                    <select value={pet.body} onChange={(e) => sendVisi({ body: e.target.value as BodyName })}>
+                      {BODY_NAMES.map((b) => <option key={b} value={b}>{b}</option>)}
+                    </select>
+                  </div>
+                </div>
               </div>
-            ))}
-          </div>
 
-          <div className="well">
-            <span className="well-title">Character</span>
-            <div className="pill-wrap">
-              {FIGURE_NAMES.map((fig) => (
-                <button key={fig} type="button" className="gpill sm" onClick={() => sendVisi({ figure: fig })}>
-                  {fig}
-                </button>
-              ))}
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>Head</label>
-                <select value={pet.head} onChange={(e) => sendVisi({ head: e.target.value as HeadName })}>
-                  {HEAD_NAMES.map((h) => <option key={h} value={h}>{h}</option>)}
-                </select>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Finish</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="color"
+                      className="color-pick"
+                      value={settings.tint || "#ffffff"}
+                      onChange={(e) => {
+                        updateSettings({ tint: e.target.value });
+                        sendVisi({ tint: e.target.value });
+                      }}
+                    />
+                    {settings.tint && (
+                      <button
+                        type="button"
+                        className="gpill xs"
+                        onClick={() => {
+                          updateSettings({ tint: "" });
+                          sendVisi({ tint: "" });
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="slider-row">
+                  <span>Hue</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={360}
+                    step={5}
+                    value={settings.hueTurn}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      updateSettings({ hueTurn: v });
+                      sendVisi({ hueTurn: v });
+                    }}
+                  />
+                  <code>{settings.hueTurn}°</code>
+                </div>
+                <div className="slider-row">
+                  <span>Spikes</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={pet.spikiness}
+                    onChange={(e) => sendVisi({ spikiness: Number(e.target.value) })}
+                  />
+                  <code>{pet.spikiness.toFixed(2)}</code>
+                </div>
               </div>
-              <div className="field">
-                <label>Body</label>
-                <select value={pet.body} onChange={(e) => sendVisi({ body: e.target.value as BodyName })}>
-                  {BODY_NAMES.map((b) => <option key={b} value={b}>{b}</option>)}
-                </select>
-              </div>
-            </div>
-          </div>
+            </>
+          )}
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Finish</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <input
-                  type="color"
-                  className="color-pick"
-                  value={settings.tint || "#ffffff"}
-                  onChange={(e) => {
-                    updateSettings({ tint: e.target.value });
-                    sendVisi({ tint: e.target.value });
-                  }}
-                />
-                {settings.tint && (
+          {lookSub === "mood" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Activity</span>
+                  <button type="button" className="gpill xs" onClick={() => sendVisi({ feeling: null })}>
+                    Reset
+                  </button>
+                </div>
+                <div className="pill-wrap compact-gap">
+                  {ACTIVITY_NAMES.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      className={`gpill xs ${pet.activity === a ? "active" : ""}`}
+                      onClick={() => sendVisi({ activity: a })}
+                    >
+                      {a}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="well">
+                <span className="well-title">Feelings</span>
+                <div className="pill-wrap compact-gap">
+                  {FEELING_NAMES.map((f) => (
+                    <button key={f} type="button" className="gpill xs" onClick={() => sendVisi({ feeling: f })}>
+                      {f}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Unimportant Tier: Collapsed PAD Fine-Tune Sliders */}
+                <div className="persona-disclosure">
                   <button
                     type="button"
-                    className="gpill sm"
-                    onClick={() => {
-                      updateSettings({ tint: "" });
-                      sendVisi({ tint: "" });
-                    }}
+                    className="persona-summary compact"
+                    onClick={() => setPadOpen((v) => !v)}
+                    aria-expanded={padOpen}
                   >
-                    Clear
+                    <span className="persona-kicker">Fine-tune PAD</span>
+                    <span className={`persona-chev ${padOpen ? "open" : ""}`}>
+                      <Icon.ChevronDown />
+                    </span>
                   </button>
-                )}
+                  {padOpen && (
+                    <div className="persona-drawer">
+                      {(["pleasure", "arousal", "dominance"] as const).map((axis) => (
+                        <div key={axis} className="slider-row">
+                          <span>{axis}</span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.05}
+                            value={pad[axis]}
+                            onChange={(e) => {
+                              const next = { ...pad, [axis]: Number(e.target.value) };
+                              setPad(next);
+                              sendVisi(next);
+                            }}
+                          />
+                          <code>{pad[axis].toFixed(1)}</code>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-            <div className="slider-row">
-              <span>Hue</span>
-              <input
-                type="range"
-                min={0}
-                max={360}
-                step={5}
-                value={settings.hueTurn}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  updateSettings({ hueTurn: v });
-                  sendVisi({ hueTurn: v });
-                }}
-              />
-              <code>{settings.hueTurn}°</code>
-            </div>
-            <div className="slider-row">
-              <span>Spikes</span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={pet.spikiness}
-                onChange={(e) => sendVisi({ spikiness: Number(e.target.value) })}
-              />
-              <code>{pet.spikiness.toFixed(2)}</code>
-            </div>
-          </div>
 
-          <div className="well">
-            <span className="well-title">Gestures</span>
-            <div className="pill-wrap">
-              {QUICK_ACCENTS.map((acc) => (
-                <button key={acc} type="button" className="gpill sm" onClick={() => sendVisi({ accent: acc })}>
-                  {acc}
-                </button>
-              ))}
-            </div>
-          </div>
+              <div className="well">
+                <span className="well-title">Gestures</span>
+                <div className="pill-wrap compact-gap">
+                  {QUICK_ACCENTS.map((acc) => (
+                    <button key={acc} type="button" className="gpill xs" onClick={() => sendVisi({ accent: acc })}>
+                      {acc}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
-      {/* TAB 3: LIFE (Gaze, Position, Performance, Open at Login) */}
+      {/* TAB 3: LIFE (Compact 2-View Split: Behavior vs Window & Perf) */}
       {tab === "life" && (
         <div className="body-scroll">
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Gaze</span>
-              <span className="well-meta">{activeApp}</span>
-            </div>
-            <div className="seg-mini cols-4">
-              {(
-                [
-                  ["page", "Page"],
-                  ["mouse", "Cursor"],
-                  ["wander", "Wander"],
-                  ["still", "Still"],
-                ] as const
-              ).map(([g, label]) => (
-                <button
-                  key={g}
-                  type="button"
-                  className={settings.gazeMode === g ? "active" : ""}
-                  onClick={() => updateSettings({ gazeMode: g })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          <div className="seg-mini cols-2">
+            <button
+              type="button"
+              className={lifeSub === "behavior" ? "active" : ""}
+              onClick={() => setLifeSub("behavior")}
+            >
+              Gaze &amp; Motion
+            </button>
+            <button
+              type="button"
+              className={lifeSub === "window" ? "active" : ""}
+              onClick={() => setLifeSub("window")}
+            >
+              Window &amp; Perf
+            </button>
           </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Movement</span>
-              <button
-                type="button"
-                className={`gpill sm ${study.active ? "timer-live" : "quiet-trigger"}`}
-                onClick={() => {
-                  setTab("focus");
-                  refreshStudy();
-                }}
-                title="Open Focus Studio (⌃⌥F)"
-              >
-                <Icon.Timer />
-                <span>
-                  {study.active
-                    ? study.active.paused
-                      ? "Paused"
-                      : study.active.phase === "break"
-                        ? `Brk ${formatClock(study.active.remainingSec)}`
-                        : formatClock(study.active.remainingSec)
-                    : "Studio"}
-                </span>
-              </button>
-            </div>
-            <div className="seg-mini cols-4">
-              {(
-                [
-                  ["notch", "Notch"],
-                  ["perch", "Perch"],
-                  ["pinned", "Pin"],
-                  ["roam", "Roam"],
-                ] as const
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={settings.moveMode === m ? "active" : ""}
-                  onClick={() => updateSettings({ moveMode: m })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+          {lifeSub === "behavior" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Gaze</span>
+                  <span className="well-meta">{activeApp}</span>
+                </div>
+                <div className="seg-mini cols-4">
+                  {(
+                    [
+                      ["page", "Page"],
+                      ["mouse", "Cursor"],
+                      ["wander", "Wander"],
+                      ["still", "Still"],
+                    ] as const
+                  ).map(([g, label]) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={settings.gazeMode === g ? "active" : ""}
+                      onClick={() => updateSettings({ gazeMode: g })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <div className="well">
-            <div className="toggle-row">
-              <span className="toggle-label">Ghost click-through (⌥)</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.clickThrough}
-                onChange={(e) => updateSettings({ clickThrough: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">Alive idle</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.aliveEnabled}
-                onChange={(e) => updateSettings({ aliveEnabled: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">App adaptive</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.appAdaptive}
-                onChange={(e) => updateSettings({ appAdaptive: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">X-Ray hover</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.proximityFade}
-                onChange={(e) => updateSettings({ proximityFade: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">Stealth meetings</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.autoStealth}
-                onChange={(e) => updateSettings({ autoStealth: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">Always on top</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.alwaysOnTop}
-                onChange={(e) => updateSettings({ alwaysOnTop: e.target.checked })}
-              />
-            </div>
-            <div className="toggle-row">
-              <span className="toggle-label">Open at login</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={sysInfo.launchAtLogin}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  invokeHost<{ enabled: boolean }>({ type: "setLoginItem", enabled: next }).then((res) => {
-                    setSysInfo((p) => ({ ...p, launchAtLogin: Boolean(res?.enabled) }));
-                  });
-                }}
-              />
-            </div>
-          </div>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Position</span>
+                  <button
+                    type="button"
+                    className={`gpill xs ${study.active ? "timer-live" : "quiet-trigger"}`}
+                    onClick={() => {
+                      setTab("focus");
+                      refreshStudy();
+                    }}
+                    title="Open Focus Studio (⌃⌥F)"
+                  >
+                    <Icon.Timer />
+                    <span>{study.active ? formatClock(study.active.remainingSec) : "Studio"}</span>
+                  </button>
+                </div>
+                <div className="seg-mini cols-4">
+                  {(
+                    [
+                      ["notch", "Notch"],
+                      ["perch", "Perch"],
+                      ["pinned", "Pin"],
+                      ["roam", "Roam"],
+                    ] as const
+                  ).map(([m, label]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={settings.moveMode === m ? "active" : ""}
+                      onClick={() => updateSettings({ moveMode: m })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Performance</span>
-              <span className="well-meta">{pet.fps} fps</span>
-            </div>
-            <div className="seg-mini cols-3">
-              {(
-                [
-                  ["eco", "Eco 30"],
-                  ["balanced", "Smooth"],
-                  ["sharp", "Retina"],
-                ] as const
-              ).map(([q, label]) => (
-                <button
-                  key={q}
-                  type="button"
-                  className={settings.quality === q ? "active" : ""}
-                  onClick={() => updateSettings({ quality: q })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="slider-row">
-              <span>Size</span>
-              <input
-                type="range"
-                min={120}
-                max={300}
-                step={10}
-                value={settings.petSize}
-                onChange={(e) => {
-                  const px = Number(e.target.value);
-                  updateSettings({ petSize: px });
-                  postHost({ type: "setPetSize", size: px });
-                }}
-              />
-              <code>{settings.petSize}</code>
-            </div>
-          </div>
+              <div className="well">
+                <div className="toggle-row">
+                  <span className="toggle-label">Alive idle</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.aliveEnabled}
+                    onChange={(e) => updateSettings({ aliveEnabled: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">App adaptive</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.appAdaptive}
+                    onChange={(e) => updateSettings({ appAdaptive: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">Always on top</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.alwaysOnTop}
+                    onChange={(e) => updateSettings({ alwaysOnTop: e.target.checked })}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {lifeSub === "window" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Performance</span>
+                  <span className="well-meta">{pet.fps} fps</span>
+                </div>
+                <div className="seg-mini cols-3">
+                  {(
+                    [
+                      ["eco", "Eco 30"],
+                      ["balanced", "Smooth"],
+                      ["sharp", "Retina"],
+                    ] as const
+                  ).map(([q, label]) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className={settings.quality === q ? "active" : ""}
+                      onClick={() => updateSettings({ quality: q })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="slider-row">
+                  <span>Size</span>
+                  <input
+                    type="range"
+                    min={120}
+                    max={300}
+                    step={10}
+                    value={settings.petSize}
+                    onChange={(e) => {
+                      const px = Number(e.target.value);
+                      updateSettings({ petSize: px });
+                      postHost({ type: "setPetSize", size: px });
+                    }}
+                  />
+                  <code>{settings.petSize}</code>
+                </div>
+              </div>
+
+              <div className="well">
+                <div className="toggle-row">
+                  <span className="toggle-label">Ghost click-through (⌥)</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.clickThrough}
+                    onChange={(e) => updateSettings({ clickThrough: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">X-Ray hover</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.proximityFade}
+                    onChange={(e) => updateSettings({ proximityFade: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">Stealth meetings</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={settings.autoStealth}
+                    onChange={(e) => updateSettings({ autoStealth: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">Open at login</span>
+                  <input
+                    type="checkbox"
+                    className="glass-switch"
+                    checked={sysInfo.launchAtLogin}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      invokeHost<{ enabled: boolean }>({ type: "setLoginItem", enabled: next }).then((res) => {
+                        setSysInfo((p) => ({ ...p, launchAtLogin: Boolean(res?.enabled) }));
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
-      {/* TAB 4: USAGE (System RAM/CPU, Codex 5h/Weekly, Antigravity, GitHub, Claude) */}
+      {/* TAB 4: USAGE (Compact 2-View Split: AI Quotas vs System & Code) */}
       {tab === "usage" && (
         <div className="body-scroll">
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">System & Memory</span>
-              <button
-                type="button"
-                className="gpill sm"
-                disabled={freeingRam}
-                onClick={handleFreeMemory}
-                title="Shut down idle AI/TTS workers & sweep temp files"
-              >
-                {freeingRam ? "Freeing..." : "Free Idle RAM"}
-              </button>
-            </div>
-            <div className="stat-grid">
-              <div className="stat-cell">
-                <span>VisiPet</span>
-                <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>CPU</span>
-                <strong>{metrics ? `${metrics.appCpuPct.toFixed(1)}%` : "--"}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>Mac RAM</span>
-                <strong>{metrics ? `${metrics.macMemPct}%` : "--"}</strong>
-              </div>
-            </div>
-            {metrics && (
-              <>
-                <div className="usage-row">
-                  <div className="usage-top">
-                    <span>Unified memory</span>
-                    <strong>
-                      {metrics.macUsedGB.toFixed(1)} / {metrics.macTotalGB.toFixed(0)} GB
-                    </strong>
-                  </div>
-                  <div className="usage-track">
-                    <div
-                      className={`usage-fill ${metrics.macMemPct >= 85 ? "high" : ""}`}
-                      style={{ width: `${Math.min(100, metrics.macMemPct)}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="worker-strip">
-                  <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
-                    Antigravity · {metrics.agyRunning ? `${metrics.agyRamMB} MB` : "Off"}
-                  </span>
-                  <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
-                    Voice TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB} MB` : "Off"}
-                  </span>
-                  <span className={`worker-chip ${metrics.ollamaRunning ? "on" : ""}`}>
-                    Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB} MB` : "Off"}
-                  </span>
-                </div>
-              </>
-            )}
+          <div className="seg-mini cols-2">
+            <button
+              type="button"
+              className={usageSub === "quotas" ? "active" : ""}
+              onClick={() => setUsageSub("quotas")}
+            >
+              AI Quotas
+            </button>
+            <button
+              type="button"
+              className={usageSub === "system" ? "active" : ""}
+              onClick={() => setUsageSub("system")}
+            >
+              System &amp; Code
+            </button>
           </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">
-                Codex {usage.codex?.plan ? `· ${usage.codex.plan}` : ""}
-              </span>
-              <button type="button" className="gpill sm" onClick={() => refreshUsage(true)} disabled={usageLoading}>
-                <Icon.Refresh />
-              </button>
-            </div>
+          {usageSub === "quotas" && (
+            <>
+              {/* Compact 1-Line Live Memory Ribbon */}
+              <div className="ram-ribbon">
+                <span className="ram-ribbon-text">
+                  {metrics
+                    ? `VisiPet ${metrics.appRamMB}MB · CPU ${metrics.appCpuPct.toFixed(0)}% · Mac ${metrics.macMemPct}%`
+                    : "Reading memory..."}
+                </span>
+                <button
+                  type="button"
+                  className="gpill xs"
+                  disabled={freeingRam}
+                  onClick={handleFreeMemory}
+                  title="Free idle AI/TTS workers & temp files"
+                >
+                  {freeingRam ? "..." : "Free RAM"}
+                </button>
+              </div>
 
-            {usage.codex?.available ? (
-              <>
-                <div className="usage-row">
-                  <div className="usage-top">
-                    <span>5-hour window</span>
-                    <strong>
-                      {Math.round(usage.codex.primaryPct ?? 0)}%
-                      {usage.codex.primaryResetAt ? ` · ${formatReset(usage.codex.primaryResetAt)}` : ""}
-                    </strong>
-                  </div>
-                  <div className="usage-track">
-                    <div
-                      className={`usage-fill ${(usage.codex.primaryPct ?? 0) >= 85 ? "high" : ""}`}
-                      style={{ width: `${Math.min(100, usage.codex.primaryPct ?? 0)}%` }}
-                    />
-                  </div>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">
+                    Codex {usage.codex?.plan ? `· ${usage.codex.plan}` : ""}
+                  </span>
+                  <button type="button" className="gpill xs" onClick={() => refreshUsage(true)} disabled={usageLoading}>
+                    <Icon.Refresh />
+                  </button>
                 </div>
 
-                <div className="usage-row">
-                  <div className="usage-top">
-                    <span>Weekly limit</span>
-                    <strong>
-                      {Math.round(usage.codex.secondaryPct ?? 0)}%
-                      {usage.codex.secondaryResetAt ? ` · ${formatReset(usage.codex.secondaryResetAt)}` : ""}
-                    </strong>
-                  </div>
-                  <div className="usage-track">
-                    <div
-                      className={`usage-fill ${(usage.codex.secondaryPct ?? 0) >= 85 ? "high" : ""}`}
-                      style={{ width: `${Math.min(100, usage.codex.secondaryPct ?? 0)}%` }}
-                    />
-                  </div>
-                </div>
+                {usage.codex?.available ? (
+                  <>
+                    <div className="usage-row">
+                      <div className="usage-top">
+                        <span>5-hour window</span>
+                        <strong>
+                          {Math.round(usage.codex.primaryPct ?? 0)}%
+                          {usage.codex.primaryResetAt ? ` · ${formatReset(usage.codex.primaryResetAt)}` : ""}
+                        </strong>
+                      </div>
+                      <div className="usage-track">
+                        <div
+                          className={`usage-fill ${(usage.codex.primaryPct ?? 0) >= 85 ? "high" : ""}`}
+                          style={{ width: `${Math.min(100, usage.codex.primaryPct ?? 0)}%` }}
+                        />
+                      </div>
+                    </div>
 
+                    <div className="usage-row">
+                      <div className="usage-top">
+                        <span>Weekly limit</span>
+                        <strong>
+                          {Math.round(usage.codex.secondaryPct ?? 0)}%
+                          {usage.codex.secondaryResetAt ? ` · ${formatReset(usage.codex.secondaryResetAt)}` : ""}
+                        </strong>
+                      </div>
+                      <div className="usage-track">
+                        <div
+                          className={`usage-fill ${(usage.codex.secondaryPct ?? 0) >= 85 ? "high" : ""}`}
+                          style={{ width: `${Math.min(100, usage.codex.secondaryPct ?? 0)}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="stat-grid">
+                      <div className="stat-cell">
+                        <span>Today</span>
+                        <strong>{usage.codex.sessionsToday ?? 0}</strong>
+                      </div>
+                      <div className="stat-cell">
+                        <span>7 days</span>
+                        <strong>{usage.codex.sessions7d ?? 0}</strong>
+                      </div>
+                      <div className="stat-cell">
+                        <span>Tokens</span>
+                        <strong>{formatTokens(usage.codex.lastSessionTokens)}</strong>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <span className="well-meta">No local Codex sessions yet.</span>
+                )}
+              </div>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">
+                    Antigravity{usage.antigravity?.account ? ` · ${usage.antigravity.account}` : ""}
+                  </span>
+                  <span className="meta-pill">
+                    {usage.antigravity?.cliConnected ? "Connected" : usage.antigravity?.hooksActive ? "Hooks" : "Offline"}
+                  </span>
+                </div>
+                {typeof usage.antigravity?.gemini5hRemaining === "number" && (
+                  <>
+                    <div className="usage-row">
+                      <div className="usage-top">
+                        <span>Gemini 5h left</span>
+                        <strong>
+                          {Math.round(usage.antigravity.gemini5hRemaining)}%
+                          {usage.antigravity.gemini5hResetAt ? ` · ${formatReset(usage.antigravity.gemini5hResetAt)}` : ""}
+                        </strong>
+                      </div>
+                      <div className="usage-track">
+                        <div
+                          className={`usage-fill ${usage.antigravity.gemini5hRemaining <= 15 ? "high" : ""}`}
+                          style={{ width: `${Math.min(100, usage.antigravity.gemini5hRemaining)}%` }}
+                        />
+                      </div>
+                    </div>
+                    {typeof usage.antigravity?.geminiWeekRemaining === "number" && (
+                      <div className="usage-row">
+                        <div className="usage-top">
+                          <span>Gemini weekly left</span>
+                          <strong>
+                            {Math.round(usage.antigravity.geminiWeekRemaining)}%
+                            {usage.antigravity.geminiWeekResetAt ? ` · ${formatReset(usage.antigravity.geminiWeekResetAt)}` : ""}
+                          </strong>
+                        </div>
+                        <div className="usage-track">
+                          <div
+                            className={`usage-fill ${usage.antigravity.geminiWeekRemaining <= 15 ? "high" : ""}`}
+                            style={{ width: `${Math.min(100, usage.antigravity.geminiWeekRemaining)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
                 <div className="stat-grid">
                   <div className="stat-cell">
                     <span>Today</span>
-                    <strong>{usage.codex.sessionsToday ?? 0}</strong>
+                    <strong>{usage.antigravity?.today ?? 0}</strong>
                   </div>
                   <div className="stat-cell">
                     <span>7 days</span>
-                    <strong>{usage.codex.sessions7d ?? 0}</strong>
+                    <strong>{usage.antigravity?.week ?? 0}</strong>
                   </div>
                   <div className="stat-cell">
-                    <span>Last tokens</span>
-                    <strong>{formatTokens(usage.codex.lastSessionTokens)}</strong>
+                    <span>Total</span>
+                    <strong>{usage.antigravity?.total ?? 0}</strong>
                   </div>
                 </div>
-              </>
-            ) : (
-              <span className="well-meta">No local Codex sessions yet.</span>
-            )}
-          </div>
+              </div>
+            </>
+          )}
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">
-                Antigravity{usage.antigravity?.account ? ` · ${usage.antigravity.account}` : ""}
-              </span>
-              <span className="meta-pill">
-                {usage.antigravity?.cliConnected ? "Login Connected" : usage.antigravity?.hooksActive ? "Hooks synced" : "Offline"}
-              </span>
-            </div>
-            {typeof usage.antigravity?.gemini5hRemaining === "number" && (
-              <>
-                <div className="usage-row">
-                  <div className="usage-top">
-                    <span>Gemini 5h left</span>
-                    <strong>
-                      {Math.round(usage.antigravity.gemini5hRemaining)}%
-                      {usage.antigravity.gemini5hResetAt ? ` · ${formatReset(usage.antigravity.gemini5hResetAt)}` : ""}
-                    </strong>
-                  </div>
-                  <div className="usage-track">
-                    <div
-                      className={`usage-fill ${usage.antigravity.gemini5hRemaining <= 15 ? "high" : ""}`}
-                      style={{ width: `${Math.min(100, usage.antigravity.gemini5hRemaining)}%` }}
-                    />
-                  </div>
+          {usageSub === "system" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">System &amp; Memory</span>
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    disabled={freeingRam}
+                    onClick={handleFreeMemory}
+                    title="Shut down idle AI/TTS workers & sweep temp files"
+                  >
+                    {freeingRam ? "Freeing..." : "Free Idle RAM"}
+                  </button>
                 </div>
-                {typeof usage.antigravity?.geminiWeekRemaining === "number" && (
-                  <div className="usage-row">
-                    <div className="usage-top">
-                      <span>Gemini weekly left</span>
-                      <strong>
-                        {Math.round(usage.antigravity.geminiWeekRemaining)}%
-                        {usage.antigravity.geminiWeekResetAt ? ` · ${formatReset(usage.antigravity.geminiWeekResetAt)}` : ""}
-                      </strong>
-                    </div>
-                    <div className="usage-track">
-                      <div
-                        className={`usage-fill ${usage.antigravity.geminiWeekRemaining <= 15 ? "high" : ""}`}
-                        style={{ width: `${Math.min(100, usage.antigravity.geminiWeekRemaining)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-            <div className="stat-grid">
-              <div className="stat-cell">
-                <span>Today</span>
-                <strong>{usage.antigravity?.today ?? 0}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>7 days</span>
-                <strong>{usage.antigravity?.week ?? 0}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>Total</span>
-                <strong>{usage.antigravity?.total ?? 0}</strong>
-              </div>
-            </div>
-          </div>
-
-          <div className="well">
-            <div className="well-head">
-              <button
-                type="button"
-                className="link-title"
-                onClick={() =>
-                  postHost({
-                    type: "openURL",
-                    url: `https://github.com/${usage.github?.username || "gungfebrian"}`,
-                  })
-                }
-                title="Open GitHub profile"
-              >
-                <span>GitHub · {usage.github?.username || "gungfebrian"}</span>
-                <Icon.External />
-              </button>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className="well-meta">
-                  {usage.github?.available ? `${usage.github.weekCommits ?? 0} this wk` : "Offline"}
-                </span>
-                <button
-                  type="button"
-                  className="gpill sm"
-                  onClick={() => postHost({ type: "switchAccount", provider: "github" })}
-                  title="Switch GitHub account in Terminal"
-                >
-                  Switch
-                </button>
-              </div>
-            </div>
-            {usage.github?.available ? (
-              <>
                 <div className="stat-grid">
                   <div className="stat-cell">
-                    <span>Today</span>
-                    <strong>{usage.github.todayCommits ?? 0}</strong>
+                    <span>VisiPet</span>
+                    <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
                   </div>
                   <div className="stat-cell">
-                    <span>Streak</span>
-                    <strong>{usage.github.streakDays ?? 0}d</strong>
+                    <span>CPU</span>
+                    <strong>{metrics ? `${metrics.appCpuPct.toFixed(1)}%` : "--"}</strong>
                   </div>
                   <div className="stat-cell">
-                    <span>Year</span>
-                    <strong>{usage.github.totalYear ?? 0}</strong>
+                    <span>Mac RAM</span>
+                    <strong>{metrics ? `${metrics.macMemPct}%` : "--"}</strong>
                   </div>
                 </div>
-                {usage.github.last14 && usage.github.last14.length > 0 && (() => {
-                  const days = usage.github!.last14!.slice(-14);
-                  const maxCount = days.reduce((m, d) => Math.max(m, d.count), 0);
-                  return (
-                    <div className="gh-wrap">
-                      <div className="gh-heatmap" role="list" aria-label="14-day GitHub commit heatmap">
-                        {days.map((d) => (
-                          <div
-                            key={d.date}
-                            role="listitem"
-                            className={`gh-cell lv-${ghLevel(d.count, maxCount)}`}
-                            title={`${d.date}: ${d.count} commit${d.count === 1 ? "" : "s"}`}
-                          />
-                        ))}
+                {metrics && (
+                  <>
+                    <div className="usage-row">
+                      <div className="usage-top">
+                        <span>Unified memory</span>
+                        <strong>
+                          {metrics.macUsedGB.toFixed(1)} / {metrics.macTotalGB.toFixed(0)} GB
+                        </strong>
                       </div>
-                      <div className="gh-caption">
-                        <span>14-day cadence</span>
-                        <span>Today</span>
+                      <div className="usage-track">
+                        <div
+                          className={`usage-fill ${metrics.macMemPct >= 85 ? "high" : ""}`}
+                          style={{ width: `${Math.min(100, metrics.macMemPct)}%` }}
+                        />
                       </div>
                     </div>
-                  );
-                })()}
-              </>
-            ) : (
-              <span className="well-meta">GitHub activity unavailable.</span>
-            )}
-          </div>
+                    <div className="worker-strip">
+                      <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
+                        Agy · {metrics.agyRunning ? `${metrics.agyRamMB} MB` : "Off"}
+                      </span>
+                      <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
+                        TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB} MB` : "Off"}
+                      </span>
+                      <span className={`worker-chip ${metrics.ollamaRunning ? "on" : ""}`}>
+                        Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB} MB` : "Off"}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Claude Code</span>
-              <span className="well-meta">Local log</span>
-            </div>
-            <div className="stat-grid">
-              <div className="stat-cell">
-                <span>Today</span>
-                <strong>{usage.claude?.today ?? 0}</strong>
+              <div className="well">
+                <div className="well-head">
+                  <button
+                    type="button"
+                    className="link-title"
+                    onClick={() =>
+                      postHost({
+                        type: "openURL",
+                        url: `https://github.com/${usage.github?.username || "gungfebrian"}`,
+                      })
+                    }
+                    title="Open GitHub profile"
+                  >
+                    <span>GitHub · {usage.github?.username || "gungfebrian"}</span>
+                    <Icon.External />
+                  </button>
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() => postHost({ type: "switchAccount", provider: "github" })}
+                    title="Switch GitHub account in Terminal"
+                  >
+                    Switch
+                  </button>
+                </div>
+                {usage.github?.available ? (
+                  <>
+                    <div className="stat-grid">
+                      <div className="stat-cell">
+                        <span>Today</span>
+                        <strong>{usage.github.todayCommits ?? 0}</strong>
+                      </div>
+                      <div className="stat-cell">
+                        <span>Streak</span>
+                        <strong>{usage.github.streakDays ?? 0}d</strong>
+                      </div>
+                      <div className="stat-cell">
+                        <span>Year</span>
+                        <strong>{usage.github.totalYear ?? 0}</strong>
+                      </div>
+                    </div>
+                    {usage.github.last14 && usage.github.last14.length > 0 && (() => {
+                      const days = usage.github!.last14!.slice(-14);
+                      const maxCount = days.reduce((m, d) => Math.max(m, d.count), 0);
+                      return (
+                        <div className="gh-wrap">
+                          <div className="gh-heatmap" role="list" aria-label="14-day GitHub commit heatmap">
+                            {days.map((d) => (
+                              <div
+                                key={d.date}
+                                role="listitem"
+                                className={`gh-cell lv-${ghLevel(d.count, maxCount)}`}
+                                title={`${d.date}: ${d.count} commit${d.count === 1 ? "" : "s"}`}
+                              />
+                            ))}
+                          </div>
+                          <div className="gh-caption">
+                            <span>14-day cadence</span>
+                            <span>Today</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <span className="well-meta">GitHub activity unavailable.</span>
+                )}
               </div>
-              <div className="stat-cell">
-                <span>7 days</span>
-                <strong>{usage.claude?.week ?? 0}</strong>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Claude Code</span>
+                  <span className="well-meta">
+                    Today {usage.claude?.today ?? 0} · 7d {usage.claude?.week ?? 0}
+                  </span>
+                </div>
               </div>
-              <div className="stat-cell">
-                <span>Shortcut</span>
-                <strong>⌃⌥V</strong>
-              </div>
-            </div>
-          </div>
+            </>
+          )}
         </div>
       )}
 
       {/* FOCUS STUDIO (Study Block, Pomodoro, Weekly Pillars, Alarms) */}
       {tab === "focus" && <FocusStudio snapshot={study} />}
 
-      {/* SETTINGS (AI Brain, Account Switcher, Permissions, Speed Harness, Voice) */}
+      {/* SETTINGS (Compact 3-Section Split: AI · Voice · System — Zero Marathon Scrolling!) */}
       {tab === "settings" && (
         <div className="body-scroll">
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">AI Brain & Accounts</span>
-              <span className="meta-pill">
-                {settings.provider === "antigravity-cli"
-                  ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Warm" : "Standby")
-                  : providerShort[settings.provider]}
-              </span>
-            </div>
-            <div className="field">
-              <label>Provider</label>
-              <select
-                value={settings.provider}
-                onChange={(e) => {
-                  const p = e.target.value as Provider;
-                  const nextModel = DEFAULT_MODELS[p];
-                  updateSettings({ provider: p, model: nextModel });
-                }}
-              >
-                <optgroup label="Account Login (CLI)">
-                  <option value="antigravity-cli">Antigravity Login{sysInfo.clis.antigravity ? " ✓" : ""}</option>
-                  <option value="codex-cli">ChatGPT / OpenAI Login{sysInfo.clis.codex ? " ✓" : ""}</option>
-                  <option value="gemini-cli">Google Gemini Login{sysInfo.clis.gemini ? " ✓" : ""}</option>
-                  <option value="claude-cli">Claude Login{sysInfo.clis.claude ? " ✓" : ""}</option>
-                </optgroup>
-                <optgroup label="Direct API">
-                  <option value="openai">OpenAI API</option>
-                  <option value="gemini">Gemini API</option>
-                  <option value="anthropic">Anthropic API</option>
-                  <option value="ollama">Ollama Local</option>
-                  <option value="local">Offline Pet</option>
-                </optgroup>
-              </select>
-            </div>
-
-            {settings.provider !== "local" && (
-              <div className="field">
-                <div className="well-head">
-                  <label>
-                    {settings.provider === "antigravity-cli"
-                      ? "Model Family & Tier"
-                      : settings.provider === "ollama"
-                        ? "Ollama Local Models"
-                        : "Model"}
-                  </label>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span className="well-meta">{headerBadge}</span>
-                    {settings.provider === "antigravity-cli" && (
-                      <button
-                        type="button"
-                        className="micro-btn"
-                        onClick={() => refreshModels(true)}
-                        title="Refresh live models from agy"
-                      >
-                        <Icon.Refresh />
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {renderDynamicModelPicker(
-                  settings.provider,
-                  settings.model,
-                  (nextModel) => updateSettings({ model: nextModel }),
-                  "primary",
-                  false,
-                )}
-              </div>
-            )}
-
-            {settings.provider === "ollama" && (
-              <div className="field">
-                <label>Ollama URL</label>
-                <input
-                  type="text"
-                  value={settings.baseUrl}
-                  onChange={(e) => updateSettings({ baseUrl: e.target.value })}
-                  placeholder="http://127.0.0.1:11434"
-                />
-              </div>
-            )}
-
-            {(settings.provider === "openai" || settings.provider === "gemini" || settings.provider === "anthropic") && (
-              <div className="field">
-                <label>API Key</label>
-                <input
-                  type="password"
-                  value={settings.apiKey}
-                  onChange={(e) => updateSettings({ apiKey: e.target.value })}
-                  placeholder="sk-..."
-                />
-              </div>
-            )}
-
-            {/* Secondary / Backup AI (Auto-failover + 1-click Swap — 100% Toggle, Zero Manual Typing!) */}
-            <div className="backup-box">
-              <div className="well-head">
-                <label className="backup-label">Secondary AI (Auto-Fallback)</label>
-                {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
-                  <button type="button" className="gpill sm" onClick={swapPrimaryAndBackup}>
-                    <Icon.Swap />
-                    <span>Swap</span>
-                  </button>
-                )}
-              </div>
-              <div className="field">
-                <select
-                  value={settings.fallbackProvider}
-                  onChange={(e) => {
-                    const fb = e.target.value as Provider | "none";
-                    updateSettings({
-                      fallbackProvider: fb,
-                      fallbackModel: fb === "none" ? "" : DEFAULT_MODELS[fb],
-                    });
-                  }}
-                >
-                  <option value="none">Off</option>
-                  <option value="antigravity-cli">Antigravity Login</option>
-                  <option value="codex-cli">ChatGPT Login</option>
-                  <option value="gemini-cli">Gemini Login</option>
-                  <option value="claude-cli">Claude Login</option>
-                  <option value="openai">OpenAI API</option>
-                  <option value="gemini">Gemini API</option>
-                  <option value="anthropic">Claude API</option>
-                  <option value="ollama">Ollama Local</option>
-                  <option value="local">Offline Pet</option>
-                </select>
-              </div>
-              {settings.fallbackProvider !== "none" && settings.fallbackProvider !== "local" && (
-                renderDynamicModelPicker(
-                  settings.fallbackProvider,
-                  settings.fallbackModel,
-                  (nextModel) => updateSettings({ fallbackModel: nextModel }),
-                  "backup",
-                  true,
-                )
-              )}
-            </div>
-
-            <div className="link-row">
-              {PROVIDER_LINKS[settings.provider].switchKey && (
-                <button
-                  type="button"
-                  className="gpill sm"
-                  onClick={() =>
-                    postHost({
-                      type: "switchAccount",
-                      provider: PROVIDER_LINKS[settings.provider].switchKey,
-                    })
-                  }
-                >
-                  Switch Account
-                </button>
-              )}
-              {settings.provider === "antigravity-cli" && (
-                <button
-                  type="button"
-                  className="gpill sm"
-                  onClick={() => postHost({ type: "switchAccount", provider: "reset-worker" })}
-                  title="Reconnect warm worker after switching account"
-                >
-                  Refresh Login
-                </button>
-              )}
-              <button
-                type="button"
-                className="gpill sm ext-pill"
-                onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
-              >
-                <span>{PROVIDER_LINKS[settings.provider].label}</span>
-                <Icon.External />
-              </button>
-            </div>
-          </div>
-
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">macOS Permissions</span>
-              <button type="button" className="gpill sm" onClick={refreshPermissions} title="Recheck permissions">
-                <Icon.Refresh />
-              </button>
-            </div>
+          <div className="seg-mini cols-3">
             {(
               [
-                ["screen", "Screen Recording (SS)", sysInfo.permissions?.screen],
-                ["microphone", "Microphone (Voice)", sysInfo.permissions?.microphone],
-                ["speech", "Speech Recognition", sysInfo.permissions?.speech],
-              ] as const
-            ).map(([pane, label, granted]) => (
-              <div key={pane} className="perm-row">
-                <div className="perm-info">
-                  <span className="perm-name">{label}</span>
-                  <span className="perm-state">{granted ? "Allowed" : "Needs access"}</span>
-                </div>
-                <button
-                  type="button"
-                  className={`gpill sm ${granted ? "" : "active"}`}
-                  onClick={() => postHost({ type: "openSystemSettings", pane })}
-                >
-                  <span>Settings</span>
-                  <Icon.External />
-                </button>
-              </div>
+                ["ai", "AI"],
+                ["voice", "Voice"],
+                ["system", "System"],
+              ] as [SettingsSub, string][]
+            ).map(([sub, label]) => (
+              <button
+                key={sub}
+                type="button"
+                className={settingsSub === sub ? "active" : ""}
+                onClick={() => setSettingsSub(sub)}
+              >
+                {label}
+              </button>
             ))}
           </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Performance & Memory</span>
-              <div className="pill-wrap">
-                <button
-                  type="button"
-                  className="gpill sm"
-                  disabled={freeingRam}
-                  onClick={handleFreeMemory}
-                >
-                  {freeingRam ? "Freeing..." : "Free RAM"}
-                </button>
-                <button
-                  type="button"
-                  className="gpill sm"
-                  disabled={harnessBusy}
-                  onClick={runSpeedHarness}
-                >
-                  {harnessBusy ? "Testing..." : "Speed Test"}
-                </button>
+          {settingsSub === "ai" && (
+            <div className="well">
+              <div className="well-head">
+                <span className="well-title">Primary AI</span>
+                <span className="meta-pill">
+                  {settings.provider === "antigravity-cli"
+                    ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Warm" : "Standby")
+                    : providerShort[settings.provider]}
+                </span>
               </div>
-            </div>
-            <div className="stat-grid">
-              <div className="stat-cell">
-                <span>AI Latency</span>
-                <strong>{lastLatencyMs !== null ? `${(lastLatencyMs / 1000).toFixed(2)}s` : "--"}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>VisiPet RAM</span>
-                <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
-              </div>
-              <div className="stat-cell">
-                <span>CPU / FPS</span>
-                <strong>{metrics ? `${metrics.appCpuPct.toFixed(0)}% · ${pet.fps}` : `${pet.fps} fps`}</strong>
-              </div>
-            </div>
-            <div className="link-row">
-              <button
-                type="button"
-                className="gpill sm ext-pill"
-                onClick={() => postHost({ type: "openURL", url: "https://www.notion.so" })}
-              >
-                <span>Notion</span>
-                <Icon.External />
-              </button>
-              <button
-                type="button"
-                className="gpill sm ext-pill"
-                onClick={() => postHost({ type: "openURL", url: "https://github.com/gungfebrian" })}
-              >
-                <span>GitHub</span>
-                <Icon.External />
-              </button>
-              <button
-                type="button"
-                className="gpill sm"
-                onClick={() => postHost({ type: "openSystemSettings", pane: "login" })}
-              >
-                Login Items
-              </button>
-            </div>
-          </div>
 
-          <div className="well">
-            <div className="well-head">
-              <span className="well-title">Voice</span>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.autoSpeak}
-                onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
-                title="Auto-speak replies"
-              />
-            </div>
-
-            <div className="toggle-row">
-              <div className="perm-info">
-                <span className="toggle-label">Agent voice cues</span>
-                <span className="perm-state">Subtle "still thinking" (&gt;16s) &amp; "task done" voice</span>
-              </div>
-              <input
-                type="checkbox"
-                className="glass-switch"
-                checked={settings.agentVoiceCues}
-                onChange={(e) => updateSettings({ agentVoiceCues: e.target.checked })}
-              />
-            </div>
-
-            <div className="seg-mini cols-4">
-              {(
-                [
-                  ["piper", "Piper ID"],
-                  ["omnivoice", "OmniVoice"],
-                  ["apple", "Apple"],
-                  ["openai", "OpenAI"],
-                ] as [VoiceEngineType, string][]
-              ).map(([eng, label]) => (
-                <button
-                  key={eng}
-                  type="button"
-                  className={settings.voiceEngine === eng ? "active" : ""}
-                  onClick={() => updateSettings({ voiceEngine: eng })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="slider-row">
-              <span>Volume</span>
-              <input
-                type="range"
-                min={0.5}
-                max={2.5}
-                step={0.1}
-                value={settings.voiceVolume}
-                onChange={(e) => updateSettings({ voiceVolume: Number(e.target.value) })}
-              />
-              <code>{Math.round(settings.voiceVolume * 100)}%</code>
-            </div>
-
-            <VoicePersonaDrawer
-              activeId={settings.voicePersonaId}
-              customPersonas={customPersonas}
-              onSelect={(p) => {
-                updateSettings({
-                  voicePersonaId: p.id,
-                  omniInstruct: p.omniInstruct,
-                  ...(p.appleVoice ? { appleVoiceName: p.appleVoice } : {}),
-                  ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
-                  ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
-                });
-              }}
-              onSaveCustom={(nextList, selectId) => {
-                setCustomPersonas(nextList);
-                saveCustomPersonas(nextList);
-                if (selectId) {
-                  const chosen = resolvePersona(selectId, nextList);
-                  updateSettings({ voicePersonaId: chosen.id, omniInstruct: chosen.omniInstruct });
-                }
-              }}
-              onPreview={(p) => {
-                sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
-                const sample = settings.sttLocale === "id-ID" ? p.sampleLineId : p.sampleLineEn;
-                speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
-              }}
-            />
-
-            {settings.voiceEngine === "omnivoice" && (
               <div className="field">
-                <label>Voice style (OmniVoice MLX)</label>
-                <input
-                  type="text"
-                  value={settings.omniInstruct}
-                  onChange={(e) => updateSettings({ omniInstruct: e.target.value })}
-                />
+                <select
+                  value={settings.provider}
+                  onChange={(e) => {
+                    const p = e.target.value as Provider;
+                    updateSettings({ provider: p, model: DEFAULT_MODELS[p] });
+                  }}
+                >
+                  <optgroup label="Account Login (CLI)">
+                    <option value="antigravity-cli">Antigravity Login{sysInfo.clis.antigravity ? " ✓" : ""}</option>
+                    <option value="codex-cli">ChatGPT / OpenAI Login{sysInfo.clis.codex ? " ✓" : ""}</option>
+                    <option value="gemini-cli">Google Gemini Login{sysInfo.clis.gemini ? " ✓" : ""}</option>
+                    <option value="claude-cli">Claude Login{sysInfo.clis.claude ? " ✓" : ""}</option>
+                  </optgroup>
+                  <optgroup label="Direct API & Local">
+                    <option value="openai">OpenAI API</option>
+                    <option value="gemini">Gemini API</option>
+                    <option value="anthropic">Anthropic API</option>
+                    <option value="ollama">Ollama Local</option>
+                    <option value="local">Offline Pet</option>
+                  </optgroup>
+                </select>
               </div>
-            )}
 
-            {settings.voiceEngine === "apple" && (
-              <>
+              {settings.provider !== "local" && (
                 <div className="field">
-                  <label>Voice</label>
-                  <select
-                    value={settings.appleVoiceName}
-                    onChange={(e) => updateSettings({ appleVoiceName: e.target.value })}
-                  >
-                    {sysInfo.voices.length === 0 && <option value="Damayanti">Damayanti</option>}
-                    {sysInfo.voices.map((v) => (
-                      <option key={`${v.id}-${v.lang}`} value={v.id}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="well-head">
+                    <label>
+                      {settings.provider === "antigravity-cli"
+                        ? "Model & Effort"
+                        : settings.provider === "ollama"
+                          ? "Ollama Engine"
+                          : "Model"}
+                    </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                      <span className="well-meta">{headerBadge}</span>
+                      {settings.provider === "antigravity-cli" && (
+                        <button
+                          type="button"
+                          className="micro-btn"
+                          onClick={() => refreshModels(true)}
+                          title="Refresh live models from agy"
+                        >
+                          <Icon.Refresh />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {renderDynamicModelPicker(
+                    settings.provider,
+                    settings.model,
+                    (nextModel) => updateSettings({ model: nextModel }),
+                    "primary",
+                    true,
+                  )}
                 </div>
-                <div className="slider-row">
-                  <span>Speed</span>
+              )}
+
+              {settings.provider === "ollama" && (
+                <div className="field">
+                  <label>Ollama URL</label>
                   <input
-                    type="range"
-                    min={130}
-                    max={250}
-                    step={5}
-                    value={settings.appleRateWpm}
-                    onChange={(e) => updateSettings({ appleRateWpm: Number(e.target.value) })}
+                    type="text"
+                    value={settings.baseUrl}
+                    onChange={(e) => updateSettings({ baseUrl: e.target.value })}
+                    placeholder="http://127.0.0.1:11434"
                   />
-                  <code>{settings.appleRateWpm}</code>
                 </div>
-              </>
-            )}
+              )}
 
-            {settings.voiceEngine === "openai" && (
-              <>
-                <div className="grid-2">
-                  <div className="field">
-                    <label>Voice</label>
-                    <select
-                      value={settings.openaiVoice}
-                      onChange={(e) => updateSettings({ openaiVoice: e.target.value })}
-                    >
-                      {OPENAI_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Model</label>
-                    <select
-                      value={settings.openaiTtsModel}
-                      onChange={(e) => updateSettings({ openaiTtsModel: e.target.value })}
-                    >
-                      <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
-                      <option value="tts-1">tts-1</option>
-                    </select>
-                  </div>
-                </div>
+              {(settings.provider === "openai" || settings.provider === "gemini" || settings.provider === "anthropic") && (
                 <div className="field">
-                  <label>OpenAI TTS Key</label>
+                  <label>API Key</label>
                   <input
                     type="password"
-                    value={settings.openaiTtsKey}
-                    onChange={(e) => updateSettings({ openaiTtsKey: e.target.value })}
+                    value={settings.apiKey}
+                    onChange={(e) => updateSettings({ apiKey: e.target.value })}
                     placeholder="sk-..."
                   />
                 </div>
-              </>
-            )}
+              )}
 
-            <div className="grid-2">
-              <div className="field">
-                <label>Language</label>
-                <select
-                  value={settings.sttLocale}
-                  onChange={(e) => updateSettings({ sttLocale: e.target.value as "id-ID" | "en-US" })}
-                >
-                  <option value="id-ID">Indonesia</option>
-                  <option value="en-US">English</option>
-                </select>
+              {/* Important/Unimportant Tier: Collapsed Backup AI Disclosure (0 clutter until opened!) */}
+              <div className="persona-disclosure">
+                <div className="backup-summary-row">
+                  <button
+                    type="button"
+                    className="persona-summary compact"
+                    onClick={() => setBackupOpen((v) => !v)}
+                    aria-expanded={backupOpen}
+                  >
+                    <span className="persona-summary-left">
+                      <span className="persona-kicker">Backup AI</span>
+                      <span className="meta-pill">
+                        {settings.fallbackProvider === "none"
+                          ? "Off"
+                          : providerShort[settings.fallbackProvider]}
+                      </span>
+                    </span>
+                    <span className={`persona-chev ${backupOpen ? "open" : ""}`}>
+                      <Icon.ChevronDown />
+                    </span>
+                  </button>
+                  {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      style={{ marginRight: 7 }}
+                      onClick={swapPrimaryAndBackup}
+                      title="Swap Primary & Backup AI"
+                    >
+                      <Icon.Swap />
+                      <span>Swap</span>
+                    </button>
+                  )}
+                </div>
+
+                {backupOpen && (
+                  <div className="persona-drawer">
+                    <div className="field">
+                      <select
+                        value={settings.fallbackProvider}
+                        onChange={(e) => {
+                          const fb = e.target.value as Provider | "none";
+                          updateSettings({
+                            fallbackProvider: fb,
+                            fallbackModel: fb === "none" ? "" : DEFAULT_MODELS[fb],
+                          });
+                        }}
+                      >
+                        <option value="none">Off</option>
+                        <option value="antigravity-cli">Antigravity Login</option>
+                        <option value="codex-cli">ChatGPT Login</option>
+                        <option value="gemini-cli">Gemini Login</option>
+                        <option value="claude-cli">Claude Login</option>
+                        <option value="openai">OpenAI API</option>
+                        <option value="gemini">Gemini API</option>
+                        <option value="anthropic">Claude API</option>
+                        <option value="ollama">Ollama Local</option>
+                        <option value="local">Offline Pet</option>
+                      </select>
+                    </div>
+                    {settings.fallbackProvider !== "none" && settings.fallbackProvider !== "local" && (
+                      renderDynamicModelPicker(
+                        settings.fallbackProvider,
+                        settings.fallbackModel,
+                        (nextModel) => updateSettings({ fallbackModel: nextModel }),
+                        "backup",
+                        true,
+                      )
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="field" style={{ justifyContent: "flex-end" }}>
+
+              <div className="link-row">
+                {PROVIDER_LINKS[settings.provider].switchKey && (
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() =>
+                      postHost({
+                        type: "switchAccount",
+                        provider: PROVIDER_LINKS[settings.provider].switchKey,
+                      })
+                    }
+                  >
+                    Switch Account
+                  </button>
+                )}
+                {settings.provider === "antigravity-cli" && (
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() => postHost({ type: "switchAccount", provider: "reset-worker" })}
+                    title="Reconnect warm worker after switching account"
+                  >
+                    Refresh Login
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="gpill emerald"
+                  className="gpill xs ext-pill"
+                  onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
+                >
+                  <span>{PROVIDER_LINKS[settings.provider].label}</span>
+                  <Icon.External />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {settingsSub === "voice" && (
+            <div className="well">
+              <div className="toggle-row">
+                <span className="toggle-label">Auto-speak replies</span>
+                <input
+                  type="checkbox"
+                  className="glass-switch"
+                  checked={settings.autoSpeak}
+                  onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
+                />
+              </div>
+
+              <div className="toggle-row">
+                <div className="perm-info">
+                  <span className="toggle-label">Agent voice cues</span>
+                  <span className="perm-state">Subtle &quot;thinking&quot; (&gt;16s) &amp; &quot;done&quot;</span>
+                </div>
+                <input
+                  type="checkbox"
+                  className="glass-switch"
+                  checked={settings.agentVoiceCues}
+                  onChange={(e) => updateSettings({ agentVoiceCues: e.target.checked })}
+                />
+              </div>
+
+              <div className="seg-mini cols-4">
+                {(
+                  [
+                    ["piper", "Piper"],
+                    ["omnivoice", "Omni"],
+                    ["apple", "Apple"],
+                    ["openai", "OpenAI"],
+                  ] as [VoiceEngineType, string][]
+                ).map(([eng, label]) => (
+                  <button
+                    key={eng}
+                    type="button"
+                    className={settings.voiceEngine === eng ? "active" : ""}
+                    onClick={() => {
+                      setVoiceHint("");
+                      updateSettings({ voiceEngine: eng });
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="slider-row">
+                <span>Volume</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.5}
+                  step={0.1}
+                  value={settings.voiceVolume}
+                  onChange={(e) => updateSettings({ voiceVolume: Number(e.target.value) })}
+                />
+                <code>{Math.round(settings.voiceVolume * 100)}%</code>
+              </div>
+
+              <VoicePersonaDrawer
+                activeId={settings.voicePersonaId}
+                customPersonas={customPersonas}
+                onSelect={(p) => {
+                  const wantOmni = Boolean(p.refAudioPath) && Boolean(sysInfo.localVoices?.omnivoice);
+                  updateSettings({
+                    voicePersonaId: p.id,
+                    omniInstruct: p.omniInstruct,
+                    ...(wantOmni ? { voiceEngine: "omnivoice" } : {}),
+                    ...(p.appleVoice ? { appleVoiceName: p.appleVoice } : {}),
+                    ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
+                    ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
+                  });
+                }}
+                onSaveCustom={(nextList, selectId) => {
+                  setCustomPersonas(nextList);
+                  saveCustomPersonas(nextList);
+                  if (selectId) {
+                    const chosen = resolvePersona(selectId, nextList);
+                    const wantOmni = Boolean(chosen.refAudioPath) && Boolean(sysInfo.localVoices?.omnivoice);
+                    updateSettings({
+                      voicePersonaId: chosen.id,
+                      omniInstruct: chosen.omniInstruct,
+                      ...(wantOmni ? { voiceEngine: "omnivoice" } : {}),
+                    });
+                  }
+                }}
+                onPreview={(p) => {
+                  sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
+                  const sample = settings.sttLocale === "id-ID" ? p.sampleLineId : p.sampleLineEn;
+                  speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
+                }}
+              />
+
+              {settings.voiceEngine === "omnivoice" && (
+                <div className="field">
+                  <label>OmniVoice style</label>
+                  <input
+                    type="text"
+                    value={settings.omniInstruct}
+                    onChange={(e) => updateSettings({ omniInstruct: e.target.value })}
+                  />
+                </div>
+              )}
+
+              {settings.voiceEngine === "apple" && (
+                <>
+                  <div className="field">
+                    <label>Apple Voice</label>
+                    <select
+                      value={settings.appleVoiceName}
+                      onChange={(e) => updateSettings({ appleVoiceName: e.target.value })}
+                    >
+                      {sysInfo.voices.length === 0 && <option value="Damayanti">Damayanti</option>}
+                      {sysInfo.voices.map((v) => (
+                        <option key={`${v.id}-${v.lang}`} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="slider-row">
+                    <span>Speed</span>
+                    <input
+                      type="range"
+                      min={130}
+                      max={250}
+                      step={5}
+                      value={settings.appleRateWpm}
+                      onChange={(e) => updateSettings({ appleRateWpm: Number(e.target.value) })}
+                    />
+                    <code>{settings.appleRateWpm}</code>
+                  </div>
+                </>
+              )}
+
+              {settings.voiceEngine === "openai" && (
+                <>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>Voice</label>
+                      <select
+                        value={settings.openaiVoice}
+                        onChange={(e) => updateSettings({ openaiVoice: e.target.value })}
+                      >
+                        {OPENAI_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Model</label>
+                      <select
+                        value={settings.openaiTtsModel}
+                        onChange={(e) => updateSettings({ openaiTtsModel: e.target.value })}
+                      >
+                        <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
+                        <option value="tts-1">tts-1</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>OpenAI TTS Key</label>
+                    <input
+                      type="password"
+                      value={settings.openaiTtsKey}
+                      onChange={(e) => updateSettings({ openaiTtsKey: e.target.value })}
+                      placeholder="sk-..."
+                    />
+                  </div>
+                </>
+              )}
+
+              {voiceHint && <span className="well-meta">{voiceHint}</span>}
+
+              <div className="grid-2">
+                <div className="field">
+                  <select
+                    value={settings.sttLocale}
+                    onChange={(e) => updateSettings({ sttLocale: e.target.value as "id-ID" | "en-US" })}
+                  >
+                    <option value="id-ID">Indonesia</option>
+                    <option value="en-US">English</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className={`gpill ${voiceStatus === "speaking" || speaking ? "recording" : "emerald"}`}
                   style={{ height: 34 }}
                   onClick={() => {
+                    if (voiceStatus === "speaking" || voiceStatus === "generating" || speaking) {
+                      postHost({ type: "stopSpeak" });
+                      setVoiceStatus("idle");
+                      return;
+                    }
                     const activeP = resolvePersona(settings.voicePersonaId, customPersonas);
                     sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
                     speakText(
@@ -2513,11 +2695,127 @@ export function GlassPanelApp() {
                     );
                   }}
                 >
-                  Test Voice
+                  {voiceStatus === "generating"
+                    ? "Generating..."
+                    : voiceStatus === "speaking" || speaking
+                      ? "Stop Voice"
+                      : "Test Voice"}
                 </button>
               </div>
             </div>
-          </div>
+          )}
+
+          {settingsSub === "system" && (
+            <>
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Memory &amp; Speed</span>
+                  <div className="pill-wrap compact-gap">
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      disabled={freeingRam}
+                      onClick={handleFreeMemory}
+                    >
+                      {freeingRam ? "..." : "Free RAM"}
+                    </button>
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      disabled={harnessBusy}
+                      onClick={runSpeedHarness}
+                    >
+                      {harnessBusy ? "..." : "Speed Test"}
+                    </button>
+                  </div>
+                </div>
+                <div className="stat-grid">
+                  <div className="stat-cell">
+                    <span>Latency</span>
+                    <strong>{lastLatencyMs !== null ? `${(lastLatencyMs / 1000).toFixed(2)}s` : "--"}</strong>
+                  </div>
+                  <div className="stat-cell">
+                    <span>VisiPet</span>
+                    <strong>{metrics ? `${metrics.appRamMB} MB` : "--"}</strong>
+                  </div>
+                  <div className="stat-cell">
+                    <span>CPU · FPS</span>
+                    <strong>{metrics ? `${metrics.appCpuPct.toFixed(0)}% · ${pet.fps}` : `${pet.fps}`}</strong>
+                  </div>
+                </div>
+                {metrics && (
+                  <div className="worker-strip">
+                    <span className={`worker-chip ${metrics.agyRunning ? "on" : ""}`}>
+                      Agy · {metrics.agyRunning ? `${metrics.agyRamMB}MB` : "Off"}
+                    </span>
+                    <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
+                      TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB}MB` : "Off"}
+                    </span>
+                    <span className={`worker-chip ${metrics.ollamaRunning ? "on" : ""}`}>
+                      Ollama · {metrics.ollamaRunning ? `${metrics.ollamaRamMB}MB` : "Off"}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">macOS Permissions</span>
+                  <button type="button" className="micro-btn" onClick={refreshPermissions} title="Recheck permissions">
+                    <Icon.Refresh />
+                  </button>
+                </div>
+                {(
+                  [
+                    ["screen", "Screen Recording", sysInfo.permissions?.screen],
+                    ["microphone", "Microphone", sysInfo.permissions?.microphone],
+                    ["speech", "Speech Recognition", sysInfo.permissions?.speech],
+                  ] as const
+                ).map(([pane, label, granted]) => (
+                  <div key={pane} className="perm-row">
+                    <div className="perm-info">
+                      <span className="perm-name">{label}</span>
+                      <span className="perm-state">{granted ? "Allowed" : "Needs access"}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`gpill xs ${granted ? "" : "active"}`}
+                      onClick={() => postHost({ type: "openSystemSettings", pane })}
+                    >
+                      <span>Open</span>
+                      <Icon.External />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="link-row">
+                <button
+                  type="button"
+                  className="gpill xs"
+                  onClick={() => postHost({ type: "openSystemSettings", pane: "login" })}
+                >
+                  Login Items
+                </button>
+                <button
+                  type="button"
+                  className="gpill xs ext-pill"
+                  onClick={() => postHost({ type: "openURL", url: "https://www.notion.so" })}
+                >
+                  <span>Notion</span>
+                  <Icon.External />
+                </button>
+                <button
+                  type="button"
+                  className="gpill xs ext-pill"
+                  onClick={() => postHost({ type: "openURL", url: "https://github.com/gungfebrian" })}
+                >
+                  <span>GitHub</span>
+                  <Icon.External />
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

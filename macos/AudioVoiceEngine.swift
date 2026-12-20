@@ -13,14 +13,17 @@ import UniformTypeIdentifiers
 //     2. OmniVoice MLX (TA voice-lab, Apple Silicon neural with emotion `instruct`)
 //     3. Apple Native (`say -o tmp.wav --data-format=LEF32@24000`, zero AVSpeechSynthesizer.write bugs!)
 //     4. OpenAI Neural TTS (`gpt-4o-mini-tts` PCM 24kHz)
-final class AudioVoiceEngine: NSObject {
+final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     var onVoiceLevel: ((Float?) -> Void)?
     var onSpeechState: ((Bool) -> Void)?
+    var onVoiceStatus: ((_ state: String, _ detail: String?) -> Void)?
     var onSttEvent: (([String: Any]) -> Void)?
 
-    // Dedicated playback-only engine
+    // Dedicated playback-only engine (+ guaranteed AVAudioPlayer fallback if HAL route changes)
     private let playEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
+    private var fallbackPlayer: AVAudioPlayer?
+    private var fallbackToken: UUID?
     private var playAttached = false
     private var playTapInstalled = false
     private var activeTempFile: URL?
@@ -73,10 +76,23 @@ final class AudioVoiceEngine: NSObject {
             object: playEngine,
             queue: .main
         ) { [weak self] _ in
-            self?.stopSpeaking()
-            self?.playEngine.stop()
-            self?.setupPlayEngine()
+            guard let self = self else { return }
+            self.stopSpeaking()
+            self.resetPlayEngineGraph()
+            self.setupPlayEngine()
         }
+    }
+
+    private func resetPlayEngineGraph() {
+        if playTapInstalled {
+            playEngine.mainMixerNode.removeTap(onBus: 0)
+            playTapInstalled = false
+        }
+        playerNode.stop()
+        if playEngine.isRunning {
+            playEngine.stop()
+        }
+        playEngine.reset()
     }
 
     deinit {
@@ -180,6 +196,9 @@ final class AudioVoiceEngine: NSObject {
 
     func stopSpeaking() {
         activeSpeakToken = nil
+        fallbackToken = nil
+        fallbackPlayer?.stop()
+        fallbackPlayer = nil
         playerNode.stop()
         if let tmp = activeTempFile {
             try? FileManager.default.removeItem(at: tmp)
@@ -191,6 +210,37 @@ final class AudioVoiceEngine: NSObject {
             DispatchQueue.main.async { [weak self] in
                 self?.onSpeechState?(false)
             }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.onVoiceStatus?("idle", nil)
+        }
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let tok = fallbackToken
+        fallbackPlayer = nil
+        fallbackToken = nil
+        if let t = tok {
+            DispatchQueue.main.async { [weak self] in
+                self?.finishPlayback(token: t)
+            }
+        }
+    }
+
+    private func playViaFallbackPlayer(_ url: URL, token: UUID) -> Bool {
+        do {
+            let p = try AVAudioPlayer(contentsOf: url)
+            p.delegate = self
+            p.prepareToPlay()
+            guard p.play() else { return false }
+            fallbackPlayer = p
+            fallbackToken = token
+            isSpeakingFlag = true
+            onSpeechState?(true)
+            onVoiceStatus?("speaking", nil)
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -213,24 +263,44 @@ final class AudioVoiceEngine: NSObject {
                     return
                 }
                 self.activeTempFile = finalURL
-                self.setupPlayEngine()
 
-                // Reconnect playerNode with the exact audioFile processing format so mainMixerNode upmixes mono->stereo natively!
+                // Stop engine cleanly before reconnecting format (fixes Piper 22050Hz <-> OmniVoice/Apple 24000Hz & CoreAudio -10877!)
                 self.playerNode.stop()
+                if self.playEngine.isRunning {
+                    self.playEngine.stop()
+                }
+                self.setupPlayEngine()
                 self.playEngine.disconnectNodeOutput(self.playerNode)
                 self.playEngine.connect(self.playerNode, to: self.playEngine.mainMixerNode, format: audioFile.processingFormat)
-                if !self.playEngine.isRunning {
+                self.playEngine.prepare()
+
+                var started = false
+                do {
+                    try self.playEngine.start()
+                    started = true
+                } catch {
+                    // One clean graph reset & retry (recovers from mic/AirPods audio route changes)
+                    self.resetPlayEngineGraph()
+                    self.setupPlayEngine()
+                    self.playEngine.disconnectNodeOutput(self.playerNode)
+                    self.playEngine.connect(self.playerNode, to: self.playEngine.mainMixerNode, format: audioFile.processingFormat)
                     self.playEngine.prepare()
-                    do {
-                        try self.playEngine.start()
-                    } catch {
-                        self.finishPlayback(token: token)
-                        return
+                    if (try? self.playEngine.start()) != nil {
+                        started = true
                     }
+                }
+
+                if !started {
+                    // Guaranteed fallback player so voice NEVER goes silent!
+                    if !self.playViaFallbackPlayer(finalURL, token: token) {
+                        self.finishPlayback(token: token)
+                    }
+                    return
                 }
 
                 self.isSpeakingFlag = true
                 self.onSpeechState?(true)
+                self.onVoiceStatus?("speaking", nil)
                 self.startRmsPump()
 
                 self.playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -550,6 +620,8 @@ final class AudioVoiceEngine: NSObject {
     private func finishPlayback(token: UUID) {
         guard activeSpeakToken == token else { return }
         activeSpeakToken = nil
+        fallbackToken = nil
+        fallbackPlayer = nil
         if let tmp = activeTempFile {
             try? FileManager.default.removeItem(at: tmp)
             activeTempFile = nil
@@ -559,6 +631,7 @@ final class AudioVoiceEngine: NSObject {
             stopRmsPump()
             onSpeechState?(false)
         }
+        onVoiceStatus?("idle", nil)
     }
 
     // MARK: - Engine 1: Fixed Apple Native (`say` -> Float32 WAV -> AVAudioPlayerNode)
@@ -570,6 +643,9 @@ final class AudioVoiceEngine: NSObject {
 
         let token = UUID()
         activeSpeakToken = token
+        DispatchQueue.main.async { [weak self] in
+            self?.onVoiceStatus?("generating", "apple")
+        }
         let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-say-\(token.uuidString).wav")
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -694,13 +770,19 @@ final class AudioVoiceEngine: NSObject {
         workerCachedPid = nil
         os_unfair_lock_unlock(&workerMetaLock)
         workerQueue.async { [weak self] in
-            self?.workerStdout?.readabilityHandler = nil
-            try? self?.workerStdin?.close()
-            if let p = self?.workerProcess, p.isRunning { p.terminate() }
-            self?.workerProcess = nil
-            self?.workerStdin = nil
-            self?.workerStdout = nil
-            self?.workerPending.removeAll()
+            guard let self = self else { return }
+            self.workerStdout?.readabilityHandler = nil
+            try? self.workerStdin?.close()
+            if let p = self.workerProcess, p.isRunning { p.terminate() }
+            self.workerProcess = nil
+            self.workerStdin = nil
+            self.workerStdout = nil
+            self.workerLineBuf.removeAll(keepingCapacity: false)
+            let pending = self.workerPending
+            self.workerPending.removeAll()
+            for (_, cb) in pending {
+                cb(false, nil, "worker_stopped")
+            }
         }
     }
 
@@ -712,6 +794,9 @@ final class AudioVoiceEngine: NSObject {
 
         let token = UUID()
         activeSpeakToken = token
+        DispatchQueue.main.async { [weak self] in
+            self?.onVoiceStatus?("generating", engineName)
+        }
         let outURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("visipet-\(engineName)-\(token.uuidString).wav")
 
         workerQueue.async { [weak self] in
@@ -719,22 +804,35 @@ final class AudioVoiceEngine: NSObject {
             os_unfair_lock_lock(&self.workerMetaLock)
             self.workerLastUsedAt = Date()
             os_unfair_lock_unlock(&self.workerMetaLock)
+
+            let reqId = token.uuidString
+            let fallbackToApple: () -> Void = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.activeSpeakToken == token else { return }
+                    self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
+                }
+            }
+
             guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
-                DispatchQueue.main.async { self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume) }
+                fallbackToApple()
                 return
             }
 
-            let reqId = token.uuidString
+            let watchdog = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                if let cb = self.workerPending.removeValue(forKey: reqId) {
+                    cb(false, nil, "timeout")
+                }
+            }
+            self.workerQueue.asyncAfter(deadline: .now() + 20.0, execute: watchdog)
+
             self.workerPending[reqId] = { [weak self] ok, path, _ in
+                watchdog.cancel()
                 guard let self = self else { return }
                 if ok, let p = path, FileManager.default.fileExists(atPath: p) {
                     self.playWavFile(URL(fileURLWithPath: p), token: token, fx: fx, text: trimmed, volume: volume)
                 } else {
-                    DispatchQueue.main.async {
-                        if self.activeSpeakToken == token {
-                            self.speakApple(text: trimmed, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
-                        }
-                    }
+                    fallbackToApple()
                 }
             }
 
@@ -748,10 +846,31 @@ final class AudioVoiceEngine: NSObject {
                 "refAudio": refAudio,
                 "refText": refText
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: req),
-               var str = String(data: data, encoding: .utf8) {
-                str.append("\n")
-                try? stdin.write(contentsOf: Data(str.utf8))
+            guard let data = try? JSONSerialization.data(withJSONObject: req),
+                  var str = String(data: data, encoding: .utf8) else {
+                watchdog.cancel()
+                self.workerPending.removeValue(forKey: reqId)
+                fallbackToApple()
+                return
+            }
+            str.append("\n")
+            do {
+                try stdin.write(contentsOf: Data(str.utf8))
+            } catch {
+                // Broken pipe or dead worker: tear down cleanly and fall back to Apple voice immediately!
+                watchdog.cancel()
+                self.workerPending.removeValue(forKey: reqId)
+                self.workerStdout?.readabilityHandler = nil
+                try? self.workerStdin?.close()
+                if let p = self.workerProcess, p.isRunning { p.terminate() }
+                self.workerProcess = nil
+                self.workerStdin = nil
+                self.workerStdout = nil
+                self.workerLineBuf.removeAll(keepingCapacity: false)
+                os_unfair_lock_lock(&self.workerMetaLock)
+                self.workerCachedPid = nil
+                os_unfair_lock_unlock(&self.workerMetaLock)
+                fallbackToApple()
             }
         }
     }
@@ -768,6 +887,9 @@ final class AudioVoiceEngine: NSObject {
 
         let token = UUID()
         activeSpeakToken = token
+        DispatchQueue.main.async { [weak self] in
+            self?.onVoiceStatus?("generating", "openai")
+        }
         guard let url = URL(string: "https://api.openai.com/v1/audio/speech") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

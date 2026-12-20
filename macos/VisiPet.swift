@@ -359,6 +359,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             self.sendPetCommand(["speechActive": speaking])
             self.sendGlassEvent(["type": "speechState", "speaking": speaking])
         }
+        voiceEngine.onVoiceStatus = { [weak self] state, detail in
+            guard let self = self else { return }
+            self.sendGlassEvent(["type": "voiceStatus", "state": state, "detail": detail ?? ""])
+        }
         voiceEngine.onSttEvent = { [weak self] payload in
             guard let self = self else { return }
             if let listening = payload["listening"] as? Bool {
@@ -502,8 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         guard !trimmed.isEmpty else { return }
         let local = AudioVoiceEngine.localVoiceAvailability()
         let fx = voicePrefs.fx
-        let useClone = !voicePrefs.refAudio.isEmpty && local["omnivoice"] == true
-        let eng = useClone ? "omnivoice" : voicePrefs.engine
+        let eng = voicePrefs.engine
 
         if eng == "openai" && !voicePrefs.openaiKey.isEmpty {
             voiceEngine.speakOpenAI(
@@ -623,10 +626,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func studyBarPayload(from snap: [String: Any]) -> Any {
+        guard let active = snap["active"] as? [String: Any] else { return NSNull() }
+        let phase = (active["phase"] as? String) ?? "study"
+        let track = (active["track"] as? String) ?? "Focus"
+        let paused = (active["paused"] as? Bool) ?? false
+        let remainingSec = (active["remainingSec"] as? Int) ?? 0
+        let plannedMin = max(1, (active["plannedMin"] as? Int) ?? 25)
+        let breakMin = max(1, (active["breakMin"] as? Int) ?? 5)
+        let totalSec = (phase == "break" ? breakMin : plannedMin) * 60
+        return [
+            "active": true,
+            "phase": phase,
+            "track": track,
+            "paused": paused,
+            "remainingSec": remainingSec,
+            "totalSec": totalSec
+        ]
+    }
+
     private func wireStudyEngine() {
         studyEngine.onStateChange = { [weak self] snap in
             guard let self = self else { return }
             self.sendGlassEvent(["type": "studyState", "snapshot": snap])
+            self.sendPetCommand(["studyBar": self.studyBarPayload(from: snap)])
             self.updateStudyMenuBar(from: snap)
         }
         studyEngine.onHalfway = { [weak self] _, _, remainingMin in
@@ -739,6 +762,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 next.gazeMode = g
                 behaviorEngine.applyConfig(next)
             }
+            sendPetCommand(["studyBar": studyBarPayload(from: studyEngine.snapshotDict())])
+        case "openFocus":
+            triggerFocusHotkey()
         case "toggleGlass":
             setGlassOpen(!isGlassOpen)
         case "openGlass":
@@ -1007,6 +1033,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 resolveProxy(on: senderWebView, id: id, payload: ["ok": true])
             }
         case "syncVoicePrefs":
+            let prevEngine = voicePrefs.engine
             if let p = body["personaId"] as? String { voicePrefs.personaId = p }
             if let e = body["engine"] as? String { voicePrefs.engine = e }
             if let f = body["fx"] as? String { voicePrefs.fx = f }
@@ -1032,8 +1059,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voicePrefs.volume = clamped
                 voiceEngine.volumeBoost = clamped
             }
-            // Free local Python TTS worker immediately when user switches to Apple or OpenAI without voice clone!
-            if (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") && voicePrefs.refAudio.isEmpty {
+            // Free local Python TTS worker immediately when user switches away from Piper/OmniVoice!
+            if (prevEngine == "piper" || prevEngine == "omnivoice") &&
+               (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") {
                 voiceEngine.shutdownLocalWorker()
             }
             sendPetCommand(["personaId": voicePrefs.personaId])
