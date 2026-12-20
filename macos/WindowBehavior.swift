@@ -153,7 +153,7 @@ final class WindowBehaviorEngine {
             guard !isTeleporting else { return }
             isTeleporting = true
             onPortalFx?("depart")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.27) { [weak self] in
                 guard let self = self else { return }
                 self.setPetAlpha(0.0)
                 self.setPetOrigin(dest)
@@ -163,7 +163,7 @@ final class WindowBehaviorEngine {
                     self.currentAlpha = 1.0
                     self.setPetAlpha(1.0)
                     self.onPortalFx?("arrive")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
                         self?.isTeleporting = false
                     }
                 }

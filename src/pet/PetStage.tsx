@@ -60,7 +60,9 @@ function shortTrackName(track: string): string {
   return first.length > 9 ? `${first.slice(0, 8)}…` : first;
 }
 
-// Zero-Idle-Cost Particle System: ONLY mounts during 450ms teleport depart/arrive, unmounts to 0% CPU when idle!
+// Zero-Idle-Cost Singularity Portal FX (Black-Hole implosion on depart -> White-Hole bloom on arrive).
+// Mounted ONLY in the stage layer OUTSIDE the transforming avatar so the portal stays rock-steady while Visi
+// gets sucked into / pops out of the singularity dot! Unmounts completely to 0% CPU when idle.
 function TeleportParticles({ phase }: { phase: "depart" | "arrive" }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -78,131 +80,149 @@ function TeleportParticles({ phase }: { phase: "depart" | "arrive" }) {
     ctx.scale(dpr, dpr);
 
     const cx = w * 0.5;
-    const cy = h * 0.5;
-    const maxR = Math.min(w, h) * 0.44;
-    const count = phase === "arrive" ? 28 : 22;
+    const cy = h * 0.54;
+    const maxR = Math.min(w, h) * 0.40;
+    const count = phase === "depart" ? 26 : 24;
 
-    type Spark = {
+    type Mote = {
       angle: number;
-      dist: number;
-      vDist: number;
-      vAngle: number;
+      startR: number;
+      endR: number;
+      spin: number;
       size: number;
+      delay: number;
       tint: string;
-      alpha: number;
-      twinkle: number;
     };
 
-    const palette = ["#ffffff", "#d9f9ff", "#6eeba5", "#e2d9ff", "#ffffff"];
-    const sparks: Spark[] = Array.from({ length: count }, (_, i) => {
-      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+    const palette = ["#ffffff", "#e6f3ff", "#c7f9e5", "#ffffff"];
+    const motes: Mote[] = Array.from({ length: count }, (_, i) => {
+      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.28;
       if (phase === "depart") {
+        // Spiral inward into the singularity dot (black-hole suction)
         return {
           angle: a,
-          dist: maxR * (0.48 + Math.random() * 0.55),
-          vDist: -(maxR * (2.2 + Math.random() * 1.4)),
-          vAngle: 4.5 + Math.random() * 3.5,
-          size: 1.5 + Math.random() * 2.4,
+          startR: maxR * (0.58 + Math.random() * 0.42),
+          endR: 0,
+          spin: -(3.6 + Math.random() * 2.4),
+          size: 1.0 + Math.random() * 1.4,
+          delay: Math.random() * 0.14,
           tint: palette[i % palette.length],
-          alpha: 0.95,
-          twinkle: Math.random() * Math.PI * 2,
         };
       }
+      // Radiate gently out from the white-hole pinprick and dissolve
       return {
         angle: a,
-        dist: maxR * (0.08 + Math.random() * 0.16),
-        vDist: maxR * (1.7 + Math.random() * 1.9),
-        vAngle: (Math.random() - 0.5) * 2.2,
-        size: 1.4 + Math.random() * 2.6,
+        startR: 2,
+        endR: maxR * (0.46 + Math.random() * 0.46),
+        spin: 2.1 + Math.random() * 1.6,
+        size: 1.0 + Math.random() * 1.4,
+        delay: Math.random() * 0.10,
         tint: palette[i % palette.length],
-        alpha: 1,
-        twinkle: Math.random() * Math.PI * 2,
       };
     });
 
-    const durationMs = phase === "depart" ? 280 : 480;
+    const durationMs = phase === "depart" ? 290 : 390;
     const start = performance.now();
-    let last = start;
     let rafId = 0;
 
     const draw = (now: number) => {
       const elapsed = now - start;
-      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
-      last = now;
       const t = Math.min(1, elapsed / durationMs);
-
       ctx.clearRect(0, 0, w, h);
 
-      // Luminous portal shockwave rings
-      if (phase === "arrive") {
-        const ringR = maxR * (0.18 + 0.92 * (1 - Math.pow(1 - t, 3)));
-        const ringAlpha = Math.max(0, (1 - t) * 0.78);
-        ctx.save();
+      if (phase === "depart") {
+        // Black-hole singularity dot: opens cleanly in the middle, sucks Visi + motes in, snaps shut!
+        const holeOpen = t < 0.72 ? Math.sin((t / 0.72) * (Math.PI * 0.5)) : Math.max(0, 1 - (t - 0.72) / 0.28);
+        const holeR = Math.max(1.2, maxR * 0.24 * holeOpen);
+
+        // Subtle soft dark gravity well + razor-thin luminous event-horizon rim (NO big overlapping circle!)
+        const well = ctx.createRadialGradient(cx, cy, holeR * 0.45, cx, cy, holeR * 2.4);
+        well.addColorStop(0, `rgba(6, 7, 12, ${(0.92 * holeOpen).toFixed(3)})`);
+        well.addColorStop(0.45, `rgba(10, 12, 20, ${(0.55 * holeOpen).toFixed(3)})`);
+        well.addColorStop(1, "rgba(10, 12, 20, 0)");
+        ctx.fillStyle = well;
         ctx.beginPath();
-        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${ringAlpha.toFixed(3)})`;
-        ctx.lineWidth = 2.2 * (1 - t * 0.65);
-        ctx.shadowColor = "rgba(110, 235, 165, 0.85)";
-        ctx.shadowBlur = 12;
+        ctx.arc(cx, cy, holeR * 2.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp dark singularity core
+        ctx.fillStyle = `rgba(4, 5, 9, ${(0.96 * holeOpen).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(cx, cy, holeR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Whisper-thin white event horizon shimmer right on the dot's edge
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.58 * holeOpen).toFixed(3)})`;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, holeR + 0.6, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Inner secondary emerald refraction ring
-        const innerR = ringR * 0.68;
-        ctx.beginPath();
-        ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(110, 235, 165, ${(ringAlpha * 0.65).toFixed(3)})`;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-        ctx.restore();
+        // Final micro-flash pinprick right as the black hole snaps closed
+        if (t > 0.74) {
+          const flash = Math.sin(((t - 0.74) / 0.26) * Math.PI);
+          const fGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.36 * flash);
+          fGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.92 * flash).toFixed(3)})`);
+          fGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+          ctx.fillStyle = fGrad;
+          ctx.beginPath();
+          ctx.arc(cx, cy, maxR * 0.36 * flash, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else {
-        const ringR = Math.max(2, maxR * (0.95 * (1 - t * t)));
-        const ringAlpha = Math.max(0, (1 - t * 0.7) * 0.82);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${ringAlpha.toFixed(3)})`;
-        ctx.lineWidth = 2.0;
-        ctx.shadowColor = "rgba(255, 255, 255, 0.85)";
-        ctx.shadowBlur = 14;
-        ctx.stroke();
-        ctx.restore();
+        // White-hole singularity bloom: bright pinpoint core appears, Visi emerges, hole collapses away cleanly!
+        const bloom = Math.sin(Math.min(1, t / 0.55) * Math.PI);
+        const coreR = Math.max(1.0, maxR * 0.34 * bloom);
+        if (bloom > 0.02) {
+          const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.2);
+          glow.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * bloom).toFixed(3)})`);
+          glow.addColorStop(0.4, `rgba(215, 250, 238, ${(0.45 * bloom).toFixed(3)})`);
+          glow.addColorStop(1, "rgba(255, 255, 255, 0)");
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(cx, cy, coreR * 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
-      // Physics particles
-      for (const p of sparks) {
-        p.dist = Math.max(0, p.dist + p.vDist * dt);
-        p.angle += p.vAngle * dt;
-        if (phase === "arrive") {
-          p.vDist *= Math.pow(0.08, dt); // smooth exponential air drag
-        }
-        const x = cx + Math.cos(p.angle) * p.dist;
-        const y = cy + Math.sin(p.angle) * p.dist;
-        const fade = phase === "depart" ? 1 - t * 0.85 : Math.pow(1 - t, 1.35);
-        const pulse = 0.72 + 0.28 * Math.sin(p.twinkle + elapsed * 0.025);
-        const a = Math.max(0, Math.min(1, p.alpha * fade * pulse));
-        if (a <= 0.01) continue;
+      // Fine curved accretion-spiral particle motes (delicate light dust, zero thick strokes)
+      for (const m of motes) {
+        const lt = Math.max(0, Math.min(1, (t - m.delay) / Math.max(0.15, 1 - m.delay)));
+        if (lt <= 0 || lt >= 1) continue;
 
-        // Subtle motion trail streak
-        const tailDist = Math.max(0, p.dist - (phase === "depart" ? -6 : 6) * (1 - t));
-        const tx = cx + Math.cos(p.angle - p.vAngle * 0.025) * tailDist;
-        const ty = cy + Math.sin(p.angle - p.vAngle * 0.025) * tailDist;
+        const eased = phase === "depart" ? lt * lt * lt : 1 - Math.pow(1 - lt, 3);
+        const r = m.startR + (m.endR - m.startR) * eased;
+        const ang = m.angle + m.spin * eased;
+        const x = cx + Math.cos(ang) * r;
+        const y = cy + Math.sin(ang) * r;
+
+        // Curved spiral tail segment
+        const prevLt = Math.max(0, lt - 0.11);
+        const prevEased = phase === "depart" ? prevLt * prevLt * prevLt : 1 - Math.pow(1 - prevLt, 3);
+        const pr = m.startR + (m.endR - m.startR) * prevEased;
+        const pAng = m.angle + m.spin * prevEased;
+        const px = cx + Math.cos(pAng) * pr;
+        const py = cy + Math.sin(pAng) * pr;
+
+        const alpha = phase === "depart"
+          ? Math.sin(lt * Math.PI) * 0.92
+          : Math.pow(1 - lt, 1.45) * 0.88;
+        if (alpha <= 0.02) continue;
 
         ctx.save();
-        ctx.globalAlpha = a * 0.55;
-        ctx.strokeStyle = p.tint;
-        ctx.lineWidth = Math.max(0.8, p.size * 0.65);
+        ctx.strokeStyle = m.tint;
+        ctx.globalAlpha = alpha * 0.55;
+        ctx.lineWidth = Math.max(0.7, m.size * 0.6);
         ctx.lineCap = "round";
         ctx.beginPath();
-        ctx.moveTo(tx, ty);
+        ctx.moveTo(px, py);
         ctx.lineTo(x, y);
         ctx.stroke();
 
-        ctx.globalAlpha = a;
-        ctx.fillStyle = p.tint;
-        ctx.shadowColor = p.tint;
-        ctx.shadowBlur = 7;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = m.tint;
         ctx.beginPath();
-        ctx.arc(x, y, Math.max(0.7, p.size * (1 - t * 0.45)), 0, Math.PI * 2);
+        ctx.arc(x, y, Math.max(0.55, m.size * (phase === "depart" ? 1 - lt * 0.55 : 1 - lt * 0.45)), 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -695,11 +715,11 @@ export function PetStage() {
           if (portalTimerRef.current) window.clearTimeout(portalTimerRef.current);
           setPortalPhase(cmd.portalFx);
           if (cmd.portalFx === "arrive") {
-            v.feel("delighted", { hold: 2.2, over: 0.28 });
+            v.feel("delighted", { hold: 2.0, over: 0.28 });
             v.accent("up-nod");
-            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 500);
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 410);
           } else {
-            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 360);
+            portalTimerRef.current = window.setTimeout(() => setPortalPhase("idle"), 320);
           }
           if (Object.keys(cmd).length === 1) return;
         }
@@ -937,6 +957,7 @@ export function PetStage() {
           <span className="pill-text">{topPillLabel}</span>
         </div>
       ) : null}
+      {portalPhase !== "idle" && <TeleportParticles phase={portalPhase} />}
       <div
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
         style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
@@ -948,7 +969,6 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
-        {portalPhase !== "idle" && <TeleportParticles phase={portalPhase} />}
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
