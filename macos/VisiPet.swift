@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var legacyVoiceHotKeyRef: EventHotKeyRef?
     private var focusHotKeyRef: EventHotKeyRef?
     private var muteHotKeyRef: EventHotKeyRef?
+    private var cancelVoiceHotKeyRef: EventHotKeyRef?
     private var fnEventTap: CFMachPort?
     private var fnRunLoopSource: CFRunLoopSource?
     private var rightOptGlobalMonitor: Any?
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var refText: String = ""
         var refLang: String = ""
         var language: String = "id"
+        var sttLocale: String = "id-ID"
         var openaiVoice: String = "coral"
         var openaiModel: String = "gpt-4o-mini-tts"
         var openaiKey: String = ""
@@ -178,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let lvhk = legacyVoiceHotKeyRef { UnregisterEventHotKey(lvhk); legacyVoiceHotKeyRef = nil }
         if let fhk = focusHotKeyRef { UnregisterEventHotKey(fhk); focusHotKeyRef = nil }
         if let mhk = muteHotKeyRef { UnregisterEventHotKey(mhk); muteHotKeyRef = nil }
+        if let chk = cancelVoiceHotKeyRef { UnregisterEventHotKey(chk); cancelVoiceHotKeyRef = nil }
         if let tap = fnEventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let src = fnRunLoopSource {
@@ -230,6 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             AppDelegate.sharedDelegate?.triggerFocusHotkey()
                         } else if hkID.id == 6 {
                             AppDelegate.sharedDelegate?.toggleVoiceMuteFromAnywhere()
+                        } else if hkID.id == 7 {
+                            AppDelegate.sharedDelegate?.cancelVoiceFromHotkey()
                         } else {
                             AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
                         }
@@ -399,16 +404,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setGlassOpen(!isGlassOpen)
     }
 
+    /// Registers plain backtick (`) as a temporary global voice-cancel key ONLY while actively listening!
+    /// Unregistered immediately when listening ends so normal typing of ` in editors/terminals is 100% unaffected.
+    private func setVoiceCancelHotkeyActive(_ active: Bool) {
+        if active {
+            if cancelVoiceHotKeyRef == nil {
+                let sig = OSType(0x56495349)
+                RegisterEventHotKey(
+                    UInt32(kVK_ANSI_Grave),
+                    0,
+                    EventHotKeyID(signature: sig, id: 7),
+                    GetApplicationEventTarget(),
+                    0,
+                    &cancelVoiceHotKeyRef
+                )
+            }
+        } else if let chk = cancelVoiceHotKeyRef {
+            UnregisterEventHotKey(chk)
+            cancelVoiceHotKeyRef = nil
+        }
+    }
+
+    private func cancelVoiceFromHotkey() {
+        setVoiceCancelHotkeyActive(false)
+        guard voiceEngine.isListeningActive else { return }
+        voiceEngine.cancelListening()
+    }
+
     private func triggerVoiceHotkey() {
         // Pure hands-free background Voice Command: NEVER opens or steals focus with the Chat panel!
-        // Visi listens, thinks, executes actions, speaks back, and keeps updating the active chat thread silently.
+        // Single source of truth in Swift:
+        //   - 1st press: start listening (+ enable temporary ` backtick cancel key)
+        //   - 2nd press: immediately finalize & SEND spoken command (NEVER retries/restarts!)
         if !petPanel.isVisible {
             isSnoozed = false
             snoozeItem.state = .off
             petPanel.orderFrontRegardless()
             sendPetPower(paused: false)
         }
-        sendGlassEvent(["type": "toggleVoiceHotkey"])
+        if voiceEngine.isListeningActive {
+            setVoiceCancelHotkeyActive(false)
+            sendPetCommand(["pill": "Sending...", "pillDuration": 1100])
+            voiceEngine.stopListening()
+            return
+        }
+        voiceEngine.stopSpeaking()
+        setVoiceCancelHotkeyActive(true)
+        voiceEngine.startListening(locale: voicePrefs.sttLocale)
     }
 
     private func toggleVoiceMuteFromAnywhere() {
@@ -639,9 +681,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         voiceEngine.onSttEvent = { [weak self] payload in
             guard let self = self else { return }
             if let listening = payload["listening"] as? Bool {
+                self.setVoiceCancelHotkeyActive(listening)
                 var petCmd: [String: Any] = ["sttListening": listening, "sttLevel": payload["level"] ?? 0]
                 if let text = payload["text"] as? String {
                     petCmd["sttText"] = text
+                }
+                if (payload["cancelled"] as? Bool) == true {
+                    petCmd["pill"] = "Cancelled"
+                    petCmd["pillDuration"] = 900
                 }
                 self.sendPetCommand(petCmd)
             }
@@ -1561,7 +1608,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let ra = body["refAudio"] as? String { voicePrefs.refAudio = ra }
             if let rt = body["refText"] as? String { voicePrefs.refText = rt }
             if let rl = body["refLang"] as? String { voicePrefs.refLang = rl }
-            if let l = body["language"] as? String { voicePrefs.language = l }
+            if let l = body["language"] as? String {
+                voicePrefs.language = l
+                voicePrefs.sttLocale = l.lowercased().hasPrefix("en") ? "en-US" : "id-ID"
+            }
+            if let loc = body["sttLocale"] as? String, !loc.isEmpty {
+                voicePrefs.sttLocale = loc
+            }
             if let ov = body["openaiVoice"] as? String { voicePrefs.openaiVoice = ov }
             if let om = body["openaiModel"] as? String { voicePrefs.openaiModel = om }
             if let ok = body["openaiKey"] as? String { voicePrefs.openaiKey = ok }
@@ -1735,11 +1788,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "stopSpeak":
             voiceEngine.stopSpeaking()
         case "startListen":
-            let locale = (body["locale"] as? String) ?? "id-ID"
-            voiceEngine.startListening(locale: locale)
+            let locale = (body["locale"] as? String) ?? voicePrefs.sttLocale
+            if voiceEngine.isListeningActive {
+                setVoiceCancelHotkeyActive(false)
+                voiceEngine.stopListening()
+            } else {
+                setVoiceCancelHotkeyActive(true)
+                voiceEngine.startListening(locale: locale)
+            }
         case "stopListen":
+            setVoiceCancelHotkeyActive(false)
             voiceEngine.stopListening()
         case "cancelListen":
+            setVoiceCancelHotkeyActive(false)
             voiceEngine.cancelListening()
         case "cancelBrain":
             CliBridge.cancelAll()

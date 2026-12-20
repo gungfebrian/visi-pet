@@ -82,14 +82,20 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var sttRequestLock = os_unfair_lock_s()
     private var sttSilenceTimer: Timer?
+    private var sttFlushTimer: Timer?
     private var sttAccumulatedText: String = ""
     private var lastSttTranscript: String = ""
     private var lastUtteranceStartTs: TimeInterval?
     private var lastVoiceActivityAt: Date = .distantPast
     private var sttSubmitted = false
+    private var isStartingListen = false
     private var isListening = false
+    private var isFinalizingListen = false
     private var sttActiveLocale: String = "id-ID"
     private var configObserver: NSObjectProtocol?
+
+    /// Single source of truth for Swift hotkeys & UI: true while starting, listening, or flushing final words.
+    var isListeningActive: Bool { isListening || isStartingListen || isFinalizingListen }
 
     private static var voiceLabDir: String {
         ProcessInfo.processInfo.environment["VISIPET_VOICE_LAB"]
@@ -1016,18 +1022,26 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     // MARK: - Dedicated STT Input (Separate micEngine -> never interferes with playback!)
     func startListening(locale: String) {
         if isSpeakingFlag { stopSpeaking() }
-        if isListening { stopListening() }
+        // Pressing voice again while already listening MUST send the captured speech, NEVER retry/restart!
+        if isListeningActive {
+            stopListening()
+            return
+        }
+        isStartingListen = true
 
         SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.isStartingListen else { return }
                 guard authStatus == .authorized else {
+                    self.isStartingListen = false
                     self.onSttEvent?(["listening": false, "permission": "speech", "error": "Izin Speech Recognition dibutuhkan untuk transkripsi suara."])
                     return
                 }
                 AVCaptureDevice.requestAccess(for: .audio) { micGranted in
                     DispatchQueue.main.async {
+                        guard self.isStartingListen else { return }
                         guard micGranted else {
+                            self.isStartingListen = false
                             self.onSttEvent?(["listening": false, "permission": "microphone", "error": "Izin Mikrofon dibutuhkan untuk perintah suara."])
                             return
                         }
@@ -1048,12 +1062,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 self.scheduleSttSilenceTimer(seconds: max(1.8, 3.6 - sinceVoice))
                 return
             }
-            self.finalizeAndStopListening()
+            self.finalizeAndStopListening(flushTail: false)
         }
     }
 
     private func beginRecognition(locale: String) {
+        guard isStartingListen else { return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable else {
+            isStartingListen = false
             onSttEvent?(["listening": false, "error": "Speech recognizer \(locale) tidak tersedia."])
             return
         }
@@ -1070,6 +1086,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         let inputNode = recEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            isStartingListen = false
             onSttEvent?(["listening": false, "error": "Format mikrofon tidak valid."])
             micEngine = nil
             return
@@ -1106,11 +1123,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         } catch {
             inputNode.removeTap(onBus: 0)
             micEngine = nil
+            isStartingListen = false
             onSttEvent?(["listening": false, "error": "Gagal menyalakan mikrofon."])
             return
         }
 
+        isStartingListen = false
         isListening = true
+        isFinalizingListen = false
         sttAccumulatedText = ""
         lastSttTranscript = ""
         lastUtteranceStartTs = nil
@@ -1118,6 +1138,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         sttSubmitted = false
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
+        sttFlushTimer?.invalidate()
+        sttFlushTimer = nil
         onSttEvent?(["listening": true, "text": "", "isFinal": false])
 
         startRecognitionTask(recognizer: recognizer, request: request)
@@ -1252,15 +1274,24 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 let firstTs = result.bestTranscription.segments.first?.timestamp
                 let isFinal = result.isFinal
                 DispatchQueue.main.async {
-                    guard self.isListening, !self.sttSubmitted else { return }
+                    guard (self.isListening || self.isFinalizingListen), !self.sttSubmitted else { return }
                     if !segment.isEmpty {
                         let combined = self.absorbIncomingSegment(segment, firstSegTs: firstTs)
+                        if self.isFinalizingListen {
+                            if isFinal {
+                                self.commitFinalizedTranscript(cancelled: false)
+                            }
+                            return
+                        }
                         self.lastVoiceActivityAt = Date()
                         // Generous 3.6s silence tolerance (extended automatically while mic detects speech!)
                         self.scheduleSttSilenceTimer(seconds: 3.6)
                         self.onSttEvent?(["listening": true, "text": combined, "isFinal": false])
+                    } else if self.isFinalizingListen && isFinal {
+                        self.commitFinalizedTranscript(cancelled: false)
+                        return
                     }
-                    if isFinal {
+                    if isFinal && !self.isFinalizingListen {
                         // Lock current utterance cleanly so nothing can ever be lost
                         if !self.lastSttTranscript.isEmpty {
                             self.sttAccumulatedText = Self.appendWithoutWordOverlap(base: self.sttAccumulatedText, addition: self.lastSttTranscript)
@@ -1269,7 +1300,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                         }
                         let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
                         if sinceVoice >= 2.2 {
-                            self.finalizeAndStopListening()
+                            self.finalizeAndStopListening(flushTail: false)
                         } else {
                             // Seamlessly spin up a fresh ASR request while keeping mic live and all earlier text locked!
                             self.rotateRecognitionTaskWhileListening()
@@ -1281,39 +1312,54 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             if let error = error {
                 let code = (error as NSError).code
                 DispatchQueue.main.async {
-                    guard self.isListening, !self.sttSubmitted else { return }
+                    guard (self.isListening || self.isFinalizingListen), !self.sttSubmitted else { return }
+                    if self.isFinalizingListen {
+                        self.commitFinalizedTranscript(cancelled: false)
+                        return
+                    }
                     // Ignore benign cancel/no-speech codes while keeping accumulated text safe
                     if code == 216 || code == 1110 {
                         if !self.sttAccumulatedText.isEmpty || !self.lastSttTranscript.isEmpty {
-                            self.finalizeAndStopListening()
+                            self.finalizeAndStopListening(flushTail: false)
                         } else {
-                            self.onSttEvent?(["listening": false])
                             self.cancelListening()
                         }
                     } else {
-                        self.finalizeAndStopListening()
+                        self.finalizeAndStopListening(flushTail: false)
                     }
                 }
             }
         }
     }
 
-    private func finalizeAndStopListening() {
-        sttSilenceTimer?.invalidate()
-        sttSilenceTimer = nil
-        let pendingText = Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
-        let shouldSubmit = !sttSubmitted && !pendingText.isEmpty
-        sttSubmitted = true
-        sttAccumulatedText = ""
-        lastSttTranscript = ""
-        lastUtteranceStartTs = nil
-
-        isListening = false
+    private func teardownMicEngine() {
         if let eng = micEngine {
             eng.inputNode.removeTap(onBus: 0)
             eng.stop()
             micEngine = nil
         }
+    }
+
+    private func commitFinalizedTranscript(cancelled: Bool) {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+        sttFlushTimer?.invalidate()
+        sttFlushTimer = nil
+
+        let pendingText = cancelled
+            ? ""
+            : Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
+        let shouldSubmit = !cancelled && !sttSubmitted && !pendingText.isEmpty
+        sttSubmitted = true
+        sttAccumulatedText = ""
+        lastSttTranscript = ""
+        lastUtteranceStartTs = nil
+
+        isStartingListen = false
+        isListening = false
+        isFinalizingListen = false
+        teardownMicEngine()
+
         os_unfair_lock_lock(&sttRequestLock)
         let reqToEnd = recognitionRequest
         recognitionRequest = nil
@@ -1322,25 +1368,52 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         recognitionTask?.cancel()
         recognitionTask = nil
 
-        if shouldSubmit {
+        if cancelled {
+            onSttEvent?(["listening": false, "cancelled": true])
+        } else if shouldSubmit {
             onSttEvent?(["listening": false, "text": pendingText, "isFinal": true])
         } else {
             onSttEvent?(["listening": false])
         }
     }
 
-    func stopListening() {
-        if !isListening && recognitionTask == nil && micEngine == nil { return }
-        finalizeAndStopListening()
+    private func finalizeAndStopListening(flushTail: Bool) {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+
+        // When user hits Voice Hotkey a 2nd time to Send, stop mic immediately and flush trailing ~200ms ASR buffer!
+        if flushTail && recognitionTask != nil && !sttSubmitted {
+            isStartingListen = false
+            isListening = false
+            isFinalizingListen = true
+            teardownMicEngine()
+            os_unfair_lock_lock(&sttRequestLock)
+            let activeReq = recognitionRequest
+            os_unfair_lock_unlock(&sttRequestLock)
+            activeReq?.endAudio()
+            sttFlushTimer?.invalidate()
+            sttFlushTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+                self?.commitFinalizedTranscript(cancelled: false)
+            }
+            return
+        }
+
+        commitFinalizedTranscript(cancelled: false)
     }
 
-    // Discards partial transcript without submitting (Cancel button / Esc)
-    func cancelListening() {
+    func stopListening() {
+        if isFinalizingListen { return }
+        if isStartingListen && !isListening {
+            cancelListening()
+            return
+        }
         if !isListening && recognitionTask == nil && micEngine == nil { return }
-        sttAccumulatedText = ""
-        lastSttTranscript = ""
-        lastUtteranceStartTs = nil
-        sttSubmitted = true
-        finalizeAndStopListening()
+        finalizeAndStopListening(flushTail: true)
+    }
+
+    // Discards partial transcript without submitting (` backtick / Cancel button / Esc)
+    func cancelListening() {
+        if !isListeningActive && recognitionTask == nil && micEngine == nil { return }
+        commitFinalizedTranscript(cancelled: true)
     }
 }

@@ -995,6 +995,7 @@ export function GlassPanelApp() {
       refText: allowRefClone ? (persona.refText || "") : "",
       refLang: allowRefClone ? (persona.refAudioLang || lang) : "",
       language: lang,
+      sttLocale: settings.sttLocale,
       openaiVoice: persona.openaiVoice || settings.openaiVoice,
       openaiModel: settings.openaiTtsModel,
       openaiKey,
@@ -1217,6 +1218,13 @@ export function GlassPanelApp() {
           setListening(ev.listening);
           if (!ev.listening) setMicLevel(0);
         }
+        if (ev.cancelled === true) {
+          setListening(false);
+          setMicLevel(0);
+          setInput("");
+          if (inputRef.current) inputRef.current.style.height = "36px";
+          return;
+        }
         if (typeof ev.level === "number") {
           setMicLevel(ev.level);
         }
@@ -1261,12 +1269,17 @@ export function GlassPanelApp() {
     sendVisi({ activity: "idle", pill: null });
   }
 
-  // Native macOS Esc shortcut: cancels thinking/mic/speech first, otherwise closes panel
+  // Native macOS shortcuts: ` (backtick) cancels active voice immediately; Esc cancels thinking/mic/speech or closes panel
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const f = stateFlagsRef.current;
+      if (f.listening && (e.key === "`" || e.code === "Backquote") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        cancelVoiceListen();
+        return;
+      }
       if (e.key !== "Escape") return;
       e.preventDefault();
-      const f = stateFlagsRef.current;
       if (f.busy) cancelBrain();
       else if (f.listening) cancelVoiceListen();
       else if (f.speaking) postHost({ type: "stopSpeak" });
@@ -1413,9 +1426,10 @@ export function GlassPanelApp() {
     const text = (rawText ?? input).trim();
     if (!text || busy) return;
     setInput("");
+    if (inputRef.current) inputRef.current.style.height = "36px";
     const useScreen = includeScreen;
     setIncludeScreen(false);
-    if (listening) postHost({ type: "stopListen" });
+    if (!rawText && listening) postHost({ type: "stopListen" });
 
     const mySeq = ++turnSeqRef.current;
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen };
@@ -2399,7 +2413,7 @@ export function GlassPanelApp() {
                 ))}
               </div>
               <span className="voice-live-hint">
-                {input.trim() ? "Talking... pause 3.5s or Send" : "Listening... take your time, Gung"}
+                {`${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌥Space"} to send · \` to cancel`}
               </span>
               <div className="pill-wrap compact-gap">
                 <button
@@ -3765,7 +3779,7 @@ export function GlassPanelApp() {
                         ))}
                       </div>
                     </div>
-                    <span className="well-meta">Mute/Unmute: ⌃⌥S · Focus Studio: ⌃⌥F</span>
+                    <span className="well-meta">Cancel Voice: ` · Mute: ⌃⌥S · Focus: ⌃⌥F</span>
                     {fnNeedsAccess && (
                       <div className="perm-row">
                         <span className="perm-state">Fn+Space / Fn+Tab butuh izin Accessibility</span>

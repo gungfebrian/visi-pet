@@ -785,7 +785,7 @@ export function PetStage() {
             showPill(preview, 0);
           } else {
             if (v.state.activity === "listening") v.idle();
-            showPill(null);
+            if (!("pill" in cmd)) showPill(null);
           }
         }
 
