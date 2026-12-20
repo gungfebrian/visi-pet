@@ -296,6 +296,17 @@ enum VoiceCommandRouter {
             return VoiceCommandResult(handled: true, reply: "Menekan Space.", agentAction: AgentActionRequest(type: "press_key", args: ["key": "space"], reason: "Press space"))
         }
 
+        // 0G. Instant Calendar Schedule Check ("cek kalender", "what's on my calendar", "jadwal hari ini/besok")
+        if lower == "cek kalender" || lower == "check calendar" || lower == "cek jadwal" || lower == "check my schedule" || lower == "what's on my calendar" || lower == "whats on my calendar" || lower == "what is on my calendar" || lower == "jadwal hari ini" || lower == "jadwal besok" || lower == "jadwal minggu ini" || lower == "apa jadwalku" || lower == "apa jadwalku hari ini" {
+            let days = lower.contains("minggu") || lower.contains("week") ? "7" : (lower.contains("besok") || lower.contains("tomorrow") ? "2" : "3")
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mengecek kalender kamu, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(type: "calendar_list", args: ["days": days], reason: "Check calendar schedule")
+            )
+        }
+
         // 1. Open personal project folders & macOS apps: "buka <target>" / "open <target>"
         if lower.hasPrefix("buka ") || lower.hasPrefix("open ") {
             let target = lower

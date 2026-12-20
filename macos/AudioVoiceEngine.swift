@@ -75,14 +75,16 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var workerPending: [String: (Bool, String?, String?) -> Void] = [:]
     private var workerLineBuf = Data()
 
-    // Dedicated on-demand STT engine (generous silence tolerance + voice activity keep-alive -> never cuts off mid-sentence!)
+    // Dedicated on-demand STT engine (utterance-reset-proof accumulator -> NEVER deletes earlier speech!)
     private var micEngine: AVAudioEngine?
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var sttRequestLock = os_unfair_lock_s()
     private var sttSilenceTimer: Timer?
     private var sttAccumulatedText: String = ""
     private var lastSttTranscript: String = ""
+    private var lastUtteranceStartTs: TimeInterval?
     private var lastVoiceActivityAt: Date = .distantPast
     private var sttSubmitted = false
     private var isListening = false
@@ -1058,17 +1060,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         sttActiveLocale = locale
         speechRecognizer = recognizer
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        // Dictation hint + auto-punctuation tells Apple ASR to allow natural multi-sentence pauses without cutting off!
-        request.taskHint = .dictation
-        if #available(macOS 13.0, *) {
-            request.addsPunctuation = true
-        }
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        let request = makeRecognitionRequest(for: recognizer)
+        os_unfair_lock_lock(&sttRequestLock)
         recognitionRequest = request
+        os_unfair_lock_unlock(&sttRequestLock)
 
         let recEngine = AVAudioEngine()
         micEngine = recEngine
@@ -1082,9 +1077,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
         var lastPush = Date.distantPast
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            request.append(buffer)
-            guard let self = self,
-                  let chData = buffer.floatChannelData,
+            guard let self = self else { return }
+            os_unfair_lock_lock(&self.sttRequestLock)
+            let activeReq = self.recognitionRequest
+            os_unfair_lock_unlock(&self.sttRequestLock)
+            activeReq?.append(buffer)
+            guard let chData = buffer.floatChannelData,
                   buffer.frameLength > 0 else { return }
             let now = Date()
             if now.timeIntervalSince(lastPush) < 0.06 { return }
@@ -1115,42 +1113,166 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         isListening = true
         sttAccumulatedText = ""
         lastSttTranscript = ""
+        lastUtteranceStartTs = nil
         lastVoiceActivityAt = Date()
         sttSubmitted = false
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
         onSttEvent?(["listening": true, "text": "", "isFinal": false])
 
+        startRecognitionTask(recognizer: recognizer, request: request)
+    }
+
+    private static func normalizedWords(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    // Joins two speech chunks while removing any 1..5 word boundary overlap so text NEVER duplicates or deletes!
+    private static func appendWithoutWordOverlap(base: String, addition: String) -> String {
+        let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+        if b.isEmpty { return a }
+        if a.isEmpty { return b }
+
+        let bNorm = normalizedWords(b)
+        let aRawWords = a.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let aNorm = aRawWords.map {
+            $0.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        }
+
+        // If addition is already completely contained at the end of base, keep base as-is
+        if aNorm.count <= bNorm.count && Array(bNorm.suffix(aNorm.count)) == aNorm {
+            return b
+        }
+
+        let maxK = min(5, bNorm.count, aNorm.count)
+        var overlap = 0
+        if maxK > 0 {
+            for k in stride(from: maxK, through: 1, by: -1) {
+                if Array(bNorm.suffix(k)) == Array(aNorm.prefix(k)) {
+                    overlap = k
+                    break
+                }
+            }
+        }
+        if overlap >= aRawWords.count { return b }
+        let tail = aRawWords.dropFirst(overlap).joined(separator: " ")
+        return tail.isEmpty ? b : "\(b) \(tail)"
+    }
+
+    // Detects Apple SFSpeechRecognizer's silent utterance reset (where isFinal=false but formattedString resets to only the new phrase!).
+    // Locks the previous utterance into sttAccumulatedText instead of overwriting and deleting it!
+    private func absorbIncomingSegment(_ segment: String, firstSegTs: TimeInterval?) -> String {
+        let prev = lastSttTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.isEmpty else {
+            return Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: prev)
+        }
+
+        if prev.isEmpty {
+            lastSttTranscript = next
+            if let ts = firstSegTs, ts > 0 { lastUtteranceStartTs = ts }
+            return Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
+        }
+
+        let prevWords = Self.normalizedWords(prev)
+        let nextWords = Self.normalizedWords(next)
+
+        // Check 1: Apple ASR jumped segment timestamp forward -> guaranteed brand-new utterance after pause!
+        var timestampJumped = false
+        if let prevTs = lastUtteranceStartTs, let curTs = firstSegTs, curTs > 0, (curTs - prevTs) >= 0.70 {
+            timestampJumped = true
+        }
+
+        // Check 2: Word-prefix divergence -> Apple replaced previous sentence with a brand-new phrase!
+        let prevHead = Set(prevWords.prefix(3))
+        let nextHead = Array(nextWords.prefix(2))
+        let sharesStart = !nextHead.isEmpty && nextHead.contains(where: { prevHead.contains($0) })
+        let sharpDrop = (prevWords.count >= 3 && nextWords.count + 2 <= prevWords.count && !sharesStart)
+        let fullReplacement = (prevWords.count >= 3 && nextWords.count >= 2 && !sharesStart)
+
+        if timestampJumped || sharpDrop || fullReplacement {
+            // Preserve the entire previous utterance forever in sttAccumulatedText!
+            sttAccumulatedText = Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: prev)
+            lastSttTranscript = next
+            lastUtteranceStartTs = (firstSegTs ?? 0) > 0 ? firstSegTs : nil
+        } else {
+            // Same utterance refinement: guard against 1-frame transient ASR truncation glitch!
+            if prevWords.count >= 4 && nextWords.count + 2 < prevWords.count {
+                // Keep the fuller transcript rather than letting a transient partial glitch erase words
+                return Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: prev)
+            }
+            lastSttTranscript = next
+            if lastUtteranceStartTs == nil, let ts = firstSegTs, ts > 0 {
+                lastUtteranceStartTs = ts
+            }
+        }
+
+        return Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
+    }
+
+    private func makeRecognitionRequest(for recognizer: SFSpeechRecognizer) -> SFSpeechAudioBufferRecognitionRequest {
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.taskHint = .dictation
+        if #available(macOS 13.0, *) {
+            req.addsPunctuation = true
+        }
+        if recognizer.supportsOnDeviceRecognition {
+            req.requiresOnDeviceRecognition = true
+        }
+        return req
+    }
+
+    private func rotateRecognitionTaskWhileListening() {
+        guard isListening, !sttSubmitted, let recognizer = speechRecognizer else { return }
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        let nextReq = makeRecognitionRequest(for: recognizer)
+        os_unfair_lock_lock(&sttRequestLock)
+        let oldReq = recognitionRequest
+        recognitionRequest = nextReq
+        os_unfair_lock_unlock(&sttRequestLock)
+        oldReq?.endAudio()
+        startRecognitionTask(recognizer: recognizer, request: nextReq)
+    }
+
+    private func startRecognitionTask(recognizer: SFSpeechRecognizer, request: SFSpeechAudioBufferRecognitionRequest) {
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self = self else { return }
+            // Ignore stale callbacks from a rotated-out request
+            os_unfair_lock_lock(&self.sttRequestLock)
+            let isCurrent = (self.recognitionRequest === request)
+            os_unfair_lock_unlock(&self.sttRequestLock)
+            guard isCurrent else { return }
             if let result = result {
                 let segment = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstTs = result.bestTranscription.segments.first?.timestamp
                 let isFinal = result.isFinal
                 DispatchQueue.main.async {
                     guard self.isListening, !self.sttSubmitted else { return }
                     if !segment.isEmpty {
-                        self.lastSttTranscript = segment
+                        let combined = self.absorbIncomingSegment(segment, firstSegTs: firstTs)
                         self.lastVoiceActivityAt = Date()
-                        let combined = self.sttAccumulatedText.isEmpty
-                            ? segment
-                            : "\(self.sttAccumulatedText) \(segment)"
                         // Generous 3.6s silence tolerance (extended automatically while mic detects speech!)
                         self.scheduleSttSilenceTimer(seconds: 3.6)
                         self.onSttEvent?(["listening": true, "text": combined, "isFinal": false])
                     }
                     if isFinal {
-                        // Only finalize if user explicitly stopped OR has been genuinely quiet; never lose mid-sentence!
+                        // Lock current utterance cleanly so nothing can ever be lost
+                        if !self.lastSttTranscript.isEmpty {
+                            self.sttAccumulatedText = Self.appendWithoutWordOverlap(base: self.sttAccumulatedText, addition: self.lastSttTranscript)
+                            self.lastSttTranscript = ""
+                            self.lastUtteranceStartTs = nil
+                        }
                         let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
                         if sinceVoice >= 2.2 {
                             self.finalizeAndStopListening()
                         } else {
-                            // Keep accumulating and wait for sustained silence or explicit Send
-                            if !segment.isEmpty {
-                                self.sttAccumulatedText = self.sttAccumulatedText.isEmpty
-                                    ? segment
-                                    : "\(self.sttAccumulatedText) \(segment)"
-                                self.lastSttTranscript = ""
-                            }
+                            // Seamlessly spin up a fresh ASR request while keeping mic live and all earlier text locked!
+                            self.rotateRecognitionTaskWhileListening()
                             self.scheduleSttSilenceTimer(seconds: 3.2)
                         }
                     }
@@ -1179,15 +1301,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private func finalizeAndStopListening() {
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
-        let seg = lastSttTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingText = [sttAccumulatedText, seg]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        let pendingText = Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
         let shouldSubmit = !sttSubmitted && !pendingText.isEmpty
         sttSubmitted = true
         sttAccumulatedText = ""
         lastSttTranscript = ""
+        lastUtteranceStartTs = nil
 
         isListening = false
         if let eng = micEngine {
@@ -1195,8 +1314,11 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             eng.stop()
             micEngine = nil
         }
-        recognitionRequest?.endAudio()
+        os_unfair_lock_lock(&sttRequestLock)
+        let reqToEnd = recognitionRequest
         recognitionRequest = nil
+        os_unfair_lock_unlock(&sttRequestLock)
+        reqToEnd?.endAudio()
         recognitionTask?.cancel()
         recognitionTask = nil
 
@@ -1217,6 +1339,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         if !isListening && recognitionTask == nil && micEngine == nil { return }
         sttAccumulatedText = ""
         lastSttTranscript = ""
+        lastUtteranceStartTs = nil
         sttSubmitted = true
         finalizeAndStopListening()
     }

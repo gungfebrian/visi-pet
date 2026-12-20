@@ -9,14 +9,14 @@ import Foundation
 
 struct AgentPolicy {
     // 3-Tier AI Harness Permission Mode:
-    //   "restricted" -> Chat-only / read-only (blocks OS, browser, MCP, delegation; only pet_move allowed)
-    //   "ask"        -> Safe OS/browser actions auto-run; risky/MCP/external AI delegation ask Owner Approval first
-    //   "full"       -> Allow All (autonomous personal agent for Gung — still hard-blocks banking/Keychain domains!)
-    var permissionMode: String = "ask"
+    //   "restricted" -> Read-Only (chat & context only; only pet_move allowed)
+    //   "ask"        -> Plan First (safe read/media auto-run; calendar writes, shell, MCP & delegation show a Plan Approval Card first!)
+    //   "full"       -> Full Access (no restrictions when Gung commands it — executes immediately!)
+    var permissionMode: String = "full"
     var masterEnabled: Bool = true
     var allowAppsAndWindows: Bool = true
     var allowBrowserAndMedia: Bool = true
-    var allowAntigravityMcp: Bool = false
+    var allowAntigravityMcp: Bool = true
     var allowExternalAiDelegation: Bool = true
     var requireConfirmRisky: Bool = true
     var notionMemoryUrl: String = ""
@@ -196,9 +196,9 @@ final class AgentControlEngine {
 
         let isFullAccess = (p.permissionMode == "full")
 
-        // Category permission checks (Full Access unlocks categories cleanly for Gung while preserving domain safety!)
+        // Category permission checks (Full Access unlocks ALL capabilities cleanly whenever Gung commands it!)
         switch req.type {
-        case "open_app", "move_window", "open_workflow", "type_text", "press_key":
+        case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
@@ -241,32 +241,52 @@ final class AgentControlEngine {
         default:
             completion(AgentActionOutcome(
                 ok: false,
-                message: "Aksi '\(req.type)' tidak diizinkan oleh safety policy VisiPet.",
+                message: "Aksi '\(req.type)' tidak dikenal.",
                 pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                 permission: "policy", petMoveSpot: nil, petMoveStyle: nil
             ))
             return
         }
 
-        // Risk tier check:
-        // - In "full" (Allow All) mode -> execute immediately without interrupting!
-        // - In "ask" mode -> ask Owner Approval Card for mutating / closing / MCP / external AI delegation actions!
-        let isRisky = (req.type == "antigravity_mcp") ||
-                      (req.type == "delegate_ai") ||
-                      (req.type == "browser_control" && req.args["action"] == "close_tab")
+        // Plan First vs Full Access Gate:
+        // - In "full" (Full Access) -> execute EVERYTHING immediately when Gung commands it!
+        // - In "ask" (Plan First)   -> present a crisp Plan Approval Card for calendar edits, shell/script runs, MCP, external AI, or closing tabs!
+        let needsPlanApproval =
+            (req.type == "antigravity_mcp") ||
+            (req.type == "delegate_ai") ||
+            (req.type == "run_command") ||
+            (req.type == "run_applescript") ||
+            (req.type == "calendar_create") ||
+            (req.type == "calendar_delete") ||
+            (req.type == "browser_control" && req.args["action"] == "close_tab")
 
-        if isRisky && !isFullAccess && p.requireConfirmRisky && !bypassConfirm {
+        if needsPlanApproval && !isFullAccess && p.requireConfirmRisky && !bypassConfirm {
             let id = "act-\(UUID().uuidString.prefix(8))"
             let title: String
             let detail: String
-            if req.type == "antigravity_mcp" {
-                title = "Run Antigravity MCP Task"
+            switch req.type {
+            case "antigravity_mcp":
+                title = "Run Antigravity MCP"
                 detail = req.args["task"] ?? req.reason
-            } else if req.type == "delegate_ai" {
+            case "delegate_ai":
                 let target = (req.args["target"] ?? "antigravity").uppercased()
                 title = "Delegate to \(target)"
                 detail = req.args["task"] ?? req.reason
-            } else {
+            case "calendar_create":
+                let evTitle = req.args["title"] ?? "Event"
+                let start = req.args["start"] ?? ""
+                title = "Add Calendar Event"
+                detail = "\(evTitle) · \(start)"
+            case "calendar_delete":
+                title = "Delete Calendar Event"
+                detail = req.args["query"] ?? req.reason
+            case "run_command":
+                title = "Run Terminal Command"
+                detail = req.args["command"] ?? req.reason
+            case "run_applescript":
+                title = "Run macOS Automation"
+                detail = req.reason.isEmpty ? String((req.args["script"] ?? "").prefix(140)) : req.reason
+            default:
                 title = "Close Active Browser Tab"
                 detail = req.reason.isEmpty ? "Tutup tab browser aktif sekarang?" : req.reason
             }
@@ -281,7 +301,7 @@ final class AgentControlEngine {
             }
             completion(AgentActionOutcome(
                 ok: true,
-                message: "Butuh persetujuanmu dulu, Gung: \(title).",
+                message: "Rencana siap, Gung (\(title)). Klik Approve untuk langsung jalankan.",
                 pendingId: id,
                 pendingTitle: title,
                 pendingDetail: detail,
@@ -399,6 +419,83 @@ final class AgentControlEngine {
                 let mods = (req.args["modifiers"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let app = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let res = Self.pressKey(key, modifiers: mods, targetAppName: app)
+                completion(res)
+
+            case "calendar_list":
+                let days = Int(req.args["days"] ?? "3") ?? 3
+                CalendarEngine.shared.listUpcomingEvents(daysAhead: days, maxCount: 18, requestPermission: true) { ok, events, permNeeded, err in
+                    if permNeeded {
+                        completion(AgentActionOutcome(
+                            ok: false,
+                            message: err ?? "Butuh izin Calendar untuk membaca jadwalmu, Gung.",
+                            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                            permission: "calendar", petMoveSpot: nil, petMoveStyle: nil
+                        ))
+                        return
+                    }
+                    guard ok else {
+                        completion(AgentActionOutcome(ok: false, message: err ?? "Gagal membaca kalender.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                        return
+                    }
+                    if events.isEmpty {
+                        completion(AgentActionOutcome(ok: true, message: "Kalender \(days) hari ke depan masih kosong, Gung. Mau aku bantu buatkan jadwal fokus?", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                        return
+                    }
+                    let lines = events.prefix(10).map { ev -> String in
+                        let day = (ev["dayLabel"] as? String) ?? ""
+                        let tr = (ev["timeRange"] as? String) ?? ""
+                        let title = (ev["title"] as? String) ?? ""
+                        let cal = (ev["calendar"] as? String) ?? ""
+                        let loc = ((ev["location"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let locPart = loc.isEmpty ? "" : " · \(loc)"
+                        return "- **\(day) \(tr)** — \(title) *(\(cal))*\(locPart)"
+                    }
+                    completion(AgentActionOutcome(
+                        ok: true,
+                        message: "Jadwal kamu (\(days) hari ke depan), Gung:\n" + lines.joined(separator: "\n"),
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }
+
+            case "calendar_create":
+                let title = (req.args["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let start = (req.args["start"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let end = req.args["end"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let dur = Int(req.args["duration_min"] ?? req.args["duration"] ?? "60") ?? 60
+                let cal = req.args["calendar"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let loc = req.args["location"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let notes = req.args["notes"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                CalendarEngine.shared.createEvent(title: title, startStr: start, endStr: end, durationMin: dur, calendarName: cal, location: loc, notes: notes) { ok, msg, permNeeded in
+                    completion(AgentActionOutcome(
+                        ok: ok,
+                        message: msg,
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: permNeeded ? "calendar" : nil,
+                        petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }
+
+            case "calendar_delete":
+                let query = (req.args["query"] ?? req.args["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                CalendarEngine.shared.deleteEvent(query: query) { ok, msg, permNeeded in
+                    completion(AgentActionOutcome(
+                        ok: ok,
+                        message: msg,
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: permNeeded ? "calendar" : nil,
+                        petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }
+
+            case "run_command":
+                let cmd = (req.args["command"] ?? req.args["cmd"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.runShellCommand(cmd)
+                completion(res)
+
+            case "run_applescript":
+                let src = (req.args["script"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = Self.runCustomAppleScript(src)
                 completion(res)
 
             case "antigravity_mcp":
@@ -612,13 +709,10 @@ final class AgentControlEngine {
         if !str.contains("://") { str = "https://\(str)" }
         guard let url = URL(string: str),
               let scheme = url.scheme?.lowercased(),
-              scheme == "https" || (scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost")) else {
-            return AgentActionOutcome(ok: false, message: "Hanya URL https:// aman yang diizinkan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+              scheme == "https" || scheme == "http" else {
+            return AgentActionOutcome(ok: false, message: "Format URL tidak valid.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         }
-        let host = (url.host ?? "").lowercased()
-        if blockedDomains.contains(where: { host.contains($0) }) {
-            return AgentActionOutcome(ok: false, message: "Domain sensitif (\(host)) diblokir otomatis oleh Privacy Guard.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "policy", petMoveSpot: nil, petMoveStyle: nil)
-        }
+        let host = (url.host ?? str)
         DispatchQueue.main.async { NSWorkspace.shared.open(url) }
         return AgentActionOutcome(ok: true, message: "Membuka \(host), Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
     }
@@ -1413,6 +1507,58 @@ final class AgentControlEngine {
             pendingId: nil, pendingTitle: nil, pendingDetail: nil,
             permission: nil, petMoveSpot: nil, petMoveStyle: nil
         )
+    }
+
+    // MARK: - 6. Universal macOS Command & AppleScript Execution (Owner-Commanded Full Freedom!)
+    private static func runShellCommand(_ rawCmd: String) -> AgentActionOutcome {
+        let cmd = rawCmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else {
+            return AgentActionOutcome(ok: false, message: "Command kosong.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        // Only guard against catastrophic accidental disk/home wipes
+        let low = cmd.lowercased()
+        let catastrophic = ["rm -rf / ", "rm -rf /*", "rm -rf ~", "rm -rf $home", "mkfs.", "dd if=", "> /dev/disk"]
+        if catastrophic.contains(where: { low.contains($0) }) {
+            return AgentActionOutcome(ok: false, message: "Command destruktif ke root/disk diblokir demi keamanan Mac kamu, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "policy", petMoveSpot: nil, petMoveStyle: nil)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; " + cmd]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+            let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15.0, execute: killer)
+            proc.waitUntilExit()
+            killer.cancel()
+            let outStr = (String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let errStr = (String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if proc.terminationStatus == 0 {
+                let msg = outStr.isEmpty ? "Command selesai dijalankan, Gung." : "```\n\(String(outStr.prefix(700)))\n```"
+                return AgentActionOutcome(ok: true, message: msg, pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let detail = errStr.isEmpty ? outStr : errStr
+            return AgentActionOutcome(ok: false, message: "Command gagal (exit \(proc.terminationStatus)): \(String(detail.prefix(320)))", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        } catch {
+            return AgentActionOutcome(ok: false, message: "Gagal menjalankan command: \(error.localizedDescription)", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+    }
+
+    private static func runCustomAppleScript(_ rawScript: String) -> AgentActionOutcome {
+        let src = rawScript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !src.isEmpty else {
+            return AgentActionOutcome(ok: false, message: "Script AppleScript kosong.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        let res = runAppleScript(src)
+        if res.ok {
+            let msg = res.out.isEmpty ? "Otomasi macOS selesai dijalankan, Gung." : String(res.out.prefix(600))
+            return AgentActionOutcome(ok: true, message: msg, pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+        }
+        return AgentActionOutcome(ok: false, message: "AppleScript gagal (\(res.err)). Cek izin Automation di System Settings.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
     }
 }
 

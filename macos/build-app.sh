@@ -28,11 +28,13 @@ swiftc -O \
   -framework CoreGraphics \
   -framework ApplicationServices \
   -framework Carbon \
+  -framework EventKit \
   "$ROOT/macos/AudioVoiceEngine.swift" \
   "$ROOT/macos/WindowBehavior.swift" \
   "$ROOT/macos/CliBridge.swift" \
   "$ROOT/macos/UsageBridge.swift" \
   "$ROOT/macos/SystemMetricsBridge.swift" \
+  "$ROOT/macos/CalendarEngine.swift" \
   "$ROOT/macos/AgentControlEngine.swift" \
   "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \

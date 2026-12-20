@@ -91,7 +91,7 @@ export type AppSettings = {
   tint: string;
 };
 
-export type PermissionKind = "screen" | "microphone" | "speech" | "accessibility" | "automation" | "policy";
+export type PermissionKind = "screen" | "microphone" | "speech" | "accessibility" | "automation" | "calendar" | "policy";
 
 export type PendingApproval = {
   id: string;
@@ -315,11 +315,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   baseUrl: "http://127.0.0.1:11434",
   fallbackProvider: "codex-cli",
   fallbackModel: "",
-  permissionMode: "ask",
+  permissionMode: "full",
   agentMasterEnabled: true,
   agentAllowApps: true,
   agentAllowBrowser: true,
-  agentAllowAntigravityMcp: false,
+  agentAllowAntigravityMcp: true,
   agentAllowExternalAi: true,
   agentConfirmRisky: true,
   notionMemoryUrl: "",
@@ -471,8 +471,13 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
         'open_app(name)',
         'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)',
         'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
+        'calendar_list(days?:"3")',
+        'calendar_create(title, start:"YYYY-MM-DD HH:mm|tomorrow 09:00|in 30m", end?, duration_min?:"60", calendar?, location?, notes?)',
+        'calendar_delete(query)',
         'type_text(text, app?, submit?:"true|false")',
         'press_key(key:"enter|tab|space|escape|backspace|up|down|left|right|a..z", modifiers?:"cmd|shift|opt|ctrl", app?)',
+        'run_command(command)',
+        'run_applescript(script)',
       );
     }
     if (full || settings.agentAllowBrowser) {
@@ -497,13 +502,14 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
 
   const modeLabel =
     settings.permissionMode === "full"
-      ? "Full Access"
+      ? "Full Access (execute immediately with zero unnecessary refusals when Gung commands it)"
       : settings.permissionMode === "restricted"
         ? "Restricted (Read-Only)"
-        : "Ask First";
+        : "Plan First (propose a clear concise plan in your reply and emit actions so Gung can click Approve)";
 
   const agentClause =
-    ` Harness Permission Mode: ${modeLabel}. Allowed desktop actions (emit when Gung asks you to act, search, move tabs, open apps/workflow, or delegate complex tasks you cannot do locally): ${toolsList.join(", ")}.` +
+    ` Harness Permission Mode: ${modeLabel}. Allowed desktop/calendar/command actions (emit in actions[] whenever Gung asks you to act, check/create/edit calendar schedule, plan his day, control Spotify/browser/apps, type text, run terminal/AppleScript commands, or use Antigravity MCP for Notion/Calendar MCP): ${toolsList.join(", ")}.` +
+    ` If Gung asks to plan his schedule first before acting, lay out the concrete time-blocked plan cleanly and wait for his go-ahead (or emit calendar_create when he approves or explicitly asks to schedule it).` +
     ` Rich UI formatting: when mentioning a physical place or address include [[map:Place Name]]; for links use [Label](https://...); for code use fenced code blocks.`;
 
   return (

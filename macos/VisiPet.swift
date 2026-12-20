@@ -1775,6 +1775,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             UsageAndSystemBridge.collectUsage(forceRefresh: force) { [weak self] snapshot in
                 self?.resolveProxy(on: senderWebView, id: id, payload: snapshot)
             }
+        case "getCalendarContext":
+            let id = (body["id"] as? String) ?? ""
+            let reqPerm = (body["requestPermission"] as? Bool) ?? false
+            if reqPerm {
+                CalendarEngine.shared.listUpcomingEvents(daysAhead: 3, maxCount: 15, requestPermission: true) { [weak self] ok, events, permNeeded, err in
+                    CalendarEngine.shared.compactContextSummary { summary in
+                        self?.resolveProxy(on: senderWebView, id: id, payload: [
+                            "ok": ok,
+                            "authorized": CalendarEngine.isAuthorized(),
+                            "permissionNeeded": permNeeded,
+                            "summary": summary,
+                            "events": events,
+                            "error": err ?? NSNull()
+                        ])
+                    }
+                }
+            } else {
+                CalendarEngine.shared.compactContextSummary { [weak self] summary in
+                    self?.resolveProxy(on: senderWebView, id: id, payload: [
+                        "ok": true,
+                        "authorized": CalendarEngine.isAuthorized(),
+                        "summary": summary
+                    ])
+                }
+            }
         case "getSystemInfo":
             let id = (body["id"] as? String) ?? ""
             let isLiquidGlass: Bool
@@ -1893,7 +1918,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             "speech": SFSpeechRecognizer.authorizationStatus() == .authorized,
             "screen": CGPreflightScreenCaptureAccess(),
-            "accessibility": AXIsProcessTrusted()
+            "accessibility": AXIsProcessTrusted(),
+            "calendar": CalendarEngine.isAuthorized()
         ]
     }
 
@@ -1901,6 +1927,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if pane == "screen" {
             // Ensure VisiPet appears in Screen Recording list before opening System Settings
             CGRequestScreenCaptureAccess()
+        } else if pane == "calendar" {
+            CalendarEngine.shared.requestAccessIfNeeded { _ in }
         }
         let urlStr: String
         switch pane {
@@ -1914,6 +1942,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         case "automation":
             urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+        case "calendar":
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
         case "login":
             urlStr = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
         default:

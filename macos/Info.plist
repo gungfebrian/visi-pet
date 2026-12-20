@@ -28,6 +28,12 @@
     <string>VisiPet memerlukan mikrofon agar kamu bisa berbicara langsung dengan Visi.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>VisiPet menggunakan Speech Recognition bawaan macOS untuk mengubah suaramu menjadi teks.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>VisiPet memerlukan akses penuh Calendar agar Visi tahu jadwal berikutnya dan bisa mengatur atau membuat jadwal untukmu.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>VisiPet memerlukan akses Calendar agar Visi bisa membaca dan merencanakan jadwalmu.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>VisiPet dapat menyinkronkan pengingat dan rencana tugasmu dengan macOS Reminders.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

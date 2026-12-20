@@ -87,7 +87,7 @@ type SystemInfo = {
   mcps?: { name: string; type: string; status: string }[];
   mlxInstalled?: boolean;
   mlxModels?: string[];
-  permissions?: { microphone: boolean; speech: boolean; screen: boolean; accessibility?: boolean };
+  permissions?: { microphone: boolean; speech: boolean; screen: boolean; accessibility?: boolean; calendar?: boolean };
   voices: { id: string; name: string; lang: string }[];
 };
 
@@ -378,6 +378,7 @@ const PERMISSION_CTA: Record<PermissionKind, string> = {
   speech: "Open Speech Settings",
   accessibility: "Open Accessibility Settings",
   automation: "Open Automation Settings",
+  calendar: "Allow Calendar Access",
   policy: "Open Agent Privacy Settings",
 };
 
@@ -446,6 +447,9 @@ export function GlassPanelApp() {
   });
   const [ollamaBusy, setOllamaBusy] = useState(false);
   const [fnNeedsAccess, setFnNeedsAccess] = useState(false);
+  const [calendarSummary, setCalendarSummary] = useState("");
+  const calendarSummaryRef = useRef("");
+  calendarSummaryRef.current = calendarSummary;
   const [mlx, setMlx] = useState<MlxStatus>({
     installed: false,
     running: false,
@@ -947,6 +951,9 @@ export function GlassPanelApp() {
     refreshUsage(false);
     refreshStudy();
     refreshModels(false);
+    invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({ type: "getCalendarContext", requestPermission: false }).then((c) => {
+      if (c && typeof c.summary === "string") setCalendarSummary(c.summary);
+    });
   }, []);
 
   // Listen to Swift events
@@ -1048,6 +1055,10 @@ export function GlassPanelApp() {
         }
         if (typeof ev.text === "string" && ev.text.trim()) {
           setInput(ev.text);
+          if (inputRef.current) {
+            inputRef.current.style.height = "auto";
+            inputRef.current.style.height = `${Math.min(104, Math.max(36, inputRef.current.scrollHeight))}px`;
+          }
           if (ev.isFinal) void submitPromptRef.current(ev.text);
         }
         if (typeof ev.error === "string" && ev.error) {
@@ -1206,12 +1217,15 @@ export function GlassPanelApp() {
     });
   }
 
-  function buildLiveContext(): string {
+  function buildLiveContext(extraCalendarSummary?: string): string {
     const now = new Date();
+    const yyyy = now.getFullYear();
+    const mo = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
     const late = now.getHours() >= 23 || now.getHours() < 5;
-    const parts = [`Time: ${hh}:${mm}${late ? " (late-night sleep guard)" : ""}`];
+    const parts = [`Now: ${yyyy}-${mo}-${dd} ${hh}:${mm}${late ? " (late-night sleep guard)" : ""}`];
     if (study.active) {
       const remMin = Math.max(1, Math.ceil(study.active.remainingSec / 60));
       parts.push(`Active ${study.active.phase}: ${study.active.track} (${remMin}m left)`);
@@ -1220,6 +1234,10 @@ export function GlassPanelApp() {
     }
     if (usage.github?.available) {
       parts.push(`GitHub today: ${usage.github.todayCommits ?? 0} commits (${usage.github.streakDays ?? 0}d streak)`);
+    }
+    const calSum = (extraCalendarSummary ?? calendarSummaryRef.current).trim();
+    if (calSum) {
+      parts.push(calSum);
     }
     return parts.join(" | ");
   }
@@ -1281,6 +1299,24 @@ export function GlassPanelApp() {
     sendVisi({ activity: "thinking", thinkingBar: initStage, pill: null });
 
     try {
+      const wantsCalendar = /(calendar|kalender|schedule|jadwal|plan|rencana|agenda|meeting|rapat|besok|tomorrow|today|hari ini|next|selanjutnya)/i.test(text);
+      let freshCalSummary = calendarSummaryRef.current;
+      if (wantsCalendar || sysInfoRef.current.permissions?.calendar) {
+        const calRes = await invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({
+          type: "getCalendarContext",
+          requestPermission: wantsCalendar,
+        }, 4000);
+        if (calRes && typeof calRes.summary === "string" && calRes.summary) {
+          freshCalSummary = calRes.summary;
+          setCalendarSummary(calRes.summary);
+        }
+        if (calRes && typeof calRes.authorized === "boolean") {
+          setSysInfo((prev) => ({
+            ...prev,
+            permissions: prev.permissions ? { ...prev.permissions, calendar: calRes.authorized } : prev.permissions,
+          }));
+        }
+      }
       const activePersona = resolvePersona(settingsRef.current.voicePersonaId, customPersonasRef.current);
       const { reply, expr, label, elapsedMs, usedBackup, actions, effectiveRole } = await runBrainTurn({
         userText: text,
@@ -1288,7 +1324,7 @@ export function GlassPanelApp() {
         settings: settingsRef.current,
         includeScreen: useScreen,
         appContext: activeApp,
-        liveContext: buildLiveContext(),
+        liveContext: buildLiveContext(freshCalSummary),
         persona: activePersona,
       });
       if (turnSeqRef.current !== mySeq) return;
@@ -1314,11 +1350,15 @@ export function GlassPanelApp() {
                 ? "Searching web..."
                 : act.type === "media_control"
                   ? "Controlling Spotify..."
-                  : act.type === "type_text"
-                    ? "Typing..."
-                    : act.type === "press_key"
-                      ? "Pressing key..."
-                      : `Running ${act.type.replace(/_/g, " ")}...`;
+                  : act.type === "calendar_list" || act.type === "calendar_create" || act.type === "calendar_delete"
+                    ? "Syncing calendar..."
+                    : act.type === "type_text"
+                      ? "Typing..."
+                      : act.type === "press_key"
+                        ? "Pressing key..."
+                        : act.type === "run_command" || act.type === "run_applescript"
+                          ? "Running on Mac..."
+                          : `Running ${act.type.replace(/_/g, " ")}...`;
           setThinkingStage(actStage);
           sendVisi({ thinkingBar: actStage });
           const out = await invokeHost<{
@@ -1332,7 +1372,22 @@ export function GlassPanelApp() {
             args: act.args,
             reason: act.reason || "",
           });
-          if (out && !out.pendingId && out.message && (!out.ok || act.type === "web_search" || act.type === "delegate_ai" || act.type === "antigravity_mcp" || act.type === "media_control" || act.type === "type_text")) {
+          if (
+            out &&
+            !out.pendingId &&
+            out.message &&
+            (!out.ok ||
+              act.type === "web_search" ||
+              act.type === "delegate_ai" ||
+              act.type === "antigravity_mcp" ||
+              act.type === "media_control" ||
+              act.type === "type_text" ||
+              act.type === "calendar_list" ||
+              act.type === "calendar_create" ||
+              act.type === "calendar_delete" ||
+              act.type === "run_command" ||
+              act.type === "run_applescript")
+          ) {
             appendMessage({
               id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               role: "assistant",
@@ -1828,8 +1883,8 @@ export function GlassPanelApp() {
           <div className="seg-mini cols-3">
             {(
               [
-                ["restricted", "Restricted"],
-                ["ask", "Ask First"],
+                ["restricted", "Read Only"],
+                ["ask", "Plan First"],
                 ["full", "Full Access"],
               ] as [HarnessPermissionMode, string][]
             ).map(([pm, label]) => (
@@ -1837,8 +1892,8 @@ export function GlassPanelApp() {
                 key={pm}
                 type="button"
                 className={settings.permissionMode === pm ? "active" : ""}
-                onClick={() => updateSettings({ permissionMode: pm })}
-                title="AI Harness Permission Mode (Gung Only)"
+                onClick={() => updateSettings({ permissionMode: pm, agentMasterEnabled: pm !== "restricted" })}
+                title="AI Harness Mode: Plan First asks before acting; Full Access executes immediately"
               >
                 {label}
               </button>
@@ -3311,15 +3366,15 @@ export function GlassPanelApp() {
                     {settings.permissionMode === "full"
                       ? "Full Access"
                       : settings.permissionMode === "restricted"
-                        ? "Restricted"
-                        : "Ask First"}
+                        ? "Read Only"
+                        : "Plan First"}
                   </span>
                 </div>
                 <div className="seg-mini cols-3">
                   {(
                     [
-                      ["restricted", "Restricted"],
-                      ["ask", "Ask First"],
+                      ["restricted", "Read Only"],
+                      ["ask", "Plan First"],
                       ["full", "Full Access"],
                     ] as [HarnessPermissionMode, string][]
                   ).map(([pm, label]) => (
@@ -3335,10 +3390,10 @@ export function GlassPanelApp() {
                 </div>
                 <span className="well-meta">
                   {settings.permissionMode === "full"
-                    ? "Allow All: autonomous OS, tabs, MCP & Gemini/ChatGPT delegation (banking always blocked)."
+                    ? "Unrestricted for Gung: executes apps, Calendar, Spotify, typing, terminal, MCP & AI delegation immediately."
                     : settings.permissionMode === "restricted"
-                      ? "Read-only chat mode: blocks all OS, browser, MCP & delegation actions."
-                      : "Safe actions auto-run; risky, MCP & Gemini/ChatGPT delegation ask Gung first."}
+                      ? "Read-only chat mode: blocks all OS, Calendar, browser, MCP & delegation actions."
+                      : "Plan First: shows a clear plan & Approve button before Calendar edits, shell commands, MCP or AI delegation."}
                 </span>
                 {settings.permissionMode !== "restricted" && (
                   <>
@@ -3391,6 +3446,40 @@ export function GlassPanelApp() {
                     </div>
                   </>
                 )}
+              </div>
+
+              <div className="well">
+                <div className="well-head">
+                  <span className="well-title">Calendar Sync</span>
+                  <button
+                    type="button"
+                    className={`gpill xs ${sysInfo.permissions?.calendar ? "" : "active"}`}
+                    onClick={() => {
+                      invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({
+                        type: "getCalendarContext",
+                        requestPermission: true,
+                      }).then((res) => {
+                        if (res && typeof res.summary === "string") setCalendarSummary(res.summary);
+                        if (res && typeof res.authorized === "boolean") {
+                          setSysInfo((prev) => ({
+                            ...prev,
+                            permissions: prev.permissions ? { ...prev.permissions, calendar: res.authorized } : prev.permissions,
+                          }));
+                          if (!res.authorized) {
+                            postHost({ type: "openSystemSettings", pane: "calendar" });
+                          }
+                        }
+                      });
+                    }}
+                  >
+                    {sysInfo.permissions?.calendar ? "Refresh" : "Connect Calendar"}
+                  </button>
+                </div>
+                <span className="well-meta">
+                  {sysInfo.permissions?.calendar
+                    ? (calendarSummary || "Connected to macOS Calendar (Google, Kuliah, BINB C26, Family)")
+                    : "Connect macOS Calendar (synced with your Google & Notion Calendars) so Visi knows what is next and can schedule events."}
+                </span>
               </div>
 
               <div className="well">
@@ -3839,6 +3928,7 @@ export function GlassPanelApp() {
                 </div>
                 {(
                   [
+                    ["calendar", "Calendar (Schedule & Planning)", sysInfo.permissions?.calendar],
                     ["accessibility", "Accessibility (Window, Typing & Fn)", sysInfo.permissions?.accessibility],
                     ["screen", "Screen Recording", sysInfo.permissions?.screen],
                     ["microphone", "Microphone", sysInfo.permissions?.microphone],
