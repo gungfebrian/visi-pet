@@ -110,6 +110,7 @@ enum CliBridge {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
         env["NO_COLOR"] = "1"
+        env["VISIPET_INTERNAL_AGY"] = "1"
         proc.environment = env
         let pipe = Pipe()
         proc.standardOutput = pipe
@@ -473,6 +474,7 @@ enum CliBridge {
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
             env["NO_COLOR"] = "1"
+        env["VISIPET_INTERNAL_AGY"] = "1"
             proc.environment = env
             proc.arguments = [
                 "--model", effModel,
@@ -704,6 +706,7 @@ enum CliBridge {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
         env["NO_COLOR"] = "1"
+        env["VISIPET_INTERNAL_AGY"] = "1"
         proc.environment = env
         proc.arguments = [
             "--disable-slash-commands",
@@ -865,6 +868,7 @@ enum CliBridge {
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
             env["NO_COLOR"] = "1"
+        env["VISIPET_INTERNAL_AGY"] = "1"
             proc.environment = env
             proc.arguments = [
                 "--disable-slash-commands",
@@ -1107,6 +1111,7 @@ enum CliBridge {
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
                 env["NO_COLOR"] = "1"
+        env["VISIPET_INTERNAL_AGY"] = "1"
                 proc.environment = env
 
                 var outFile: String?

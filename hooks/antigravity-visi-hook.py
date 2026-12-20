@@ -6,11 +6,23 @@ VisiPet (127.0.0.1:4789/hook), and always emits `{}` on stdout immediately so
 Antigravity execution is never slowed down or blocked.
 """
 import json
+import os
 import sys
 import urllib.request
 
 
+def _short_tool_label(tool: str) -> str:
+    clean = str(tool or "tool").strip()
+    if not clean:
+        return "tool"
+    return clean.replace("_", " ")
+
+
 def build_visi_payload(event):
+    # Never echo VisiPet's own internal `agy` worker back into Visi's crown pill!
+    if os.environ.get("VISIPET_INTERNAL_AGY") == "1":
+        return None
+
     name = event.get("hookEventName", "")
     if name == "SessionStart":
         return {
@@ -33,31 +45,32 @@ def build_visi_payload(event):
             "pillDuration": 0,
         }
     if name == "PostToolUse":
-        tool = (event.get("toolCall") or {}).get("name") or "tool"
-        err = event.get("error") or ""
-        if err:
-            return {
-                "hookEvent": name,
-                "hookError": True,
-                "activity": "thinking",
-                "feeling": "startled",
-                "hold": 2.5,
-                "pill": str(tool) + " error",
-                "thinkingBar": str(tool) + " error",
-                "pillDuration": 2800,
-            }
+        # Intermediate tool probes (e.g. grep 0 matches, probing optional files, retries) often return
+        # non-zero exit codes even when the overall task succeeds — never flash false "error" pills mid-turn!
+        tool = _short_tool_label((event.get("toolCall") or {}).get("name") or "tool")
         return {
             "hookEvent": name,
             "activity": "working",
             "feeling": "curious",
             "pill": None,
-            "thinkingBar": "Running " + str(tool),
+            "thinkingBar": "Working · " + tool,
             "pillDuration": 0,
         }
     if name == "Stop":
-        reason = event.get("terminationReason", "")
-        err = event.get("error") or ""
-        if err or reason == "ERROR":
+        reason = str(event.get("terminationReason", "") or "").strip().upper()
+        err = str(event.get("error", "") or "").strip()
+        if reason == "USER_CANCELED":
+            return {
+                "hookEvent": name,
+                "activity": "idle",
+                "feeling": "calm",
+                "hold": 2.0,
+                "pill": "Stopped",
+                "thinkingBar": None,
+                "pillDuration": 2000,
+            }
+        # Only flag an actual fatal termination error, never benign non-fatal fields!
+        if reason == "ERROR" and err:
             return {
                 "hookEvent": name,
                 "hookError": True,
