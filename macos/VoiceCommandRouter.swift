@@ -104,22 +104,51 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 0B. Instant Window Move / Tile (AXUIElement + Chromium guard via AgentControlEngine!)
-        if lower.contains("jendela") || lower.contains("window") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ") {
+        // 0B. Instant Window & Multi-Display Move / Tile (supports "move spotify to main screen", "pindahin chrome ke layar utama/monitor 2", "jendela kiri", etc.)
+        let isMoveVerb = lower.hasPrefix("move ") || lower.hasPrefix("pindah ") || lower.hasPrefix("pindahkan ") || lower.hasPrefix("pindahin ") || lower.hasPrefix("geser ") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ")
+        let mentionsDisplay = lower.contains("main screen") || lower.contains("main display") || lower.contains("layar utama") || lower.contains("monitor utama") || lower.contains("primary screen") || lower.contains("primary display") || lower.contains("display 1") || lower.contains("display 2") || lower.contains("monitor 1") || lower.contains("monitor 2") || lower.contains("layar 1") || lower.contains("layar 2") || lower.contains("external display") || lower.contains("external monitor") || lower.contains("next display") || lower.contains("other display") || lower.contains("layar sebelah") || lower.contains("monitor sebelah") || lower.contains("display sebelah")
+        let isPetSelfMove = lower.hasPrefix("move to ") || lower.hasPrefix("pindah ke ") || lower.hasPrefix("geser ke ") || lower.hasPrefix("teleport")
+        if (lower.contains("jendela") || lower.contains("window") || lower.hasPrefix("tile ") || lower.hasPrefix("snap ") || (isMoveVerb && mentionsDisplay && !isPetSelfMove)) {
             var preset = ""
-            if lower.contains("kiri") || lower.contains("left") { preset = "left" }
+            if lower.contains("main screen") || lower.contains("main display") || lower.contains("layar utama") || lower.contains("monitor utama") || lower.contains("primary") || lower.contains("display 1") || lower.contains("monitor 1") || lower.contains("layar 1") || lower.contains("macbook") {
+                preset = "main-display"
+            } else if lower.contains("display 2") || lower.contains("monitor 2") || lower.contains("layar 2") || lower.contains("external") || lower.contains("kedua") || lower.contains("second display") {
+                preset = "second-display"
+            } else if lower.contains("left display") || lower.contains("layar kiri") || lower.contains("monitor kiri") {
+                preset = "left-display"
+            } else if lower.contains("right display") || lower.contains("layar kanan") || lower.contains("monitor kanan") {
+                preset = "right-display"
+            } else if lower.contains("monitor") || lower.contains("display") || lower.contains("layar") || lower.contains("screen") {
+                preset = "next-display"
+            } else if lower.contains("kiri") || lower.contains("left") { preset = "left" }
             else if lower.contains("kanan") || lower.contains("right") { preset = "right" }
             else if lower.contains("tengah") || lower.contains("center") { preset = "center" }
             else if lower.contains("penuh") || lower.contains("full") || lower.contains("max") { preset = "full" }
             else if lower.contains("atas") || lower.contains("top") { preset = "top" }
             else if lower.contains("bawah") || lower.contains("bottom") { preset = "bottom" }
-            else if lower.contains("monitor") || lower.contains("display") || lower.contains("layar") { preset = "next-display" }
+
+            // Extract optional target app name (e.g. "move spotify to main screen" -> "spotify")
+            var extractedApp = ""
+            if let rx = try? NSRegularExpression(pattern: "^(?:move|pindahkan|pindahin|pindah|geser|tile|snap)\\s+(?:the\\s+|aplikasi\\s+|app\\s+)?([a-z0-9 .+_-]{2,28}?)\\s+(?:to|ke|on|di)\\b", options: [.caseInsensitive]),
+               let m = rx.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+               let r = Range(m.range(at: 1), in: trimmed) {
+                let cand = String(trimmed[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let cl = cand.lowercased()
+                if cl != "window" && cl != "jendela" && cl != "this" && cl != "ini" && cl != "visi" && cl != "display" && cl != "screen" {
+                    extractedApp = cand
+                }
+            }
+
             if !preset.isEmpty {
+                var args: [String: String] = ["preset": preset]
+                if !extractedApp.isEmpty { args["app"] = extractedApp }
+                let targetLabel = extractedApp.isEmpty ? "jendela" : extractedApp
+                let destLabel = preset == "main-display" ? "layar utama" : preset
                 return VoiceCommandResult(
                     handled: true,
-                    reply: "Mengatur jendela ke \(preset), Gung.",
+                    reply: "Memindahkan \(targetLabel) ke \(destLabel), Gung.",
                     visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
-                    agentAction: AgentActionRequest(type: "move_window", args: ["preset": preset], reason: "Tile/move window")
+                    agentAction: AgentActionRequest(type: "move_window", args: args, reason: "Move/tile window")
                 )
             }
         }

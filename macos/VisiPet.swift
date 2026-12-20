@@ -200,9 +200,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let m = rightOptLocalMonitor { NSEvent.removeMonitor(m); rightOptLocalMonitor = nil }
     }
 
+    private static func parseCustomHotkey(_ preset: String) -> (keyCode: UInt32, mods: UInt32, label: String)? {
+        guard preset.hasPrefix("custom:") else { return nil }
+        let parts = preset.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count >= 3,
+              let kc = UInt32(parts[1]),
+              let mods = UInt32(parts[2]) else { return nil }
+        let lbl = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : "Custom"
+        return (kc, mods, lbl)
+    }
+
     private static func hotkeyLabel(_ preset: String) -> String {
+        if let c = parseCustomHotkey(preset) { return c.label }
         switch preset {
         case "opt_space": return "⌥Space"
+        case "opt_grave": return "⌥`"
+        case "ctrl_space": return "⌃Space"
         case "right_opt_double": return "Right ⌥ ×2"
         case "ctrl_opt_space": return "⌃⌥Space"
         case "ctrl_shift_space": return "⌃⇧Space"
@@ -214,6 +227,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "opt_shift_space": return "⌥⇧Space"
         case "fn_tab": return "Fn+Tab"
         default: return preset
+        }
+    }
+
+    private static func presetKeySpec(_ preset: String) -> (keyCode: UInt32, mods: UInt32)? {
+        if let c = parseCustomHotkey(preset) { return (c.keyCode, c.mods) }
+        switch preset {
+        case "opt_space": return (UInt32(kVK_Space), UInt32(optionKey))
+        case "opt_grave": return (UInt32(kVK_ANSI_Grave), UInt32(optionKey))
+        case "ctrl_space": return (UInt32(kVK_Space), UInt32(controlKey))
+        case "ctrl_opt_space": return (UInt32(kVK_Space), UInt32(controlKey | optionKey))
+        case "ctrl_shift_space": return (UInt32(kVK_Space), UInt32(controlKey | shiftKey))
+        case "opt_shift_v": return (UInt32(kVK_ANSI_V), UInt32(optionKey | shiftKey))
+        case "opt_tab": return (UInt32(kVK_Tab), UInt32(optionKey))
+        case "ctrl_opt_tab": return (UInt32(kVK_Tab), UInt32(controlKey | optionKey))
+        case "ctrl_opt_v": return (UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey))
+        case "opt_shift_space": return (UInt32(kVK_Space), UInt32(optionKey | shiftKey))
+        default: return nil
         }
     }
 
@@ -268,52 +298,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let sig = OSType(0x56495349)
 
-        // 1. Open/Toggle Chat Hotkey (id 1 = primary, id 5 = legacy ⌃⌥V if not duplicate)
-        switch chatPreset {
-        case "opt_tab":
-            RegisterEventHotKey(UInt32(kVK_Tab), UInt32(optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
-            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
-        case "ctrl_opt_v":
-            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
-        case "opt_shift_space":
-            RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey | shiftKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
-            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
-        case "fn_tab":
-            // Keep ⌃⌥V as zero-permission backup while Fn+Tab runs via CGEventTap
-            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
-        default: // "ctrl_opt_tab"
-            RegisterEventHotKey(UInt32(kVK_Tab), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+        // 1. Open/Toggle Chat Hotkey (id 1 = primary; supports ANY preset, swapped preset, or custom:<kc>:<mods>:<label>!)
+        if let spec = Self.presetKeySpec(chatPreset) {
+            RegisterEventHotKey(spec.keyCode, spec.mods, EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &hotKeyRef)
+        }
+        if chatPreset != "ctrl_opt_v" && voicePreset != "ctrl_opt_v" {
             RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 5), GetApplicationEventTarget(), 0, &legacyChatHotKeyRef)
         }
 
-        // 2. Voice Command Hotkey (id 2 = primary, id 4 = legacy ⌃⌥M)
-        switch voicePreset {
-        case "opt_space":
-            RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
-        case "ctrl_shift_space":
-            RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
-        case "opt_shift_v":
-            RegisterEventHotKey(UInt32(kVK_ANSI_V), UInt32(optionKey | shiftKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
-        case "fn_space", "right_opt_double":
-            break
-        default: // "ctrl_opt_space"
-            RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
+        // 2. Voice Command Hotkey (id 2 = primary; supports ANY preset, swapped preset, or custom:<kc>:<mods>:<label>!)
+        if let spec = Self.presetKeySpec(voicePreset) {
+            RegisterEventHotKey(spec.keyCode, spec.mods, EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &voiceHotKeyRef)
         }
-        RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
+        if chatPreset != "ctrl_opt_m" && voicePreset != "ctrl_opt_m" {
+            RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
+        }
 
-        // 3. Focus Studio (id 3 = ⌃⌥F), Mute/Unmute Voice (id 6 = ⌃⌥S), & Cancel Running Background Task (id 8 = ⌃⌥X)
+        // 3. Timer (id 3 = ⌃⌥F), Mute/Unmute Voice (id 6 = ⌃⌥S), & Cancel Running Background Task (id 8 = ⌃⌥X)
         RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 3), GetApplicationEventTarget(), 0, &focusHotKeyRef)
         RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 6), GetApplicationEventTarget(), 0, &muteHotKeyRef)
         RegisterEventHotKey(UInt32(kVK_ANSI_X), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 8), GetApplicationEventTarget(), 0, &cancelTaskHotKeyRef)
 
         // 4. On-Demand Fn+Space / Fn+Tab CGEventTap (0% overhead unless actually chosen!)
         var fnTapActive = true
-        if voicePreset == "fn_space" || chatPreset == "fn_tab" {
+        if voicePreset == "fn_space" || voicePreset == "fn_tab" || chatPreset == "fn_tab" || chatPreset == "fn_space" {
             fnTapActive = installFnChordEventTap()
         }
 
         // 5. On-Demand Double-Tap Right Option (⌥ ×2) flagsChanged monitor (works without Accessibility!)
-        if voicePreset == "right_opt_double" {
+        if voicePreset == "right_opt_double" || chatPreset == "right_opt_double" {
             installRightOptionDoubleTapMonitor()
         }
 
@@ -347,13 +360,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let noExtraMods = !flags.contains(.maskCommand) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate)
                 if isFn && noExtraMods {
                     let code = event.getIntegerValueField(.keyboardEventKeycode)
-                    if code == Int64(kVK_Space) && app.voiceHotkeyPreset == "fn_space" {
-                        DispatchQueue.main.async { app.triggerVoiceHotkey() }
-                        return nil
+                    if code == Int64(kVK_Space) {
+                        if app.voiceHotkeyPreset == "fn_space" {
+                            DispatchQueue.main.async { app.triggerVoiceHotkey() }
+                            return nil
+                        }
+                        if app.chatHotkeyPreset == "fn_space" {
+                            DispatchQueue.main.async { app.toggleGlassFromHotkey() }
+                            return nil
+                        }
                     }
-                    if code == Int64(kVK_Tab) && app.chatHotkeyPreset == "fn_tab" {
-                        DispatchQueue.main.async { app.toggleGlassFromHotkey() }
-                        return nil
+                    if code == Int64(kVK_Tab) {
+                        if app.chatHotkeyPreset == "fn_tab" {
+                            DispatchQueue.main.async { app.toggleGlassFromHotkey() }
+                            return nil
+                        }
+                        if app.voiceHotkeyPreset == "fn_tab" {
+                            DispatchQueue.main.async { app.triggerVoiceHotkey() }
+                            return nil
+                        }
                     }
                 }
             }
@@ -396,7 +421,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     let now = ProcessInfo.processInfo.systemUptime
                     if now - self.lastRightOptTapAt <= 0.38 {
                         self.lastRightOptTapAt = 0
-                        DispatchQueue.main.async { self.triggerVoiceHotkey() }
+                        DispatchQueue.main.async {
+                            if self.voiceHotkeyPreset == "right_opt_double" {
+                                self.triggerVoiceHotkey()
+                            } else if self.chatHotkeyPreset == "right_opt_double" {
+                                self.toggleGlassFromHotkey()
+                            }
+                        }
                     } else {
                         self.lastRightOptTapAt = now
                     }
@@ -2592,7 +2623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         let petStr = (petRes as? String) ?? "{}"
                         let glassReady = (glassRes as? Bool) ?? false
                         let perms = self.permissionsDict()
-                        let permsStr = "{\"microphone\":\(perms["microphone"] == true ? "true" : "false"),\"speech\":\(perms["speech"] == true ? "true" : "false"),\"screen\":\(perms["screen"] == true ? "true" : "false")}"
+                        let permsStr = "{\"microphone\":\(perms["microphone"] == true ? "true" : "false"),\"speech\":\(perms["speech"] == true ? "true" : "false"),\"screen\":\(perms["screen"] == true ? "true" : "false"),\"accessibility\":\(perms["accessibility"] == true ? "true" : "false"),\"calendar\":\(perms["calendar"] == true ? "true" : "false")}"
                         let combined = "{\"pet\":\(petStr),\"glassReady\":\(glassReady ? "true" : "false"),\"hooksInstalled\":\(CliBridge.antigravityHooksInstalled() ? "true" : "false"),\"launchAtLogin\":\(UsageAndSystemBridge.isLaunchAtLoginEnabled() ? "true" : "false"),\"agyWarm\":\(CliBridge.isAntigravityWarm() ? "true" : "false"),\"permissions\":\(permsStr)}"
                         self.sendResponse(conn: conn, status: "200 OK", contentType: "application/json", body: Data(combined.utf8))
                     }

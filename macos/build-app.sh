@@ -41,12 +41,33 @@ swiftc -O \
   "$ROOT/macos/VisiPet.swift" \
   -o "$APP/Contents/MacOS/VisiPet"
 
-# Sign cleanly using SHA-1 identity when VISIPET_CODESIGN_ID is explicitly provided, or deterministic ad-hoc identifier
-# (avoids hanging on ambiguous duplicate Apple Development keychain certs).
+# Sign with a persistent Apple Development SHA-1 identity when unlocked in Keychain so macOS TCC
+# remembers Accessibility & Screen Recording across rebuilds! Falls back cleanly to ad-hoc if none unlocked.
+SIGNED_WITH=""
 if [ -n "${VISIPET_CODESIGN_ID:-}" ]; then
-  echo "Signing VisiPet.app with identity: $VISIPET_CODESIGN_ID"
-  codesign --force --deep --sign "$VISIPET_CODESIGN_ID" "$APP" || true
+  if codesign --force --deep --sign "$VISIPET_CODESIGN_ID" "$APP" >/dev/null 2>&1; then
+    SIGNED_WITH="$VISIPET_CODESIGN_ID"
+  fi
 else
+  while IFS= read -r sha; do
+    [ -z "$sha" ] && continue
+    if python3 -c "import subprocess, sys
+try:
+    r = subprocess.run(['codesign', '--force', '--deep', '--sign', sys.argv[1], sys.argv[2]], timeout=4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.exit(r.returncode)
+except Exception:
+    sys.exit(1)
+" "$sha" "$APP"; then
+      SIGNED_WITH="$sha"
+      break
+    fi
+  done < <(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/{print $2}')
+fi
+
+if [ -n "$SIGNED_WITH" ]; then
+  echo "Signed VisiPet.app persistently with Apple Development cert: ${SIGNED_WITH:0:10}..."
+else
+  echo "No unlocked Apple Development cert found; using deterministic ad-hoc identifier."
   codesign --force --deep --sign - --identifier local.visi.pet "$APP" >/dev/null 2>&1 || true
 fi
 

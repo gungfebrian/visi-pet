@@ -602,38 +602,50 @@ final class AgentControlEngine {
             return AgentActionOutcome(ok: false, message: "Tidak ada jendela aktif yang bisa digeser.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         }
 
-        DispatchQueue.main.async { app.activate() }
+        // Activate target app on main thread and allow a brief settle so Electron/Chromium apps (Spotify, Chrome) expose AX windows!
+        DispatchQueue.main.sync {
+            app.unhide()
+            app.activate(options: [.activateIgnoringOtherApps])
+        }
+        Thread.sleep(forTimeInterval: 0.08)
+
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
 
-        var focusedRef: CFTypeRef?
-        let gotFocused = AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef)
+        func readAxRect(_ elem: AXUIElement) -> CGRect? {
+            var posRef: CFTypeRef?
+            var sizeRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(elem, kAXPositionAttribute as CFString, &posRef) == .success,
+                  AXUIElementCopyAttributeValue(elem, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                  let pRef = posRef, let sRef = sizeRef else { return nil }
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            AXValueGetValue(pRef as! AXValue, .cgPoint, &pt)
+            AXValueGetValue(sRef as! AXValue, .cgSize, &sz)
+            return CGRect(origin: pt, size: sz)
+        }
+
         var targetWin: AXUIElement?
-        if gotFocused == .success, let ref = focusedRef {
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+           let ref = focusedRef {
             targetWin = (ref as! AXUIElement)
-        } else {
-            var winsRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
-               let arr = winsRef as? [AXUIElement], let first = arr.first {
-                targetWin = first
+        }
+        if targetWin == nil {
+            var mainRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &mainRef) == .success,
+               let ref = mainRef {
+                targetWin = (ref as! AXUIElement)
             }
         }
-
-        guard let win = targetWin else {
-            return AgentActionOutcome(ok: false, message: "Jendela \(app.localizedName ?? "app") tidak ditemukan.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
-        }
-
-        // Open-source Rectangle / AXorcist pattern: temporarily disable AXEnhancedUserInterface on Chromium/Electron apps!
-        let enhancedAttr = "AXEnhancedUserInterface" as CFString
-        var hadEnhanced = false
-        var enhVal: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axApp, enhancedAttr, &enhVal) == .success,
-           let b = enhVal as? Bool, b {
-            hadEnhanced = true
-            AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanFalse)
-        }
-        defer {
-            if hadEnhanced {
-                AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanTrue)
+        if targetWin == nil {
+            var winsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+               let arr = winsRef as? [AXUIElement] {
+                // Prefer a real visible window over tiny hidden helper windows
+                targetWin = arr.first(where: {
+                    if let r = readAxRect($0) { return r.width >= 180 && r.height >= 120 }
+                    return false
+                }) ?? arr.first
             }
         }
 
@@ -641,59 +653,155 @@ final class AgentControlEngine {
         guard let primary = screens.first else {
             return AgentActionOutcome(ok: false, message: "Layar tidak terdeteksi.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         }
-        var targetScreen = NSScreen.main ?? primary
-        if preset == "next-display" || preset == "next" || preset == "monitor" {
-            if screens.count > 1, let idx = screens.firstIndex(of: targetScreen) {
-                targetScreen = screens[(idx + 1) % screens.count]
+
+        // Convert AppKit screen rect (bottom-left) to AX/CoreGraphics screen rect (top-left of primary display)
+        func axVisibleFrame(of screen: NSScreen) -> CGRect {
+            let v = screen.visibleFrame
+            return CGRect(x: v.minX, y: primary.frame.height - v.maxY, width: v.width, height: v.height)
+        }
+
+        // Detect which screen the target window currently lives on (NOT VisiPet's NSScreen.main!)
+        let currentRect = targetWin.flatMap { readAxRect($0) }
+        var currentScreen: NSScreen = primary
+        if let cr = currentRect {
+            let center = CGPoint(x: cr.midX, y: cr.midY)
+            if let matched = screens.first(where: { axVisibleFrame(of: $0).insetBy(dx: -40, dy: -40).contains(center) }) {
+                currentScreen = matched
             }
         }
 
-        // Convert AppKit visibleFrame (bottom-left origin) to CoreGraphics/AX coordinates (top-left origin of primary display)
-        let vis = targetScreen.visibleFrame
-        let axVisX = vis.minX
-        let axVisY = primary.frame.height - vis.maxY
-        let w = vis.width
-        let h = vis.height
-        let pad: CGFloat = 6
+        let normPreset = preset.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDisplayMove: Bool
+        var targetScreen = currentScreen
+        switch normPreset {
+        case "main", "main-display", "main-screen", "primary", "display-1", "screen-1", "built-in", "macbook", "utama":
+            targetScreen = primary
+            isDisplayMove = true
+        case "second-display", "display-2", "screen-2", "external", "secondary", "kedua":
+            targetScreen = screens.count > 1 ? screens[1] : primary
+            isDisplayMove = true
+        case "left-display", "monitor-kiri", "layar-kiri":
+            targetScreen = screens.min(by: { $0.frame.minX < $1.frame.minX }) ?? primary
+            isDisplayMove = true
+        case "right-display", "monitor-kanan", "layar-kanan":
+            targetScreen = screens.max(by: { $0.frame.minX < $1.frame.minX }) ?? primary
+            isDisplayMove = true
+        case "next-display", "next", "monitor", "other-display", "sebelah":
+            if screens.count > 1, let idx = screens.firstIndex(of: currentScreen) {
+                targetScreen = screens[(idx + 1) % screens.count]
+            } else {
+                targetScreen = primary
+            }
+            isDisplayMove = true
+        default:
+            isDisplayMove = false
+        }
+
+        let visAx = axVisibleFrame(of: targetScreen)
+        let axVisX = visAx.minX
+        let axVisY = visAx.minY
+        let w = visAx.width
+        let h = visAx.height
+        let pad: CGFloat = 8
 
         var rect: CGRect
-        switch preset {
-        case "left", "kiri":
-            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
-        case "right", "kanan":
-            rect = CGRect(x: axVisX + w * 0.5 + pad * 0.5, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
-        case "top", "atas":
-            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
-        case "bottom", "bawah":
-            rect = CGRect(x: axVisX + pad, y: axVisY + h * 0.5 + pad * 0.5, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
-        case "center", "tengah":
-            let cw = w * 0.72
-            let ch = h * 0.78
-            rect = CGRect(x: axVisX + (w - cw) * 0.5, y: axVisY + (h - ch) * 0.5, width: cw, height: ch)
-        default: // full / maximize / next-display
-            rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h - pad * 2)
-        }
-
-        var origin = CGPoint(x: rect.origin.x, y: rect.origin.y)
-        var size = CGSize(width: rect.size.width, height: rect.size.height)
-        if let posVal = AXValueCreate(.cgPoint, &origin) {
-            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
-        }
-        if let sizeVal = AXValueCreate(.cgSize, &size) {
-            AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
-        }
-        // Second position pass ensures Electron/Chrome windows settle cleanly after resize
-        if let posVal = AXValueCreate(.cgPoint, &origin) {
-            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+        if isDisplayMove {
+            // Preserve the app's natural window size (clamped cleanly inside target display) and center it!
+            let keepW = min(w - pad * 2, max(640, currentRect?.width ?? (w * 0.78)))
+            let keepH = min(h - pad * 2, max(460, currentRect?.height ?? (h * 0.82)))
+            rect = CGRect(
+                x: axVisX + (w - keepW) * 0.5,
+                y: axVisY + (h - keepH) * 0.5,
+                width: keepW,
+                height: keepH
+            )
+        } else {
+            switch normPreset {
+            case "left", "kiri":
+                rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
+            case "right", "kanan":
+                rect = CGRect(x: axVisX + w * 0.5 + pad * 0.5, y: axVisY + pad, width: w * 0.5 - pad * 1.5, height: h - pad * 2)
+            case "top", "atas":
+                rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
+            case "bottom", "bawah":
+                rect = CGRect(x: axVisX + pad, y: axVisY + h * 0.5 + pad * 0.5, width: w - pad * 2, height: h * 0.5 - pad * 1.5)
+            case "center", "tengah":
+                let cw = w * 0.72
+                let ch = h * 0.78
+                rect = CGRect(x: axVisX + (w - cw) * 0.5, y: axVisY + (h - ch) * 0.5, width: cw, height: ch)
+            default: // full / maximize
+                rect = CGRect(x: axVisX + pad, y: axVisY + pad, width: w - pad * 2, height: h - pad * 2)
+            }
         }
 
         let label = app.localizedName ?? "Jendela"
-        return AgentActionOutcome(
-            ok: true,
-            message: "\(label) sudah diatur ke \(preset), Gung.",
-            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
-            permission: nil, petMoveSpot: nil, petMoveStyle: nil
-        )
+
+        if let win = targetWin {
+            // Open-source Rectangle / AXorcist pattern: temporarily disable AXEnhancedUserInterface on Chromium/Electron apps!
+            let enhancedAttr = "AXEnhancedUserInterface" as CFString
+            var hadEnhanced = false
+            var enhVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, enhancedAttr, &enhVal) == .success,
+               let b = enhVal as? Bool, b {
+                hadEnhanced = true
+                AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanFalse)
+            }
+            defer {
+                if hadEnhanced {
+                    AXUIElementSetAttributeValue(axApp, enhancedAttr, kCFBooleanTrue)
+                }
+            }
+
+            var origin = CGPoint(x: rect.origin.x, y: rect.origin.y)
+            var size = CGSize(width: rect.size.width, height: rect.size.height)
+            if let posVal = AXValueCreate(.cgPoint, &origin) {
+                AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+            }
+            if let sizeVal = AXValueCreate(.cgSize, &size) {
+                AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
+            }
+            // Second position pass ensures Electron/Chrome/Spotify windows settle cleanly across displays!
+            if let posVal = AXValueCreate(.cgPoint, &origin) {
+                AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+            }
+            return AgentActionOutcome(
+                ok: true,
+                message: isDisplayMove
+                    ? "\(label) sudah dipindahkan ke \(normPreset == "main-display" || normPreset == "main" ? "layar utama" : normPreset), Gung."
+                    : "\(label) sudah diatur ke \(normPreset), Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+
+        // AppleScript System Events fallback if app exposed no direct AX window handle
+        let escApp = label.replacingOccurrences(of: "\"", with: "\\\"")
+        let xInt = Int(rect.origin.x.rounded())
+        let yInt = Int(rect.origin.y.rounded())
+        let wInt = Int(rect.size.width.rounded())
+        let hInt = Int(rect.size.height.rounded())
+        let asScript = """
+        tell application "System Events"
+            tell process "\(escApp)"
+                if (count of windows) > 0 then
+                    set position of window 1 to {\(xInt), \(yInt)}
+                    set size of window 1 to {\(wInt), \(hInt)}
+                    return "OK"
+                end if
+            end tell
+        end tell
+        return "NO_WINDOW"
+        """
+        let (asOk, asOut, _) = runAppleScript(asScript)
+        if asOk && asOut.contains("OK") {
+            return AgentActionOutcome(
+                ok: true,
+                message: "\(label) sudah dipindahkan ke \(normPreset), Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+        return AgentActionOutcome(ok: false, message: "Jendela \(label) tidak ditemukan (pastikan tidak minimize).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
     }
 
     // MARK: - 3. Browser, YouTube & Safe URL Control (Scoped In-Process NSAppleScript)

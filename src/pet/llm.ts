@@ -31,8 +31,25 @@ export type ModelOption = {
   tier: string;
 };
 
-export type VoiceHotkeyPreset = "opt_space" | "right_opt_double" | "ctrl_opt_space" | "ctrl_shift_space" | "opt_shift_v" | "fn_space";
-export type ChatHotkeyPreset = "opt_tab" | "ctrl_opt_tab" | "ctrl_opt_v" | "opt_shift_space" | "fn_tab";
+export type VoiceHotkeyPreset =
+  | "opt_space"
+  | "opt_grave"
+  | "ctrl_space"
+  | "right_opt_double"
+  | "ctrl_opt_space"
+  | "ctrl_shift_space"
+  | "opt_shift_v"
+  | "fn_space"
+  | (string & {});
+export type ChatHotkeyPreset =
+  | "opt_tab"
+  | "opt_grave"
+  | "ctrl_space"
+  | "ctrl_opt_tab"
+  | "ctrl_opt_v"
+  | "opt_shift_space"
+  | "fn_tab"
+  | (string & {});
 
 export type AppSettings = {
   // Identity & Role
@@ -503,7 +520,7 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
     if (full || settings.agentAllowApps) {
       toolsList.push(
         'open_app(name)',
-        'move_window(preset:"left|right|center|full|top|bottom|next-display", app?)',
+        'move_window(preset:"main-display|second-display|next-display|left-display|right-display|left|right|center|full|top|bottom", app?)',
         'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
         'calendar_list(days?:"3")',
         'calendar_create(title, start:"YYYY-MM-DD HH:mm|tomorrow 09:00|in 30m", end?, duration_min?:"60", calendar?, location?, notes?)',

@@ -231,21 +231,82 @@ type GlassWindow = Window & {
 };
 
 const VOICE_HOTKEY_OPTIONS: { id: VoiceHotkeyPreset; label: string; hint: string }[] = [
-  { id: "opt_space", label: "⌥Space", hint: "Easiest · one-hand thumb + index!" },
-  { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option" },
-  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Classic zero-conflict chord" },
-  { id: "ctrl_shift_space", label: "⌃⇧Space", hint: "Left-hand chord" },
-  { id: "opt_shift_v", label: "⌥⇧V", hint: "Compact chord" },
-  { id: "fn_space", label: "Fn + Space", hint: "Needs Accessibility" },
+  { id: "opt_grave", label: "⌥`", hint: "Safest left-hand chord · zero Raycast/macOS conflict!" },
+  { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option · zero conflict anywhere!" },
+  { id: "ctrl_space", label: "⌃Space", hint: "Left-hand chord · zero Raycast conflict" },
+  { id: "opt_space", label: "⌥Space", hint: "One-hand thumb + index (check Raycast if used)" },
+  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Classic 3-key chord" },
+  { id: "fn_space", label: "Fn+Space", hint: "Needs Accessibility" },
 ];
 
 const CHAT_HOTKEY_OPTIONS: { id: ChatHotkeyPreset; label: string; hint: string }[] = [
-  { id: "opt_tab", label: "⌥Tab", hint: "Easiest · left hand, zero conflict with ⌘Tab!" },
-  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "3-key chord" },
-  { id: "fn_tab", label: "Fn + Tab", hint: "Needs Accessibility" },
+  { id: "opt_tab", label: "⌥Tab", hint: "Left hand · zero conflict with ⌘Tab & Raycast!" },
+  { id: "opt_grave", label: "⌥`", hint: "Left hand · ultra fast & safe" },
   { id: "ctrl_opt_v", label: "⌃⌥V", hint: "Classic Visi" },
+  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "3-key chord" },
   { id: "opt_shift_space", label: "⌥⇧Space", hint: "Quick open" },
+  { id: "fn_tab", label: "Fn+Tab", hint: "Needs Accessibility" },
 ];
+
+const MAC_KEYCODE_MAP: Record<string, { code: number; label: string }> = {
+  KeyA: { code: 0, label: "A" }, KeyS: { code: 1, label: "S" }, KeyD: { code: 2, label: "D" },
+  KeyF: { code: 3, label: "F" }, KeyH: { code: 4, label: "H" }, KeyG: { code: 5, label: "G" },
+  KeyZ: { code: 6, label: "Z" }, KeyX: { code: 7, label: "X" }, KeyC: { code: 8, label: "C" },
+  KeyV: { code: 9, label: "V" }, KeyB: { code: 11, label: "B" }, KeyQ: { code: 12, label: "Q" },
+  KeyW: { code: 13, label: "W" }, KeyE: { code: 14, label: "E" }, KeyR: { code: 15, label: "R" },
+  KeyY: { code: 16, label: "Y" }, KeyT: { code: 17, label: "T" },
+  Digit1: { code: 18, label: "1" }, Digit2: { code: 19, label: "2" }, Digit3: { code: 20, label: "3" },
+  Digit4: { code: 21, label: "4" }, Digit6: { code: 22, label: "6" }, Digit5: { code: 23, label: "5" },
+  Equal: { code: 24, label: "=" }, Digit9: { code: 25, label: "9" }, Digit7: { code: 26, label: "7" },
+  Minus: { code: 27, label: "-" }, Digit8: { code: 28, label: "8" }, Digit0: { code: 29, label: "0" },
+  BracketRight: { code: 30, label: "]" }, KeyO: { code: 31, label: "O" }, KeyU: { code: 32, label: "U" },
+  BracketLeft: { code: 33, label: "[" }, KeyI: { code: 34, label: "I" }, KeyP: { code: 35, label: "P" },
+  KeyL: { code: 37, label: "L" }, KeyJ: { code: 38, label: "J" }, Quote: { code: 39, label: "'" },
+  KeyK: { code: 40, label: "K" }, Semicolon: { code: 41, label: ";" }, Backslash: { code: 42, label: "\\" },
+  Comma: { code: 43, label: "," }, Slash: { code: 44, label: "/" }, KeyN: { code: 45, label: "N" },
+  KeyM: { code: 46, label: "M" }, Period: { code: 47, label: "." },
+  Tab: { code: 48, label: "Tab" }, Space: { code: 49, label: "Space" }, Backquote: { code: 50, label: "`" },
+  F1: { code: 122, label: "F1" }, F2: { code: 120, label: "F2" }, F3: { code: 99, label: "F3" },
+  F4: { code: 118, label: "F4" }, F5: { code: 96, label: "F5" }, F6: { code: 97, label: "F6" },
+  F7: { code: 98, label: "F7" }, F8: { code: 100, label: "F8" }, F9: { code: 101, label: "F9" },
+  F10: { code: 109, label: "F10" }, F11: { code: 103, label: "F11" }, F12: { code: 111, label: "F12" },
+};
+
+function formatHotkeyLabel(preset: string): string {
+  if (preset.startsWith("custom:")) {
+    const parts = preset.split(":");
+    return parts.slice(3).join(":") || "Custom";
+  }
+  const all = [...VOICE_HOTKEY_OPTIONS, ...CHAT_HOTKEY_OPTIONS];
+  const hit = all.find((x) => x.id === preset);
+  if (hit) return hit.label;
+  const fallback: Record<string, string> = {
+    ctrl_shift_space: "⌃⇧Space",
+    opt_shift_v: "⌥⇧V",
+  };
+  return fallback[preset] ?? preset;
+}
+
+function captureCustomHotkey(e: KeyboardEvent): { value?: string; error?: string } {
+  const mapped = MAC_KEYCODE_MAP[e.code];
+  if (!mapped) return { error: "Pilih huruf, angka, Space, Tab, `, atau F1-F12." };
+  const isFKey = e.code.startsWith("F") && e.code.length <= 3;
+  // Carbon modifier bits: cmdKey=256, shiftKey=512, optionKey=2048, controlKey=4096
+  let mods = 0;
+  let sym = "";
+  if (e.ctrlKey) { mods |= 4096; sym += "⌃"; }
+  if (e.altKey) { mods |= 2048; sym += "⌥"; }
+  if (e.shiftKey) { mods |= 512; sym += "⇧"; }
+  if (e.metaKey) { mods |= 256; sym += "⌘"; }
+  if (!isFKey && (mods === 0 || mods === 512)) {
+    return { error: "Tambahkan ⌥, ⌃, atau ⌘ (mis. ⌥`, ⌃Space, ⌥Q)." };
+  }
+  if (mods === 256 && (e.code === "Space" || e.code === "Tab" || e.code === "KeyQ" || e.code === "KeyW")) {
+    return { error: `⌘${mapped.label} dipakai macOS — coba pakai ⌥ atau ⌃.` };
+  }
+  const label = `${sym}${mapped.label}`;
+  return { value: `custom:${mapped.code}:${mods}:${label}` };
+}
 
 const QUICK_ACCENTS: AccentName[] = [
   "up-nod",
@@ -527,6 +588,8 @@ export function GlassPanelApp() {
   });
   const [ollamaBusy, setOllamaBusy] = useState(false);
   const [fnNeedsAccess, setFnNeedsAccess] = useState(false);
+  const [recordingHotkey, setRecordingHotkey] = useState<null | "voice" | "chat">(null);
+  const [hotkeyNote, setHotkeyNote] = useState("");
   const [calendarSummary, setCalendarSummary] = useState("");
   const calendarSummaryRef = useRef("");
   calendarSummaryRef.current = calendarSummary;
@@ -588,8 +651,8 @@ export function GlassPanelApp() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     const boot = loadSettings();
     const bootName = boot.companionName.trim() || "Visi";
-    const vLbl = VOICE_HOTKEY_OPTIONS.find((x) => x.id === boot.voiceHotkey)?.label ?? "⌥Space";
-    const cLbl = CHAT_HOTKEY_OPTIONS.find((x) => x.id === boot.chatHotkey)?.label ?? "⌥Tab";
+    const vLbl = formatHotkeyLabel(boot.voiceHotkey);
+    const cLbl = formatHotkeyLabel(boot.chatHotkey);
     return [
       {
         id: "welcome",
@@ -1287,6 +1350,43 @@ export function GlassPanelApp() {
     setInput("");
     sendVisi({ activity: "idle", pill: null });
   }
+
+  // Custom Shortcut Recorder listener (active ONLY while user clicks "Custom..."!)
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    const onRecordKey = (e: KeyboardEvent) => {
+      if (e.key === "Meta" || e.key === "Alt" || e.key === "Control" || e.key === "Shift") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingHotkey(null);
+        setHotkeyNote("");
+        return;
+      }
+      const res = captureCustomHotkey(e);
+      if (res.error || !res.value) {
+        setHotkeyNote(res.error || "Key tidak valid.");
+        return;
+      }
+      if (recordingHotkey === "voice") {
+        if (res.value === settingsRef.current.chatHotkey) {
+          setHotkeyNote("Sama dengan Chat shortcut — pakai tombol Swap atau key lain.");
+          return;
+        }
+        updateSettings({ voiceHotkey: res.value });
+      } else {
+        if (res.value === settingsRef.current.voiceHotkey) {
+          setHotkeyNote("Sama dengan Voice shortcut — pakai tombol Swap atau key lain.");
+          return;
+        }
+        updateSettings({ chatHotkey: res.value });
+      }
+      setHotkeyNote("");
+      setRecordingHotkey(null);
+    };
+    window.addEventListener("keydown", onRecordKey, true);
+    return () => window.removeEventListener("keydown", onRecordKey, true);
+  }, [recordingHotkey]);
 
   // Native macOS shortcuts: ` (backtick) cancels active voice immediately; Esc cancels thinking/mic/speech or closes panel
   useEffect(() => {
@@ -2359,7 +2459,7 @@ export function GlassPanelApp() {
                   ? "Read Only"
                   : "Plan First"}
               {" · "}
-              Voice {VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌥Space"}
+              Voice {formatHotkeyLabel(settings.voiceHotkey)}
             </span>
             {messages.length > 1 && (
               <button
@@ -2458,7 +2558,7 @@ export function GlassPanelApp() {
                 ))}
               </div>
               <span className="voice-live-hint">
-                {`${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌥Space"} to send · \` to cancel`}
+                {`${formatHotkeyLabel(settings.voiceHotkey)} to send · \` to cancel`}
               </span>
               <div className="pill-wrap compact-gap">
                 <button
@@ -2518,8 +2618,8 @@ export function GlassPanelApp() {
               }}
               title={
                 listening
-                  ? `Send voice now (${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌃⌥Space"})`
-                  : `Voice command (${VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌃⌥Space"})`
+                  ? `Send voice now (${formatHotkeyLabel(settings.voiceHotkey)})`
+                  : `Voice command (${formatHotkeyLabel(settings.voiceHotkey)})`
               }
             >
               <Icon.Mic />
@@ -3774,8 +3874,10 @@ export function GlassPanelApp() {
 
           {/* STUDIO -> SYSTEM (Global Shortcuts · AI Quotas · RAM/CPU/Workers · Permissions · GitHub) */}
           {studioSub === "system" && (() => {
-            const vLbl = VOICE_HOTKEY_OPTIONS.find((x) => x.id === settings.voiceHotkey)?.label ?? "⌥Space";
-            const cLbl = CHAT_HOTKEY_OPTIONS.find((x) => x.id === settings.chatHotkey)?.label ?? "⌥Tab";
+            const vLbl = formatHotkeyLabel(settings.voiceHotkey);
+            const cLbl = formatHotkeyLabel(settings.chatHotkey);
+            const isCustomVoice = !VOICE_HOTKEY_OPTIONS.some((x) => x.id === settings.voiceHotkey);
+            const isCustomChat = !CHAT_HOTKEY_OPTIONS.some((x) => x.id === settings.chatHotkey);
             const permFlags = [
               sysInfo.permissions?.calendar,
               sysInfo.permissions?.accessibility,
@@ -3801,11 +3903,30 @@ export function GlassPanelApp() {
                             type="button"
                             className={`gpill xs ${settings.voiceHotkey === opt.id ? "active" : ""}`}
                             title={opt.hint}
-                            onClick={() => updateSettings({ voiceHotkey: opt.id })}
+                            onClick={() => {
+                              setRecordingHotkey(null);
+                              setHotkeyNote("");
+                              updateSettings({ voiceHotkey: opt.id });
+                            }}
                           >
                             {opt.label}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          className={`gpill xs ${recordingHotkey === "voice" ? "recording" : isCustomVoice ? "active" : ""}`}
+                          title="Record any custom Mac shortcut (e.g. ⌥Q, ⌃`, ⌥S)"
+                          onClick={() => {
+                            setHotkeyNote("");
+                            setRecordingHotkey((curr) => (curr === "voice" ? null : "voice"));
+                          }}
+                        >
+                          {recordingHotkey === "voice"
+                            ? "Press keys..."
+                            : isCustomVoice
+                              ? `Custom: ${vLbl}`
+                              : "Custom..."}
+                        </button>
                       </div>
                     </div>
                     <div className="field">
@@ -3817,13 +3938,33 @@ export function GlassPanelApp() {
                             type="button"
                             className={`gpill xs ${settings.chatHotkey === opt.id ? "active" : ""}`}
                             title={opt.hint}
-                            onClick={() => updateSettings({ chatHotkey: opt.id })}
+                            onClick={() => {
+                              setRecordingHotkey(null);
+                              setHotkeyNote("");
+                              updateSettings({ chatHotkey: opt.id });
+                            }}
                           >
                             {opt.label}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          className={`gpill xs ${recordingHotkey === "chat" ? "recording" : isCustomChat ? "active" : ""}`}
+                          title="Record any custom Mac shortcut for opening Chat"
+                          onClick={() => {
+                            setHotkeyNote("");
+                            setRecordingHotkey((curr) => (curr === "chat" ? null : "chat"));
+                          }}
+                        >
+                          {recordingHotkey === "chat"
+                            ? "Press keys..."
+                            : isCustomChat
+                              ? `Custom: ${cLbl}`
+                              : "Custom..."}
+                        </button>
                       </div>
                     </div>
+                    {hotkeyNote && <span className="well-meta">{hotkeyNote}</span>}
                     <span className="well-meta">Cancel Voice: ` · Stop Task: ⌃⌥X · Mute: ⌃⌥S · Timer: ⌃⌥F</span>
                     {fnNeedsAccess && (
                       <div className="perm-row">
@@ -3839,6 +3980,22 @@ export function GlassPanelApp() {
                       </div>
                     )}
                   </>,
+                  <button
+                    type="button"
+                    className="gpill xs"
+                    onClick={() => {
+                      setRecordingHotkey(null);
+                      setHotkeyNote("");
+                      updateSettings({
+                        voiceHotkey: settings.chatHotkey,
+                        chatHotkey: settings.voiceHotkey,
+                      });
+                    }}
+                    title="Swap Voice & Chat shortcuts"
+                  >
+                    <Icon.Swap />
+                    <span>Swap</span>
+                  </button>,
                 )}
 
                 {renderAccordion(
@@ -4097,6 +4254,11 @@ export function GlassPanelApp() {
                         </button>
                       </div>
                     </div>
+                    {(!sysInfo.permissions?.accessibility || !sysInfo.permissions?.screen) && (
+                      <span className="well-meta">
+                        Jika toggle Accessibility / Screen Recording di Mac sudah ON tapi masih Needs access, matikan lalu nyalakan lagi 1× (build ini sudah tersign permanen).
+                      </span>
+                    )}
                     {(
                       [
                         ["calendar", "Calendar (Schedule & Planning)", sysInfo.permissions?.calendar],

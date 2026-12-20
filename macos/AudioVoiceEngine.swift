@@ -87,6 +87,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var lastSttTranscript: String = ""
     private var lastUtteranceStartTs: TimeInterval?
     private var lastVoiceActivityAt: Date = .distantPast
+    private var lastWordReceivedAt: Date = .distantPast
     private var sttSubmitted = false
     private var isStartingListen = false
     private var isListening = false
@@ -1052,14 +1053,16 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.6) {
+    private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.2) {
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self = self, self.isListening, !self.sttSubmitted else { return }
-            // If user just made voice audio within the last 1.8s, extend instead of cutting off mid-thought!
+            let sinceWord = Date().timeIntervalSince(self.lastWordReceivedAt)
             let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
-            if sinceVoice < 1.8 {
-                self.scheduleSttSilenceTimer(seconds: max(1.8, 3.6 - sinceVoice))
+            // Extend gently only if genuine loud speech just occurred AND total quiet-word time is under 4.6s
+            // (prevents background room/Spotify noise from keeping the timer alive forever!)
+            if sinceVoice < 1.2 && sinceWord < 4.6 {
+                self.scheduleSttSilenceTimer(seconds: 1.4)
                 return
             }
             self.finalizeAndStopListening(flushTail: false)
@@ -1110,7 +1113,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             let level = max(0.0, min(1.0, (db + 55.0) / 45.0))
             DispatchQueue.main.async {
                 guard self.isListening else { return }
-                if level > 0.14 {
+                // Threshold 0.34 (~ -39 dB) tracks real speech while ignoring room/AC/Spotify background noise
+                if level > 0.34 {
                     self.lastVoiceActivityAt = Date()
                 }
                 self.onSttEvent?(["listening": true, "level": level])
@@ -1135,6 +1139,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         lastSttTranscript = ""
         lastUtteranceStartTs = nil
         lastVoiceActivityAt = Date()
+        lastWordReceivedAt = Date()
         sttSubmitted = false
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
@@ -1284,8 +1289,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                             return
                         }
                         self.lastVoiceActivityAt = Date()
-                        // Generous 3.6s silence tolerance (extended automatically while mic detects speech!)
-                        self.scheduleSttSilenceTimer(seconds: 3.6)
+                        self.lastWordReceivedAt = Date()
+                        // Reliable 3.2s auto-send silence tolerance (press voice key again to send immediately, or ` to cancel)
+                        self.scheduleSttSilenceTimer(seconds: 3.2)
                         self.onSttEvent?(["listening": true, "text": combined, "isFinal": false])
                     } else if self.isFinalizingListen && isFinal {
                         self.commitFinalizedTranscript(cancelled: false)
