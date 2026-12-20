@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastMousePoint: NSPoint = .zero
     private var gazeTimer: Timer?
     private var idleSweepTimer: Timer?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     private var stillThinkingTimer: Timer?
     private var lastThinkingCueAt: Date = .distantPast
     private var lastDoneCueAt: Date = .distantPast
@@ -148,13 +149,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         startLocalServerAndLoad()
         syncGazeTimer()
         SystemMetricsBridge.cleanupStaleTempFiles()
-        // Reclaim idle background workers (agy > 8m, MLX > 6m, local Python TTS > 5m) so VisiPet stays featherlight!
-        idleSweepTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+        // Tight Zero-Waste Idle Reaper:
+        //   - Local Python STT/TTS (Qwen3-ASR / Whisper / Pocket / Turbo / Piper): auto-reap to 0 MB after 2 min idle!
+        //   - Local M5 MLX LLM: auto-reap to 0 MB after 3 min idle!
+        //   - Antigravity `agy` worker: auto-reap to 0 MB after 5 min idle!
+        idleSweepTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            CliBridge.reclaimIdleAntigravity(maxIdleSec: 480)
-            CliBridge.reclaimIdleMlx(maxIdleSec: 360)
-            self.voiceEngine.reclaimIdleWorkerIfNeeded(maxIdleSec: 300)
+            CliBridge.reclaimIdleAntigravity(maxIdleSec: 300)
+            CliBridge.reclaimIdleMlx(maxIdleSec: 180)
+            self.voiceEngine.reclaimIdleWorkerIfNeeded(maxIdleSec: 120)
+            SystemMetricsBridge.cleanupStaleTempFiles()
         }
+
+        // macOS Kernel Memory Pressure Listener: the instant Mac RAM gets tight (warning/critical),
+        // immediately unload all idle local MLX/STT/TTS/Agy workers so Mac NEVER slows down or swaps!
+        let mp = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        mp.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.voiceEngine.reclaimIdleWorkerIfNeeded(maxIdleSec: 15)
+            CliBridge.reclaimIdleMlx(maxIdleSec: 15)
+            CliBridge.reclaimIdleAntigravity(maxIdleSec: 60)
+            SystemMetricsBridge.cleanupStaleTempFiles()
+        }
+        mp.resume()
+        memoryPressureSource = mp
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -162,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let obs = workspaceActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
         gazeTimer?.invalidate()
         idleSweepTimer?.invalidate()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         stillThinkingTimer?.invalidate()
         studyEngine.stop()
         behaviorEngine.stop()
@@ -1693,6 +1713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         case "syncVoicePrefs":
             let prevEngine = voicePrefs.engine
+            let prevSttEngine = voicePrefs.sttEngine
             if let p = body["personaId"] as? String { voicePrefs.personaId = p }
             if let e = body["engine"] as? String { voicePrefs.engine = e }
             if let f = body["fx"] as? String { voicePrefs.fx = f }
@@ -1732,12 +1753,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voicePrefs.volume = clamped
                 voiceEngine.volumeBoost = clamped
             }
-            // Zero-Waste Voice: if BOTH autoSpeak & agentVoiceCues are OFF, immediately release CoreAudio + Python TTS (0 MB / 0% CPU)!
-            if !voicePrefs.autoSpeak && !voicePrefs.agentVoiceCues {
+            // Zero-Waste Voice & STT RAM Policy:
+            //   - Never keep Python MLX worker alive when neither local TTS nor local STT needs it!
+            //   - Switching STT back to Apple immediately unloads Qwen3-ASR / Whisper from MLX GPU RAM!
+            let needsLocalTts = (voicePrefs.autoSpeak || voicePrefs.agentVoiceCues) &&
+                (voicePrefs.engine == "piper" || voicePrefs.engine == "omnivoice" || voicePrefs.engine == "pocket" || voicePrefs.engine == "turbo")
+            let needsLocalStt = (voicePrefs.sttEngine == "qwen3-asr" || voicePrefs.sttEngine == "whisper-turbo")
+
+            if !voicePrefs.autoSpeak && !voicePrefs.agentVoiceCues && !needsLocalStt {
                 voiceEngine.powerDownForVoiceOff()
-            } else if (prevEngine == "piper" || prevEngine == "omnivoice" || prevEngine == "pocket" || prevEngine == "turbo") &&
-               (voicePrefs.engine == "apple" || voicePrefs.engine == "openai") {
+            } else if !needsLocalTts && !needsLocalStt {
                 voiceEngine.shutdownLocalWorker()
+            } else {
+                if prevSttEngine != "apple" && !needsLocalStt {
+                    voiceEngine.unloadLocalSttModels()
+                }
+                if (prevEngine == "piper" || prevEngine == "omnivoice" || prevEngine == "pocket" || prevEngine == "turbo") && !needsLocalTts {
+                    // Only unload TTS weights if worker stays alive for local STT
+                    if needsLocalStt {
+                        voiceEngine.stopSpeaking()
+                        voiceEngine.unloadLocalTtsModels()
+                    } else {
+                        voiceEngine.shutdownLocalWorker()
+                    }
+                }
             }
             sendPetCommand(["personaId": voicePrefs.personaId])
         case "syncProvider":

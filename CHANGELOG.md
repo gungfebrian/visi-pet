@@ -4,6 +4,18 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v4.3.1` — 2026-12-20
+### Added
+- **Multi-Engine OSS Speech Recognition & Native Liquid Glass App Icon (`45c47cf`):** Added `Whisper Large-v3-Turbo Q4` (MLX) alongside `Qwen3-ASR 0.6B 4-bit` and `Apple Native STT` in `Studio → Voice`, plus a full-resolution Liquid Glass `AppIcon.icns` for Spotlight, Finder, and System Settings.
+- **3-Tier Zero-SPOF STT Fallback Chain:** Offline MLX STT (`Qwen3-ASR` ↔ `Whisper Turbo`) automatically escalates on error or 18s timeout to the alternate local model, then transcribes the exact saved WAV using native macOS `SFSpeechURLRecognitionRequest` so spoken commands are never lost.
+- **Zero-Waste Memory & Orphan Hardening:**
+  - Strict **64 MB MLX Metal cache cap** (`mx.set_cache_limit`) + post-turn `mx.clear_cache()` after every STT/TTS call.
+  - **Zero-Orphan Watchdog** in `local_tts_worker.py` (self-terminates if parent exits) + on-demand `unload_stt` / `unload_tts` RPCs when toggling back to Apple native engines.
+  - **Tightened Idle Reapers** (local STT/TTS `120s`, `mlx_lm` `180s`, `agy` `300s`) + **macOS kernel `DispatchSource` Memory-Pressure Reaper** (auto-unloads idle workers in `15s` under RAM warning/critical).
+  - Eliminated data races in STT fallback delivery (`NSLock`) and 64 KB pipe-buffer deadlocks in CLI runners (`codex`/`gemini`/`claude`/`agy` MCP).
+
+---
+
 ## `v4.3.0` — 2026-12-20
 ### Added
 - **Live Codex CLI + Model Discovery (`gpt-6.3-astra` & family):** Auto-detects ChatGPT's bundled `CodexCLI.app` binary and reads live models + reasoning efforts (`Low` / `Med` / `High` / `XHigh`) directly from `~/.codex/models_cache.json` (**Astra 6.3**, **Astra 6.2**, **Sol 6.2**, **Terra 6.1**, **Sol 6.1**, **Luna 6**, **Luna 5.6**), with full agent JSON action support.

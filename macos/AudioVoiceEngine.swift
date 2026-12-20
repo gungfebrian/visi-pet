@@ -858,13 +858,40 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         return kill(pid, 0) == 0 ? pid : nil
     }
 
-    func reclaimIdleWorkerIfNeeded(maxIdleSec: TimeInterval = 300) {
+    func unloadLocalSttModels() {
+        workerQueue.async { [weak self] in
+            guard let self = self, self.workerProcess?.isRunning == true, let stdin = self.workerStdin else { return }
+            let req: [String: Any] = ["id": UUID().uuidString, "op": "unload_stt"]
+            if let data = try? JSONSerialization.data(withJSONObject: req),
+               var line = String(data: data, encoding: .utf8) {
+                line.append("\n")
+                try? stdin.write(contentsOf: Data(line.utf8))
+            }
+        }
+    }
+
+    func unloadLocalTtsModels() {
+        workerQueue.async { [weak self] in
+            guard let self = self, self.workerProcess?.isRunning == true, let stdin = self.workerStdin else { return }
+            let req: [String: Any] = ["id": UUID().uuidString, "op": "unload_tts"]
+            if let data = try? JSONSerialization.data(withJSONObject: req),
+               var line = String(data: data, encoding: .utf8) {
+                line.append("\n")
+                try? stdin.write(contentsOf: Data(line.utf8))
+            }
+        }
+    }
+
+    func reclaimIdleWorkerIfNeeded(maxIdleSec: TimeInterval = 120) {
         os_unfair_lock_lock(&workerMetaLock)
         let pid = workerCachedPid
         let idle = Date().timeIntervalSince(workerLastUsedAt)
         os_unfair_lock_unlock(&workerMetaLock)
-        if pid != nil && !isSpeakingFlag && idle >= maxIdleSec {
-            shutdownLocalWorker()
+        if pid != nil && !isSpeakingFlag && !isListeningActive && idle >= maxIdleSec {
+            workerQueue.async { [weak self] in
+                guard let self = self, self.workerPending.isEmpty else { return }
+                self.shutdownLocalWorker()
+            }
         }
     }
 
@@ -1212,6 +1239,136 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         return (try? header.write(to: url)) != nil
     }
 
+    /// Tier-3 Zero-SPOF STT Fallback: transcribes the exact saved WAV file with macOS Apple SFSpeechURLRecognitionRequest
+    /// so user speech is NEVER lost even if local MLX/Python workers fail, time out, or get killed under memory pressure!
+    private func fallbackTranscribeWavWithApple(wavURL: URL, locale: String) {
+        let finishAndClean: (_ text: String?, _ err: String?) -> Void = { [weak self] text, err in
+            try? FileManager.default.removeItem(at: wavURL)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                    self.onSttEvent?(["listening": false, "text": t, "isFinal": true])
+                } else if let e = err, !e.isEmpty {
+                    self.onSttEvent?(["listening": false, "error": e])
+                } else {
+                    self.onSttEvent?(["listening": false])
+                }
+            }
+        }
+
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              recognizer.isAvailable else {
+            finishAndClean(nil, "STT lokal sedang sibuk & Apple Speech fallback belum diizinkan.")
+            return
+        }
+
+        let urlReq = SFSpeechURLRecognitionRequest(url: wavURL)
+        urlReq.shouldReportPartialResults = false
+        let stateLock = NSLock()
+        var delivered = false
+        let claimDelivery: () -> Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if delivered { return false }
+            delivered = true
+            return true
+        }
+        let task = recognizer.recognitionTask(with: urlReq) { result, error in
+            if let r = result, r.isFinal {
+                guard claimDelivery() else { return }
+                finishAndClean(r.bestTranscription.formattedString, nil)
+            } else if error != nil {
+                guard claimDelivery() else { return }
+                finishAndClean(nil, nil)
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8.0) {
+            guard claimDelivery() else { return }
+            task.cancel()
+            finishAndClean(nil, nil)
+        }
+    }
+
+    private func runLocalSttAttempt(
+        wavURL: URL,
+        modelName: String,
+        fallbackModel: String?,
+        locale: String
+    ) {
+        let reqId = UUID().uuidString
+        workerQueue.async { [weak self] in
+            guard let self = self else {
+                try? FileManager.default.removeItem(at: wavURL)
+                return
+            }
+            os_unfair_lock_lock(&self.workerMetaLock)
+            self.workerLastUsedAt = Date()
+            os_unfair_lock_unlock(&self.workerMetaLock)
+
+            let escalateFallback: () -> Void = { [weak self] in
+                guard let self = self else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    return
+                }
+                if let nextModel = fallbackModel {
+                    // Tier-2: seamlessly try the alternate cached OSS model before falling back to Apple!
+                    self.runLocalSttAttempt(wavURL: wavURL, modelName: nextModel, fallbackModel: nil, locale: locale)
+                } else {
+                    // Tier-3: Zero-SPOF Apple Speech fallback on the exact saved WAV file!
+                    self.fallbackTranscribeWavWithApple(wavURL: wavURL, locale: locale)
+                }
+            }
+
+            guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
+                escalateFallback()
+                return
+            }
+
+            self.workerPending[reqId] = { [weak self] ok, textVal, _ in
+                guard let self = self else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    return
+                }
+                let clean = (textVal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if ok && !clean.isEmpty {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    DispatchQueue.main.async {
+                        self.onSttEvent?(["listening": false, "text": clean, "isFinal": true])
+                    }
+                } else if !ok {
+                    escalateFallback()
+                } else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    DispatchQueue.main.async {
+                        self.onSttEvent?(["listening": false])
+                    }
+                }
+            }
+
+            let req: [String: Any] = ["id": reqId, "op": "transcribe", "audio": wavURL.path, "sttModel": modelName]
+            if let data = try? JSONSerialization.data(withJSONObject: req),
+               var line = String(data: data, encoding: .utf8) {
+                line.append("\n")
+                do {
+                    try stdin.write(contentsOf: Data(line.utf8))
+                } catch {
+                    self.workerPending.removeValue(forKey: reqId)
+                    escalateFallback()
+                    return
+                }
+            }
+
+            // Fast 18s safety deadline -> automatically triggers fallback chain instead of ever hanging!
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18.0) { [weak self] in
+                self?.workerQueue.async {
+                    guard let self = self, let cb = self.workerPending.removeValue(forKey: reqId) else { return }
+                    cb(false, nil, "stt_timeout")
+                }
+            }
+        }
+    }
+
     private func finalizeQwen3Recording(cancelled: Bool) {
         sttSilenceTimer?.invalidate()
         sttSilenceTimer = nil
@@ -1233,14 +1390,22 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
 
-        // Ignore ultra-short accidental taps (<0.28s) or pure silence (prevents Whisper silence hallucinations!)
-        guard captured.count >= 4500 && qwenDetectedSpeech else {
+        // Ignore ultra-short accidental taps (<0.28s) or pure digital silence (prevents Whisper silence hallucinations!)
+        let hasAudioSignal = qwenDetectedSpeech || captured.contains(where: { $0 > 550 || $0 < -550 })
+        guard captured.count >= 4500 && hasAudioSignal else {
             sttSubmitted = true
             onSttEvent?(["listening": false])
             return
         }
 
         let activeSttModel = sttActiveEngine
+        let activeLocale = sttActiveLocale
+        let avail = Self.localVoiceAvailability()
+        let altOssModel: String? =
+            (activeSttModel == "qwen3-asr" && avail["whisperTurbo"] == true) ? "whisper-turbo"
+            : (activeSttModel == "whisper-turbo" && avail["qwen3Asr"] == true) ? "qwen3-asr"
+            : nil
+
         sttSubmitted = true
         onSttEvent?(["listening": false, "transcribing": true])
 
@@ -1250,62 +1415,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
 
-        let reqId = UUID().uuidString
-        workerQueue.async { [weak self] in
-            guard let self = self else {
-                try? FileManager.default.removeItem(at: wavURL)
-                return
-            }
-            os_unfair_lock_lock(&self.workerMetaLock)
-            self.workerLastUsedAt = Date()
-            os_unfair_lock_unlock(&self.workerMetaLock)
-
-            guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
-                try? FileManager.default.removeItem(at: wavURL)
-                DispatchQueue.main.async {
-                    self.onSttEvent?(["listening": false, "error": "Worker STT lokal tidak tersedia."])
-                }
-                return
-            }
-
-            self.workerPending[reqId] = { [weak self] ok, textVal, err in
-                try? FileManager.default.removeItem(at: wavURL)
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    let clean = (textVal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if ok && !clean.isEmpty {
-                        self.onSttEvent?(["listening": false, "text": clean, "isFinal": true])
-                    } else if !ok, let err = err, !err.isEmpty {
-                        self.onSttEvent?(["listening": false, "error": "\(activeSttModel) error: \(err)"])
-                    } else {
-                        self.onSttEvent?(["listening": false])
-                    }
-                }
-            }
-
-            let req: [String: Any] = ["id": reqId, "op": "transcribe", "audio": wavURL.path, "sttModel": activeSttModel]
-            if let data = try? JSONSerialization.data(withJSONObject: req),
-               var line = String(data: data, encoding: .utf8) {
-                line.append("\n")
-                do {
-                    try stdin.write(contentsOf: Data(line.utf8))
-                } catch {
-                    self.workerPending.removeValue(forKey: reqId)
-                    try? FileManager.default.removeItem(at: wavURL)
-                    DispatchQueue.main.async {
-                        self.onSttEvent?(["listening": false, "error": "Gagal mengirim audio ke Qwen3-ASR."])
-                    }
-                }
-            }
-
-            // Safety timeout (25s allows first cold load of Qwen3-ASR-0.6B-4bit cleanly)
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 25.0) { [weak self] in
-                self?.workerQueue.async {
-                    guard let self = self, let cb = self.workerPending.removeValue(forKey: reqId) else { return }
-                    cb(false, nil, "Timeout transkripsi Qwen3-ASR")
-                }
-            }
-        }
+        // 3-Tier Zero-SPOF STT Chain: Primary OSS -> Alternate OSS -> Apple Speech WAV Fallback!
+        runLocalSttAttempt(wavURL: wavURL, modelName: activeSttModel, fallbackModel: altOssModel, locale: activeLocale)
     }
 
     private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.2) {

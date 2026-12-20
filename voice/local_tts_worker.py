@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 import wave
 
@@ -20,6 +21,36 @@ import wave
 _proto_out = os.fdopen(os.dup(1), "w", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
+
+# Zero-Orphan Watchdog: if VisiPet parent process ever exits unexpectedly, self-terminate immediately (0% zombie RAM!)
+_parent_pid = os.getppid()
+
+
+def _parent_watchdog() -> None:
+    while True:
+        time.sleep(10.0)
+        if os.getppid() != _parent_pid or os.getppid() == 1:
+            os._exit(0)
+
+
+threading.Thread(target=_parent_watchdog, daemon=True).start()
+
+_mlx_cache_capped = False
+
+
+def _enforce_mlx_cache_cap() -> None:
+    """Strictly caps Apple Silicon MLX Metal cache at 64 MB and clears dead buffers after every turn."""
+    global _mlx_cache_capped
+    try:
+        import mlx.core as mx
+        if not _mlx_cache_capped:
+            if hasattr(mx, "set_cache_limit"):
+                mx.set_cache_limit(64 * 1024 * 1024)
+            _mlx_cache_capped = True
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+    except Exception:
+        pass
 
 VOICE_LAB_DIR = Path(
     os.environ.get(
@@ -61,17 +92,16 @@ def _unload_other_stt_models(keep: str) -> None:
         dropped = True
     if dropped:
         gc.collect()
-        try:
-            import mlx.core as mx
-            mx.clear_cache()
-        except Exception:
-            pass
+        _enforce_mlx_cache_cap()
 
 
 def _unload_other_mlx_models(keep: str) -> None:
     """Zero-Waste RAM Guard: never keep two MLX neural voice models loaded at the same time!"""
-    global _omni_model, _pocket_model, _turbo_model
+    global _piper_voice, _omni_model, _pocket_model, _turbo_model
     dropped = False
+    if keep == "" and _piper_voice is not None:
+        _piper_voice = None
+        dropped = True
     if keep != "omnivoice" and _omni_model is not None:
         _omni_model = None
         _omni_ref_cache.clear()
@@ -86,11 +116,7 @@ def _unload_other_mlx_models(keep: str) -> None:
         dropped = True
     if dropped:
         gc.collect()
-        try:
-            import mlx.core as mx
-            mx.clear_cache()
-        except Exception:
-            pass
+        _enforce_mlx_cache_cap()
 
 BUILTIN_REFS = {
     "builtin:rocky-james": (
@@ -417,14 +443,18 @@ def transcribe_qwen3_asr(audio_path: str) -> str:
     if not audio_path or not Path(audio_path).is_file():
         raise ValueError("Missing audio file for transcription")
     _unload_other_stt_models("qwen3-asr")
+    _enforce_mlx_cache_cap()
     if _qwen3_asr_model is None:
         from mlx_audio.stt.utils import load_model
         _qwen3_asr_model = load_model(QWEN3_ASR_REPO)
-    res = _qwen3_asr_model.generate(audio_path)
-    raw = str(getattr(res, "text", res) or "").strip()
-    clean = re.sub(r"<\|[^|>]+\|>", "", raw).strip()
-    clean = re.sub(r"^language\s+[A-Za-z]+\s*", "", clean, flags=re.IGNORECASE).strip()
-    return clean
+    try:
+        res = _qwen3_asr_model.generate(audio_path)
+        raw = str(getattr(res, "text", res) or "").strip()
+        clean = re.sub(r"<\|[^|>]+\|>", "", raw).strip()
+        clean = re.sub(r"^language\s+[A-Za-z]+\s*", "", clean, flags=re.IGNORECASE).strip()
+        return clean
+    finally:
+        _enforce_mlx_cache_cap()
 
 
 def transcribe_whisper_turbo(audio_path: str) -> str:
@@ -433,15 +463,19 @@ def transcribe_whisper_turbo(audio_path: str) -> str:
     if not audio_path or not Path(audio_path).is_file():
         raise ValueError("Missing audio file for transcription")
     _unload_other_stt_models("whisper-turbo")
+    _enforce_mlx_cache_cap()
     if _whisper_stt_model is None:
         from mlx_audio.stt.utils import load_model
         from transformers import WhisperProcessor
         _whisper_stt_model = load_model(WHISPER_TURBO_REPO)
         if getattr(_whisper_stt_model, "_processor", None) is None:
             _whisper_stt_model._processor = WhisperProcessor.from_pretrained(WHISPER_PROC_REPO)
-    res = _whisper_stt_model.generate(audio_path)
-    raw = str(getattr(res, "text", res) or "").strip()
-    return re.sub(r"<\|[^|>]+\|>", "", raw).strip()
+    try:
+        res = _whisper_stt_model.generate(audio_path)
+        raw = str(getattr(res, "text", res) or "").strip()
+        return re.sub(r"<\|[^|>]+\|>", "", raw).strip()
+    finally:
+        _enforce_mlx_cache_cap()
 
 
 def main() -> None:
@@ -455,6 +489,14 @@ def main() -> None:
             req = json.loads(line)
             req_id = str(req.get("id", ""))
             op = req.get("op", "tts")
+            if op == "unload_stt":
+                _unload_other_stt_models("")
+                emit({"id": req_id, "ok": True})
+                continue
+            if op == "unload_tts":
+                _unload_other_mlx_models("")
+                emit({"id": req_id, "ok": True})
+                continue
             if op == "transcribe":
                 t0 = time.perf_counter()
                 audio_path = str(req.get("audio", "") or "")
@@ -482,10 +524,12 @@ def main() -> None:
                 if detect_speech_lang(text, language) == "id" and str(language).lower().startswith("id"):
                     raise RuntimeError("pocket_en_only")
                 synthesize_pocket(text, out_path, ref_audio=ref_audio)
+                _enforce_mlx_cache_cap()
             elif engine == "turbo":
                 if detect_speech_lang(text, language) == "id" and str(language).lower().startswith("id"):
                     raise RuntimeError("turbo_en_only")
                 synthesize_turbo(text, out_path, ref_audio=ref_audio)
+                _enforce_mlx_cache_cap()
             elif engine == "omnivoice":
                 synthesize_omnivoice(
                     text,
@@ -496,6 +540,7 @@ def main() -> None:
                     ref_text=ref_text,
                     ref_lang=ref_lang,
                 )
+                _enforce_mlx_cache_cap()
             else:
                 # Piper id_ID-news_tts-medium is strictly Indonesian-only!
                 if detect_speech_lang(text, language) == "en" and str(language).lower().startswith("en"):

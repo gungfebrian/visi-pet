@@ -485,17 +485,39 @@ enum CliBridge {
             let errPipe = Pipe()
             proc.standardOutput = outPipe
             proc.standardError = errPipe
-            proc.standardInput = Pipe()
-            do { try proc.run() } catch {
+            proc.standardInput = FileHandle.nullDevice
+            let runKey = UUID().uuidString
+            do {
+                try proc.run()
+                procLock.lock()
+                activeProcs[runKey] = proc
+                procLock.unlock()
+            } catch {
                 completion(false, "", "Gagal menjalankan agy MCP: \(error.localizedDescription)")
                 return
             }
             let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 65, execute: killer)
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            // Drain stdout & stderr concurrently to avoid any 64KB pipe-buffer deadlock!
+            let drainGroup = DispatchGroup()
+            var outData = Data()
+            var errData = Data()
+            drainGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                drainGroup.leave()
+            }
+            drainGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                drainGroup.leave()
+            }
             proc.waitUntilExit()
+            drainGroup.wait()
             killer.cancel()
+            procLock.lock()
+            activeProcs.removeValue(forKey: runKey)
+            procLock.unlock()
             let out = (String(data: outData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let err = (String(data: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if proc.terminationStatus == 0 && !out.isEmpty {
@@ -1143,7 +1165,7 @@ enum CliBridge {
                 let stderrPipe = Pipe()
                 proc.standardOutput = stdoutPipe
                 proc.standardError = stderrPipe
-                proc.standardInput = Pipe()
+                proc.standardInput = FileHandle.nullDevice
 
                 let runKey = UUID().uuidString
                 do {
@@ -1158,18 +1180,33 @@ enum CliBridge {
 
                 let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: killer)
+                // Drain stdout & stderr concurrently before waitUntilExit() to prevent 64KB pipe deadlock!
+                let drainGroup = DispatchGroup()
+                var stdoutData = Data()
+                var stderrData = Data()
+                drainGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    drainGroup.leave()
+                }
+                drainGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    drainGroup.leave()
+                }
                 proc.waitUntilExit()
+                drainGroup.wait()
                 killer.cancel()
                 procLock.lock()
                 activeProcs.removeValue(forKey: runKey)
                 procLock.unlock()
 
-                let stderrText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderrText = String(data: stderrData, encoding: .utf8) ?? ""
                 var resultText = ""
                 if let f = outFile, let saved = try? String(contentsOfFile: f, encoding: .utf8), !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     resultText = saved
                 } else {
-                    resultText = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    resultText = String(data: stdoutData, encoding: .utf8) ?? ""
                 }
 
                 let elapsed = Int(Date().timeIntervalSince(start) * 1000)
