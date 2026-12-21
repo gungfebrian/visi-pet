@@ -558,6 +558,7 @@ export function GlassPanelApp() {
   const [tab, setTab] = useState<Tab>(panel.tab);
   const [localMode, setLocalMode] = useState(panel.local);
   const [pilotTier, setPilotTier] = useState<PilotTier>(panel.pilotTier);
+  const [pilotHud, setPilotHud] = useState<boolean>(panel.pilotHud);
   const localModeRef = useRef(localMode);
   localModeRef.current = localMode;
   const [studioSub, setStudioSub] = useState<StudioSub>(panel.studioSub);
@@ -718,18 +719,18 @@ export function GlassPanelApp() {
     setSaveFailed(!saveChat(messages));
   }, [messages]);
   useEffect(() => {
-    savePanel(tab, studioSub, localMode, pilotTier);
-    postHost({ type: "localMode", enabled: localMode, tier: pilotTier });
+    savePanel(tab, studioSub, localMode, pilotTier, pilotHud);
+    postHost({ type: "localMode", enabled: localMode, tier: pilotTier, hud: pilotHud });
     if (localMode && pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled)) {
       controlMlx("status");
     }
-  }, [tab, studioSub, localMode, pilotTier]);
+  }, [tab, studioSub, localMode, pilotTier, pilotHud]);
 
   function selectPilotTier(next: PilotTier) {
     const releaseMlx = next === "eco" && mlx.running;
     setPilotTier(next);
     if (releaseMlx) {
-      postHost({ type: "localMode", enabled: localMode, tier: next, releaseMlx: true });
+      postHost({ type: "localMode", enabled: localMode, tier: next, hud: pilotHud, releaseMlx: true });
       setMlx((prev) => ({ ...prev, running: false }));
     }
   }
@@ -2674,12 +2675,17 @@ export function GlassPanelApp() {
                 ))}
               </div>
               <div className="pilot-tier-meta">
-                <span>
-                  {pilotTier === "turbo" && mlx.running
-                    ? "MLX Live"
-                    : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
-                </span>
-                {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) && (
+                <button
+                  type="button"
+                  className={`pilot-hud-chip ${pilotHud ? "on" : ""}`}
+                  aria-pressed={pilotHud}
+                  disabled={busy}
+                  title="Tampilkan Skydive On-Screen Overlay HUD (highlight tombol, badge SoM, klik ripple, Esc×2 stop)"
+                  onClick={() => setPilotHud((v) => !v)}
+                >
+                  HUD
+                </button>
+                {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) ? (
                   <button
                     type="button"
                     className="pilot-mlx-chip"
@@ -2689,13 +2695,19 @@ export function GlassPanelApp() {
                   >
                     {mlxBusy ? "…" : mlx.running ? "Stop MLX" : "+ MLX"}
                   </button>
+                ) : (
+                  <span>
+                    {pilotTier === "turbo" && mlx.running
+                      ? "MLX Live"
+                      : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
+                  </span>
                 )}
               </div>
             </div>
           )}
           {localMode && !busy && (
             <div className="pilot-hints">
-              {["Ringkas layar", "Buka Finder lalu baca layar"].map((example) => (
+              {["Ringkas layar", "Buka Finder lalu baca layar", "skydive: cari pengaturan"].map((example) => (
                 <button key={example} type="button" className="chat-new-btn"
                   onClick={() => { setInput(example); inputRef.current?.focus(); }}>{example}</button>
               ))}
@@ -3002,6 +3014,15 @@ export function GlassPanelApp() {
                         onClick={() => setLocalMode(!localMode)}
                       >
                         {localMode ? "Local Mode: ON" : "Aktifkan Local Mode"}
+                      </button>
+                      <button
+                        type="button"
+                        className={`gpill xs ${pilotHud ? "emerald" : ""}`}
+                        aria-pressed={pilotHud}
+                        disabled={busy}
+                        onClick={() => setPilotHud((v) => !v)}
+                      >
+                        {pilotHud ? "Skydive HUD: ON" : "Skydive HUD: OFF"}
                       </button>
                       {(mlx.installed || sysInfo.mlxInstalled) && (
                         <button

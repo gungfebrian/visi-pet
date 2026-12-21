@@ -51,18 +51,19 @@ export type Tab = "chat" | "focus" | "tasks" | "studio";
 export type StudioSub = "ai" | "voice" | "visi" | "system";
 export type PilotTier = "eco" | "balanced" | "turbo";
 
-export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; pilotTier: PilotTier } {
+export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; pilotTier: PilotTier; pilotHud: boolean } {
   const s = read(PANEL);
   return {
     tab: ["chat", "focus", "tasks", "studio"].includes(s?.tab) ? s.tab : "chat",
     studioSub: ["ai", "voice", "visi", "system"].includes(s?.studioSub) ? s.studioSub : "ai",
     local: s?.local === true,
     pilotTier: s?.pilotTier === "eco" || s?.pilotTier === "turbo" ? s.pilotTier : "balanced",
+    pilotHud: s?.pilotHud !== false,
   };
 }
 
-export function savePanel(tab: Tab, studioSub: StudioSub, local: boolean, pilotTier: PilotTier = "balanced") {
-  return write(PANEL, { tab, studioSub, local, pilotTier });
+export function savePanel(tab: Tab, studioSub: StudioSub, local: boolean, pilotTier: PilotTier = "balanced", pilotHud = true) {
+  return write(PANEL, { tab, studioSub, local, pilotTier, pilotHud });
 }
 
 // Text only. Never rehydrate approvals, screen attachments, pending actions or jobs.

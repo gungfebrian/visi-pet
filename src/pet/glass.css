@@ -2826,6 +2826,22 @@ input[type="range"] {
   cursor: pointer;
 }
 .pilot-mlx-chip:hover:not(:disabled) { background: rgba(251, 191, 36, 0.22); }
+.pilot-hud-chip {
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pilot-hud-chip.on {
+  border-color: rgba(98, 240, 191, 0.45);
+  background: rgba(66, 222, 167, 0.16);
+  color: #86efac;
+}
+.pilot-hud-chip:focus-visible { outline: 2px solid rgba(98, 240, 191, 0.75); outline-offset: 1px; }
 .pilot-studio-cards {
   display: flex;
   flex-direction: column;
@@ -2864,6 +2880,6 @@ input[type="range"] {
   color: var(--ink-secondary);
   line-height: 1.35;
 }
-.pilot-hints { display: flex; gap: 6px; padding: 3px 14px 6px; }
+.pilot-hints { display: flex; flex-wrap: wrap; gap: 6px; padding: 3px 14px 6px; }
 .pilot-approval { align-self: stretch; font-size: 12px; }
 .pilot-approval .approval-detail, .pilot-text { white-space: pre-wrap; overflow-wrap: anywhere; }
