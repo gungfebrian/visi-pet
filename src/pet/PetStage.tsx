@@ -20,6 +20,7 @@ import {
   setSleepThrottle,
   type QualityTier,
 } from "./aliveEngine";
+import { loadAvatar, saveAvatar } from "./persistence";
 
 export type GazeMode = "page" | "mouse" | "wander" | "still";
 
@@ -388,6 +389,7 @@ function buildStore(
 }
 
 export function PetStage() {
+  const avatar = useMemo(loadAvatar, []);
   const boot = useMemo(() => readSavedBootPrefs(), []);
 
   const [storeConfig, setStoreConfig] = useState(() => ({
@@ -406,17 +408,20 @@ export function PetStage() {
             ...(boot.tint ? { tint: boot.tint } : {}),
           }
         : undefined;
-    return buildStore({
-      figure: "visitor",
+    const initial = buildStore({
+      head: avatar.head, body: avatar.body,
       ballWhileWorking: boot.ballWhileWorking,
       followPointer: boot.gazeMode === "mouse",
       colours,
     });
+    initial.setSpikiness(avatar.spikiness);
+    initial.form(avatar.form);
+    return initial;
   });
 
   const express = useMemo(() => expressTool(visi), [visi]);
 
-  const [framing, setFraming] = useState<"bust" | "face">("bust");
+  const [framing, setFraming] = useState<"bust" | "face">(avatar.framing);
   const [still, setStill] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [aliveEnabled, setAliveEnabled] = useState(boot.aliveEnabled);
@@ -427,6 +432,7 @@ export function PetStage() {
   const [portalPhase, setPortalPhase] = useState<"idle" | "depart" | "arrive">("idle");
   const [auraHueDeg, setAuraHueDeg] = useState(0);
   const [glassOpen, setGlassOpen] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [petHovered, setPetHovered] = useState(false);
   const [timerPlacement, setTimerPlacement] = useState<"left" | "below">("left");
   const [sttListening, setSttListening] = useState(false);
@@ -519,6 +525,7 @@ export function PetStage() {
 
   function rebuildVisi(patch: Partial<typeof storeConfig>) {
     const next = { ...storeConfigRef.current, ...patch };
+    if (Object.entries(patch).every(([key, value]) => storeConfigRef.current[key as keyof typeof next] === value)) return;
     storeConfigRef.current = next;
     setStoreConfig(next);
     const colours: Colours | undefined =
@@ -544,7 +551,7 @@ export function PetStage() {
 
   // Publish pet snapshot to GlassPanel ONLY while GlassPanel is open (stable interval, zero churn)
   useEffect(() => {
-    if (!glassOpen) return;
+    if (!glassOpen || paused) return;
     const publish = () => {
       postHost({
         type: "petState",
@@ -561,10 +568,11 @@ export function PetStage() {
     publish();
     const timer = window.setInterval(publish, 500);
     return () => window.clearInterval(timer);
-  }, [glassOpen]);
+  }, [glassOpen, paused]);
 
   // 3-Tier Organic Alive Engine (ZERO React re-renders on gaze ticks!)
   useEffect(() => {
+    if (paused) return;
     if (!aliveEnabled) {
       pageMicroRef.current = { x: 0, y: 0 };
       syncGazeAnchor();
@@ -616,12 +624,13 @@ export function PetStage() {
       window.clearInterval(gazeTick);
       window.clearInterval(lifeTick);
     };
-  }, [aliveEnabled]);
+  }, [aliveEnabled, paused]);
 
   // Register Swift <-> PetStage hooks
   useEffect(() => {
     const win = window as HostWindow;
 
+    let pendingConfig: Partial<typeof storeConfig> = {};
     win.__visiVoiceLevel = (level) => {
       if (level !== null && level > 0.02) boostFps(900);
       visiRef.current.voice(level);
@@ -640,7 +649,7 @@ export function PetStage() {
       );
     };
 
-    win.__visiPower = ({ paused }) => setHardPaused(paused);
+    win.__visiPower = ({ paused }) => { setHardPaused(paused); setPaused(paused); };
 
     win.__visiAppContext = ({ category }) => {
       if (!appAdaptiveRef.current) return;
@@ -690,6 +699,10 @@ export function PetStage() {
         return;
       }
 
+      if (cmd.timerPlacement === "left" || cmd.timerPlacement === "below") {
+        setTimerPlacement(cmd.timerPlacement);
+        if (Object.keys(cmd).length === 1) return;
+      }
       markAliveWake(2400);
 
       try {
@@ -733,9 +746,6 @@ export function PetStage() {
         if (typeof cmd.hovered === "boolean") {
           setPetHovered(cmd.hovered);
         }
-        if (cmd.timerPlacement === "left" || cmd.timerPlacement === "below") {
-          setTimerPlacement(cmd.timerPlacement);
-        }
 
         if (typeof cmd.auraHueDeg === "number") {
           setAuraHueDeg(cmd.auraHueDeg);
@@ -755,7 +765,11 @@ export function PetStage() {
           };
           // Debounce WebGL rebuilds so Hue/Tint slider scrubbing never stalls frames!
           if (rebuildTimerRef.current) window.clearTimeout(rebuildTimerRef.current);
-          rebuildTimerRef.current = window.setTimeout(() => rebuildVisi(patch), 160);
+          Object.assign(pendingConfig, patch);
+          rebuildTimerRef.current = window.setTimeout(() => {
+            rebuildVisi(pendingConfig);
+            pendingConfig = {};
+          }, 160);
         }
 
         if (typeof cmd.speechActive === "boolean") {
@@ -822,6 +836,8 @@ export function PetStage() {
         if (typeof cmd.restingMood === "string") v.setRestingMood(cmd.restingMood as FeelingName);
         if (cmd.form === "figure" || cmd.form === "ball") v.form(cmd.form);
 
+        if (cmd.saveAvatar === true && !saveAvatar(cmd, v.state)) showPill("Avatar belum tersimpan");
+
         if (typeof cmd.activity === "string") {
           const a = cmd.activity as Activity;
           if (a === "idle") {
@@ -880,6 +896,10 @@ export function PetStage() {
     // Sync saved boot size to Swift immediately so window & canvas NEVER desync or crop!
     postHost({ type: "petReady", size: boot.petSize, gazeMode: boot.gazeMode });
     return () => {
+      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef]) {
+        if (timer.current !== null) window.clearTimeout(timer.current);
+      }
+      if (speakChoreoTimerRef.current !== null) window.clearInterval(speakChoreoTimerRef.current);
       delete win.__visiCommand;
       delete win.__visiVoiceLevel;
       delete win.__visiGaze;
@@ -915,7 +935,7 @@ export function PetStage() {
     const wasMoved = dragRef.current.moved;
     dragRef.current.active = false;
     setDragging(false);
-    postHost({ type: "dragEnd" });
+    postHost({ type: "dragEnd", moved: wasMoved });
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
