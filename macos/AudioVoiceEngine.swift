@@ -82,6 +82,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var sttRequestLock = os_unfair_lock_s()
     private var sttSilenceTimer: Timer?
+    private var requireOfflineSpeech = false
+    private var pendingLocalTranscript: UUID?
+    private var recordingDeadline: Timer?
     private var sttFlushTimer: Timer?
     private var sttAccumulatedText: String = ""
     private var lastSttTranscript: String = ""
@@ -100,7 +103,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var configObserver: NSObjectProtocol?
 
     /// Single source of truth for Swift hotkeys & UI: true while starting, listening, or flushing final words.
-    var isListeningActive: Bool { isListening || isStartingListen || isFinalizingListen }
+    var isListeningActive: Bool { isListening || isStartingListen || isFinalizingListen || pendingLocalTranscript != nil }
 
     private static var voiceLabDir: String {
         ProcessInfo.processInfo.environment["VISIPET_VOICE_LAB"]
@@ -804,12 +807,18 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     private func ensureLocalWorker() -> Bool {
         if let proc = workerProcess, proc.isRunning { return true }
+        workerStdout?.readabilityHandler = nil
+        workerLineBuf.removeAll(keepingCapacity: false)
         guard FileManager.default.isExecutableFile(atPath: Self.voiceLabPython),
               let script = workerScriptPath() else { return false }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: Self.voiceLabPython)
         proc.arguments = [script]
+        var env = ProcessInfo.processInfo.environment
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+        proc.environment = env
         let inPipe = Pipe()
         let outPipe = Pipe()
         proc.standardInput = inPipe
@@ -818,7 +827,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
+            guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
             self?.workerQueue.async {
                 guard let self = self else { return }
                 self.workerLineBuf.append(chunk)
@@ -1057,21 +1066,26 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     // MARK: - Dedicated STT Input (Apple 0 MB · Qwen3-ASR 0.6B Auto ID+EN · Whisper Large-v3-Turbo Q4!)
-    func startListening(locale: String, sttEngine: String = "apple") {
+    func startListening(locale: String, sttEngine: String = "apple", localOnly: Bool = false) {
         if isSpeakingFlag { stopSpeaking() }
         // Pressing voice again while already listening MUST send the captured speech, NEVER retry/restart!
         if isListeningActive {
             stopListening()
             return
         }
-        isStartingListen = true
-
         let avail = Self.localVoiceAvailability()
+        let useQwen = avail["qwen3Asr"] == true && (sttEngine == "qwen3-asr" || localOnly)
+        if localOnly && !useQwen && SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition != true {
+            onSttEvent?(["listening": false, "error": "Suara offline belum tersedia. Coba en-US di Studio atau ketik perintah."])
+            return
+        }
+        requireOfflineSpeech = localOnly
+        isStartingListen = true
         let useOfflineMlx: Bool
-        if sttEngine == "qwen3-asr" && avail["qwen3Asr"] == true {
+        if useQwen {
             sttActiveEngine = "qwen3-asr"
             useOfflineMlx = true
-        } else if sttEngine == "whisper-turbo" && avail["whisperTurbo"] == true {
+        } else if !localOnly && sttEngine == "whisper-turbo" && avail["whisperTurbo"] == true {
             sttActiveEngine = "whisper-turbo"
             useOfflineMlx = true
         } else {
@@ -1201,6 +1215,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
         isStartingListen = false
         isListening = true
+        startRecordingDeadline()
         isFinalizingListen = false
         sttSubmitted = false
         lastVoiceActivityAt = Date()
@@ -1294,7 +1309,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         wavURL: URL,
         modelName: String,
         fallbackModel: String?,
-        locale: String
+        locale: String,
+        localToken: UUID? = nil
     ) {
         let reqId = UUID().uuidString
         workerQueue.async { [weak self] in
@@ -1309,6 +1325,15 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             let escalateFallback: () -> Void = { [weak self] in
                 guard let self = self else {
                     try? FileManager.default.removeItem(at: wavURL)
+                    return
+                }
+                if let token = localToken {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    DispatchQueue.main.async {
+                        guard self.pendingLocalTranscript == token else { return }
+                        self.pendingLocalTranscript = nil
+                        self.onSttEvent?(["listening": false, "error": "Transkripsi offline gagal. Coba ketik perintah."])
+                    }
                     return
                 }
                 if let nextModel = fallbackModel {
@@ -1331,7 +1356,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                     return
                 }
                 let clean = (textVal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if ok && !clean.isEmpty {
+                if let token = localToken, ok {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    DispatchQueue.main.async {
+                        guard self.pendingLocalTranscript == token else { return }
+                        self.pendingLocalTranscript = nil
+                        self.onSttEvent?(["listening": false, "text": clean, "isFinal": !clean.isEmpty])
+                    }
+                } else if ok && !clean.isEmpty {
                     try? FileManager.default.removeItem(at: wavURL)
                     DispatchQueue.main.async {
                         self.onSttEvent?(["listening": false, "text": clean, "isFinal": true])
@@ -1416,7 +1448,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
 
         // 3-Tier Zero-SPOF STT Chain: Primary OSS -> Alternate OSS -> Apple Speech WAV Fallback!
-        runLocalSttAttempt(wavURL: wavURL, modelName: activeSttModel, fallbackModel: altOssModel, locale: activeLocale)
+        pendingLocalTranscript = requireOfflineSpeech ? UUID() : nil
+        runLocalSttAttempt(wavURL: wavURL, modelName: activeSttModel, fallbackModel: altOssModel,
+                           locale: activeLocale, localToken: pendingLocalTranscript)
     }
 
     private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.2) {
@@ -1500,6 +1534,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
         isStartingListen = false
         isListening = true
+        startRecordingDeadline()
         isFinalizingListen = false
         sttAccumulatedText = ""
         lastSttTranscript = ""
@@ -1613,7 +1648,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         if #available(macOS 13.0, *) {
             req.addsPunctuation = true
         }
-        if recognizer.supportsOnDeviceRecognition {
+        if requireOfflineSpeech || recognizer.supportsOnDeviceRecognition {
             req.requiresOnDeviceRecognition = true
         }
         return req
@@ -1704,7 +1739,16 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    private func startRecordingDeadline() {
+        recordingDeadline?.invalidate()
+        recordingDeadline = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
+            self?.stopListening()
+        }
+    }
+
     private func teardownMicEngine() {
+        recordingDeadline?.invalidate()
+        recordingDeadline = nil
         if let eng = micEngine {
             eng.inputNode.removeTap(onBus: 0)
             eng.stop()
@@ -1789,6 +1833,11 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     // Discards partial transcript without submitting (` backtick / Cancel button / Esc)
     func cancelListening() {
+        if pendingLocalTranscript != nil {
+            pendingLocalTranscript = nil
+            onSttEvent?(["listening": false, "cancelled": true])
+            return
+        }
         if !isListeningActive && recognitionTask == nil && micEngine == nil { return }
         if sttActiveEngine == "qwen3-asr" || sttActiveEngine == "whisper-turbo" {
             finalizeQwen3Recording(cancelled: true)
