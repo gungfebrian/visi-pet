@@ -99,7 +99,7 @@ def _unload_other_mlx_models(keep: str) -> None:
     """Zero-Waste RAM Guard: never keep two MLX neural voice models loaded at the same time!"""
     global _piper_voice, _omni_model, _pocket_model, _turbo_model
     dropped = False
-    if keep == "" and _piper_voice is not None:
+    if keep != "piper" and _piper_voice is not None:
         _piper_voice = None
         dropped = True
     if keep != "omnivoice" and _omni_model is not None:
@@ -229,6 +229,7 @@ def resolve_ref(ref_audio: str, ref_text: str, ref_lang: str):
 
 def synthesize_piper(text: str, out_path: str) -> None:
     global _piper_voice
+    _unload_other_mlx_models("piper")
     if _piper_voice is None:
         from piper import PiperVoice
         _piper_voice = PiperVoice.load(str(PIPER_MODEL))

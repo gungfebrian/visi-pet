@@ -4,6 +4,13 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v4.4.0` — 2026-12-21
+
+- Added Local chat, on-demand window reading, explicit single-window OCR, on-device control selection, approval and Stop.
+- Restored explicit avatar choices, pinned position, panel state and bounded text history. Removed startup overrides of saved provider, permission mode, shortcuts and fade preferences.
+- Reduced idle timer wakeups and repeated WebGL rebuilds. Suspended hidden panel polling, bounded microphone sessions and localhost requests, released inactive voice models and invalidated superseded MLX launches.
+- Added `npm run build:preview` and isolated checks in `tests/`.
+
 ## `v4.3.1` — 2026-12-20
 ### Added
 - **Multi-Engine OSS Speech Recognition & Native Liquid Glass App Icon (`45c47cf`):** Added `Whisper Large-v3-Turbo Q4` (MLX) alongside `Qwen3-ASR 0.6B 4-bit` and `Apple Native STT` in `Studio → Voice`, plus a full-resolution Liquid Glass `AppIcon.icns` for Spotlight, Finder, and System Settings.

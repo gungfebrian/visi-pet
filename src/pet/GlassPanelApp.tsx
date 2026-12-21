@@ -59,8 +59,7 @@ import {
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
-type Tab = "chat" | "focus" | "tasks" | "studio";
-type StudioSub = "ai" | "voice" | "visi" | "system";
+import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub } from "./persistence";
 
 const ACCORDION_KEY = "visipet_studio_accordions_v1";
 
@@ -525,8 +524,12 @@ function formatTokens(n?: number): string {
 }
 
 export function GlassPanelApp() {
-  const [tab, setTab] = useState<Tab>("chat");
-  const [studioSub, setStudioSub] = useState<StudioSub>("ai");
+  const [panel] = useState(loadPanel);
+  const [tab, setTab] = useState<Tab>(panel.tab);
+  const [localMode, setLocalMode] = useState(panel.local);
+  const localModeRef = useRef(localMode);
+  localModeRef.current = localMode;
+  const [studioSub, setStudioSub] = useState<StudioSub>(panel.studioSub);
   const [accordions, setAccordions] = useState<Record<string, boolean>>(() => loadAccordionMap());
   const [renamingName, setRenamingName] = useState(false);
   const [newAccountInput, setNewAccountInput] = useState("");
@@ -664,6 +667,8 @@ export function GlassPanelApp() {
   } | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const history = loadChat();
+    if (history.length) return history;
     const boot = loadSettings();
     const bootName = boot.companionName.trim() || "Visi";
     const vLbl = formatHotkeyLabel(boot.voiceHotkey);
@@ -676,6 +681,15 @@ export function GlassPanelApp() {
       },
     ];
   });
+
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    setSaveFailed(!saveChat(messages));
+  }, [messages]);
+  useEffect(() => {
+    savePanel(tab, studioSub, localMode);
+    postHost({ type: "localMode", enabled: localMode });
+  }, [tab, studioSub, localMode]);
 
   function startNewChatPage() {
     if (busy) cancelBrain();
@@ -692,6 +706,7 @@ export function GlassPanelApp() {
   }
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pilotApproval, setPilotApproval] = useState<string | null>(null);
   const [thinkingStage, setThinkingStage] = useState("Thinking...");
   const [includeScreen, setIncludeScreen] = useState(false);
   const [listening, setListening] = useState(false);
@@ -933,6 +948,7 @@ export function GlassPanelApp() {
   }
 
   function refreshUsage(force = false) {
+    if (localModeRef.current && !force) return;
     setUsageLoading(true);
     invokeHost<UsageSnapshot & { ok?: boolean }>({ type: "getUsage", force }).then((snap) => {
       setUsageLoading(false);
@@ -1126,16 +1142,17 @@ export function GlassPanelApp() {
   useEffect(() => {
     postHost({
       type: "syncProvider",
-      provider: settings.provider,
+      provider: localMode ? "local" : settings.provider,
       model: settings.model,
     });
+    if (localMode) return;
     if (settings.provider === "ollama" || settings.fallbackProvider === "ollama") {
       controlOllama("status");
     }
     if (settings.provider === "mlx-local" || settings.fallbackProvider === "mlx-local") {
       controlMlx("status");
     }
-  }, [settings.provider, settings.model, settings.fallbackProvider]);
+  }, [localMode, settings.provider, settings.model, settings.fallbackProvider]);
 
   // Poll CPU/RAM metrics ONLY while GlassPanel is OPEN and Studio -> System is visible (0 background work when closed!)
   useEffect(() => {
@@ -1158,9 +1175,6 @@ export function GlassPanelApp() {
             models: info.mlxModels ?? prev.models,
           }));
         }
-        if (settingsRef.current.provider === "local" && info.clis?.antigravity) {
-          updateSettings({ provider: "antigravity-cli", model: DEFAULT_MODELS["antigravity-cli"] });
-        }
         if (settingsRef.current.voiceEngine === "piper" && !info.localVoices?.piper) {
           updateSettings({ voiceEngine: "apple" });
         }
@@ -1168,6 +1182,7 @@ export function GlassPanelApp() {
     });
     refreshUsage(false);
     refreshStudy();
+    if (localModeRef.current) return;
     refreshModels(false);
     invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({ type: "getCalendarContext", requestPermission: false }).then((c) => {
       if (c && typeof c.summary === "string") setCalendarSummary(c.summary);
@@ -1281,6 +1296,8 @@ export function GlassPanelApp() {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
       } else if (t === "gazeModeChanged" && typeof ev.gazeMode === "string") {
         updateSettings({ gazeMode: ev.gazeMode as AppSettings["gazeMode"] });
+      } else if (t === "alwaysOnTopChanged") {
+        updateSettings({ alwaysOnTop: Boolean(ev.enabled) });
       } else if (t === "clickThroughChanged") {
         updateSettings({ clickThrough: Boolean(ev.enabled) });
       } else if (t === "voiceMuteChanged" && typeof ev.autoSpeak === "boolean") {
@@ -1304,7 +1321,11 @@ export function GlassPanelApp() {
           setSavedAccounts(ev.savedAccounts as Record<string, string[]>);
         }
         refreshUsage(true);
+      } else if (t === "pilotProgress" && typeof ev.stage === "string") {
+        setThinkingStage(ev.stage);
+        setPilotApproval(typeof ev.approval === "string" && ev.approval ? ev.approval : null);
       } else if (t === "backgroundCancelled") {
+        setPilotApproval(null);
         turnSeqRef.current += 1;
         setBusy(false);
         setListening(false);
@@ -1366,9 +1387,10 @@ export function GlassPanelApp() {
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages, tab]);
+  }, [messages, tab, thinkingStage, pilotApproval]);
 
   function cancelBrain() {
+    setPilotApproval(null);
     turnSeqRef.current += 1;
     postHost({ type: "cancelBrain" });
     setBusy(false);
@@ -1584,15 +1606,38 @@ export function GlassPanelApp() {
     if (!text || busy) return;
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "36px";
-    const useScreen = includeScreen;
+    const useScreen = !localMode && includeScreen;
     setIncludeScreen(false);
     if (!rawText && listening) postHost({ type: "stopListen" });
 
     const mySeq = ++turnSeqRef.current;
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen };
-    const snap = [...messages];
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen, localOnly: localMode };
+    const snap = messages.filter((m) => !m.localOnly);
     appendMessage(userMsg);
     setBusy(true);
+
+    // Keep local turns outside the normal provider, attachment, cloud TTS and fallback paths.
+    if (localMode) {
+      const id = `pilot-${mySeq}`;
+      setThinkingStage("Menyiapkan perintah…");
+      setPilotApproval(null);
+      sendVisi({ activity: "working", thinkingBar: "Local", pill: null });
+      addTask({ id, title: "Local · Mac", source: "visi", status: "running" });
+      const result = await invokeHost<{ ok?: boolean; reply?: string; error?: string; ephemeral?: boolean }>(
+        { type: "pilotStart", text }, 360_000,
+      );
+      if (mySeq !== turnSeqRef.current) return;
+      if (result.error) postHost({ type: "cancelBrain" });
+      appendMessage({
+        id: `local-${Date.now()}`, role: "assistant", localOnly: true, ephemeral: result.ephemeral !== false,
+        text: result.reply || result.error || "Tugas lokal terhenti.",
+      });
+      updateTask(id, { status: result.ok ? "done" : "error", finishedAt: Date.now() });
+      setPilotApproval(null);
+      setBusy(false);
+      sendVisi({ activity: "idle", thinkingBar: null, pill: result.ok ? "Selesai" : "Cek Chat", pillDuration: 1500 });
+      return;
+    }
 
     // 1. Check instant personalized macOS / Agent fast-path commands first (zero latency!)
     if (!useScreen) {
@@ -2142,10 +2187,11 @@ export function GlassPanelApp() {
                     return !v;
                   });
                 }}
-                title="Quick switch AI model, role mode, backup & voice cues"
+                disabled={localMode}
+                title={localMode ? "Local uses Apple Intelligence" : "Quick switch AI model, role mode, backup & voice cues"}
               >
-                <span>{headerBadge}</span>
-                <Icon.ChevronDown />
+                <span>{localMode ? "On device" : headerBadge}</span>
+                {!localMode && <Icon.ChevronDown />}
               </button>
             </div>
             <span className="brand-sub">
@@ -2529,31 +2575,50 @@ export function GlassPanelApp() {
       {tab === "chat" && (
         <>
           <div className="chat-subbar">
+            <button type="button" className="chat-new-btn pilot-toggle" aria-pressed={localMode}
+              disabled={busy || listening} title="Local · Apple Intelligence and Mac controls"
+              onClick={() => {
+                setIncludeScreen(false);
+                setQuickModelOpen(false);
+                setLocalMode(!localMode);
+              }}>
+              <span aria-hidden="true" />Local
+            </button>
             <span className="chat-subbar-meta">
-              {settings.permissionMode === "full"
+              {localMode ? (settings.permissionMode === "restricted" ? "Hanya baca" : "Konfirmasi aksi sensitif") : settings.permissionMode === "full"
                 ? "Full Access"
                 : settings.permissionMode === "restricted"
                   ? "Read Only"
                   : "Plan First"}
-              {" · "}
-              Voice {formatHotkeyLabel(settings.voiceHotkey)}
+              {!localMode && ` · Voice ${formatHotkeyLabel(settings.voiceHotkey)}`}
             </span>
-            {messages.length > 1 && (
+            {messages.some((m) => m.role === "user") && (
               <button
                 type="button"
                 className="chat-new-btn"
                 onClick={startNewChatPage}
-                title="Start a fresh chat page"
+                title="Clear this conversation from this Mac"
               >
                 <Icon.NewChat />
                 <span>New Chat</span>
               </button>
             )}
           </div>
+          {localMode && !busy && (
+            <div className="pilot-hints">
+              {["Ringkas layar", "Buka Finder lalu baca layar"].map((example) => (
+                <button key={example} type="button" className="chat-new-btn"
+                  onClick={() => { setInput(example); inputRef.current?.focus(); }}>{example}</button>
+              ))}
+            </div>
+          )}
+          {saveFailed && <div role="alert">Penyimpanan penuh. Chat belum tersimpan.</div>}
           <div className="chat-scroll" ref={listRef}>
             {messages.map((m) => (
               <div key={m.id} className={`msg-row ${m.role}`}>
-                <RichChatBubble text={m.text} role={m.role} withScreen={m.withScreen} />
+                {m.localOnly ? <div className={`msg ${m.role} pilot-text`}>{m.text}</div>
+                  : <RichChatBubble text={m.text} role={m.role} withScreen={m.withScreen} />}
+                {m.localOnly && <div className="msg-tag">{m.ephemeral ? "Local · hanya sesi ini" : "Local"}</div>}
                 {m.permission && (
                   <button
                     type="button"
@@ -2605,9 +2670,23 @@ export function GlassPanelApp() {
                 )}
               </div>
             ))}
-            {busy && (
+            {busy && pilotApproval && (
+              <div className="approval-card pilot-approval" role="alert">
+                <strong>Konfirmasi tindakan</strong>
+                <div className="approval-detail">{thinkingStage}</div>
+                <div className="pill-wrap compact-gap">
+                  <button type="button" className="gpill sm emerald" onClick={() => {
+                    postHost({ type: "pilotDecision", token: pilotApproval, approved: true });
+                    setPilotApproval(null);
+                    setThinkingStage("Menjalankan…");
+                  }}>Lanjutkan</button>
+                  <button type="button" className="gpill sm" onClick={cancelBrain}>Batalkan</button>
+                </div>
+              </div>
+            )}
+            {busy && !pilotApproval && (
               <div className="msg-row assistant">
-                <div className="msg assistant thinking-row animated">
+                <div className="msg assistant thinking-row animated" role="status">
                   <div className="thinking-wave" aria-hidden="true">
                     <span />
                     <span />
@@ -2666,6 +2745,7 @@ export function GlassPanelApp() {
           >
             <button
               type="button"
+              style={localMode ? { display: "none" } : undefined}
               className={`gpill icon-only ${includeScreen ? "active" : ""}`}
               onClick={() => {
                 if (!includeScreen && sysInfo.permissions && !sysInfo.permissions.screen) {
@@ -2685,6 +2765,7 @@ export function GlassPanelApp() {
             </button>
             <button
               type="button"
+              disabled={busy && localMode}
               className={`gpill icon-only ${listening ? "recording" : ""}`}
               onClick={() => {
                 if (listening) postHost({ type: "stopListen" });
@@ -2721,7 +2802,7 @@ export function GlassPanelApp() {
                   if (inputRef.current) inputRef.current.style.height = "36px";
                 }
               }}
-              placeholder={listening ? "Speak freely — won't cut off..." : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
+              placeholder={listening ? "Speak freely — won't cut off..." : localMode ? "Buka, klik, ketik, atau baca layar…" : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
             />
             {busy ? (
               <button
@@ -3682,14 +3763,14 @@ export function GlassPanelApp() {
                       <button
                         type="button"
                         className={`gpill xs ${pet.form === "ball" ? "active" : ""}`}
-                        onClick={() => sendVisi({ form: pet.form === "ball" ? "figure" : "ball" })}
+                        onClick={() => sendVisi({ saveAvatar: true, form: pet.form === "ball" ? "figure" : "ball" })}
                       >
                         Ball
                       </button>
                       <button
                         type="button"
                         className={`gpill xs ${pet.framing === "face" ? "active" : ""}`}
-                        onClick={() => sendVisi({ framing: pet.framing === "face" ? "bust" : "face" })}
+                        onClick={() => sendVisi({ saveAvatar: true, framing: pet.framing === "face" ? "bust" : "face" })}
                       >
                         Face
                       </button>
@@ -3698,7 +3779,7 @@ export function GlassPanelApp() {
 
                   <div className="pill-wrap compact-gap">
                     {FIGURE_NAMES.map((fig) => (
-                      <button key={fig} type="button" className="gpill xs" onClick={() => sendVisi({ figure: fig })}>
+                      <button key={fig} type="button" className="gpill xs" onClick={() => sendVisi({ saveAvatar: true, figure: fig })}>
                         {fig}
                       </button>
                     ))}
@@ -3707,7 +3788,7 @@ export function GlassPanelApp() {
                   <div className="grid-2">
                     <div className="field">
                       <label>Head</label>
-                      <select value={pet.head} onChange={(e) => sendVisi({ head: e.target.value as HeadName })}>
+                      <select value={pet.head} onChange={(e) => sendVisi({ saveAvatar: true, head: e.target.value as HeadName })}>
                         {HEAD_NAMES.map((h) => (
                           <option key={h} value={h}>
                             {h}
@@ -3717,7 +3798,7 @@ export function GlassPanelApp() {
                     </div>
                     <div className="field">
                       <label>Body</label>
-                      <select value={pet.body} onChange={(e) => sendVisi({ body: e.target.value as BodyName })}>
+                      <select value={pet.body} onChange={(e) => sendVisi({ saveAvatar: true, body: e.target.value as BodyName })}>
                         {BODY_NAMES.map((b) => (
                           <option key={b} value={b}>
                             {b}
@@ -3802,7 +3883,7 @@ export function GlassPanelApp() {
                       max={1}
                       step={0.05}
                       value={pet.spikiness}
-                      onChange={(e) => sendVisi({ spikiness: Number(e.target.value) })}
+                      onChange={(e) => sendVisi({ saveAvatar: true, spikiness: Number(e.target.value) })}
                     />
                     <code>{pet.spikiness.toFixed(2)}</code>
                   </div>

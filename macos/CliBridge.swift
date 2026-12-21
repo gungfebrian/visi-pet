@@ -26,6 +26,7 @@ enum CliBridge {
 
     // On-Demand Apple Silicon M5 Native MLX Local LLM (`mlx_lm server`, 0 MB RAM until started!)
     private static let mlxLock = NSLock()
+    private static var mlxLaunchID = UUID()
     private static var mlxProc: Process?
     private static var mlxModelId: String = ""
     private static var mlxLastUsedAt: Date = .distantPast
@@ -369,6 +370,8 @@ enum CliBridge {
         if let old = mlxProc, old.isRunning { old.terminate() }
         mlxProc = nil
         mlxModelId = ""
+        let launchID = UUID()
+        mlxLaunchID = launchID
         mlxLock.unlock()
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -380,14 +383,21 @@ enum CliBridge {
             proc.environment = env
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
+            // Stop or a newer start invalidates queued launches before they acquire a process.
+            mlxLock.lock()
+            guard mlxLaunchID == launchID else {
+                mlxLock.unlock()
+                completion(["ok": false, "running": false, "error": "Start MLX dibatalkan."])
+                return
+            }
             do {
                 try proc.run()
             } catch {
+                mlxLock.unlock()
                 completion(["ok": false, "installed": true, "running": false, "models": cachedMlxModels(), "error": "Gagal start MLX server: \(error.localizedDescription)"])
                 return
             }
 
-            mlxLock.lock()
             mlxProc = proc
             mlxModelId = targetModel
             mlxLastUsedAt = Date()
@@ -415,6 +425,7 @@ enum CliBridge {
     static func stopMlxServer(completion: @escaping ([String: Any]) -> Void) {
         mlxLock.lock()
         let p = mlxProc
+        mlxLaunchID = UUID()
         mlxProc = nil
         mlxModelId = ""
         mlxLock.unlock()

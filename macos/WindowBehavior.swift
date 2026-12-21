@@ -45,7 +45,9 @@ final class WindowBehaviorEngine {
     private var activeGlide: GlideAnim?
     private var isTeleporting = false
     private var lastFrameOrigin: NSPoint = NSPoint(x: -9999, y: -9999)
-    private var idleTickDiv = 0
+    private var suspended = false
+    private var fastMotion: Bool?
+    var onPinnedDestination: ((NSPoint) -> Void)?
 
     private let trackQueue = DispatchQueue(label: "visipet.window.tracker", qos: .utility)
     private var isTrackingWindow = false
@@ -89,10 +91,37 @@ final class WindowBehaviorEngine {
             handleFrontmostApp(front)
         }
 
-        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        startTimers()
+    }
+
+    func suspend(_ value: Bool) {
+        guard suspended != value else { return }
+        suspended = value
+        if value {
+            motionTimer?.invalidate()
+            motionTimer = nil
+            fastMotion = nil
+            windowTimer?.invalidate()
+            windowTimer = nil
+        } else {
+            startTimers()
+        }
+    }
+
+    private func updateMotionRate(active: Bool) {
+        let interval = 1.0 / (active ? 60.0 : 12.0)
+        guard !suspended, fastMotion != active else { return }
+        fastMotion = active
+        motionTimer?.invalidate()
+        motionTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.tickMotion()
         }
-        motionTimer?.tolerance = 0.004
+        motionTimer?.tolerance = interval * 0.12
+    }
+
+    private func startTimers() {
+        guard !suspended else { return }
+        updateMotionRate(active: true)
 
         windowTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             guard let self = self, !self.isPausedByInteraction() else { return }
@@ -106,6 +135,7 @@ final class WindowBehaviorEngine {
     }
 
     func stop() {
+        fastMotion = nil
         motionTimer?.invalidate()
         windowTimer?.invalidate()
         let ws = NSWorkspace.shared.notificationCenter
@@ -116,6 +146,7 @@ final class WindowBehaviorEngine {
     func applyConfig(_ next: BehaviorConfig) {
         let prevMode = config.moveMode
         config = next
+        if prevMode != next.moveMode { activeGlide = nil }
         if next.moveMode == "notch" {
             let dest = computeNotchOrigin(for: getPetFrame())
             if prevMode != "notch" {
@@ -215,6 +246,7 @@ final class WindowBehaviorEngine {
         if spot.lowercased() != "notch" && (config.moveMode == "notch" || config.moveMode == "perch") {
             config.moveMode = "pinned"
         }
+        if config.moveMode == "pinned" { onPinnedDestination?(dest) }
         animateMove(to: dest, forceStyle: style)
     }
 
@@ -289,7 +321,7 @@ final class WindowBehaviorEngine {
 
     // Zero-permission active window geometry lookup — runs OFF the main thread so UI never hitches!
     private func syncActiveWindowAsync() {
-        guard !isTrackingWindow else { return }
+        guard !suspended, !isTrackingWindow else { return }
         let pid = lastFrontmostPid != 0 ? lastFrontmostPid : (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
         guard pid != 0, pid != ProcessInfo.processInfo.processIdentifier else { return }
 
@@ -430,11 +462,7 @@ final class WindowBehaviorEngine {
         if isTeleporting { return }
 
         let isAnimating = (activeGlide != nil) || (targetOrigin != nil) || (config.moveMode == "roam") || (currentAlpha < 0.995)
-        if !isAnimating && !paused {
-            // Lightweight ~12Hz hover check when completely stationary -> eliminates idle 60Hz CPU wakeups!
-            idleTickDiv = (idleTickDiv + 1) % 5
-            if idleTickDiv != 0 { return }
-        }
+        updateMotionRate(active: currentAlpha < 0.995 || (!paused && isAnimating))
 
         let frame = getPetFrame()
         let mouse = NSEvent.mouseLocation

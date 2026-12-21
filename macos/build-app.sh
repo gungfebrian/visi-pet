@@ -4,18 +4,25 @@ set -euo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="/Applications/VisiPet.app"
+if [[ "${1:-}" == "--preview" ]]; then
+  APP="$ROOT/dist-macos/VisiPet.app"
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: build-app.sh [--preview]" >&2
+  exit 2
+fi
 STAGE="$(mktemp -d /tmp/visipet-build.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 
 # Never leave a duplicate VisiPet.app inside the repo folder (prevents macOS TCC picking the wrong bundle!)
-if [ -d "$ROOT/VisiPet.app" ]; then
+if [[ "${1:-}" != "--preview" && -d "$ROOT/VisiPet.app" ]]; then
   echo "Removing duplicate repo copy: $ROOT/VisiPet.app"
   rm -rf "$ROOT/VisiPet.app"
 fi
 
-echo "1/4 Building VisiPet v4.3.0 web bundle..."
+echo "1/4 Building VisiPet v4.4.0 web bundle..."
 cd "$ROOT"
-npx vite build --config vite.pet.config.ts
+"$ROOT/node_modules/.bin/tsc" --noEmit
+"$ROOT/node_modules/.bin/vite" build --config vite.pet.config.ts
 
 echo "2/4 Compiling native Swift macOS host..."
 swiftc -O \
@@ -37,12 +44,13 @@ swiftc -O \
   "$ROOT/macos/SystemMetricsBridge.swift" \
   "$ROOT/macos/CalendarEngine.swift" \
   "$ROOT/macos/AgentControlEngine.swift" \
+  "$ROOT/macos/LocalPilot.swift" \
   "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \
   "$ROOT/macos/VisiPet.swift" \
   -o "$STAGE/VisiPet"
 
-echo "3/4 Updating $APP IN-PLACE (preserves macOS TCC permissions — never reinstalls)..."
+echo "3/4 Packaging $APP..."
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
 if [ -f "$ROOT/macos/AppIcon.icns" ]; then
@@ -53,6 +61,13 @@ cp "$ROOT/voice/local_tts_worker.py" "$APP/Contents/Resources/local_tts_worker.p
 # Replace binary atomically inside existing bundle
 mv -f "$STAGE/VisiPet" "$APP/Contents/MacOS/VisiPet"
 chmod +x "$APP/Contents/MacOS/VisiPet"
+
+if [[ "${1:-}" == "--preview" ]]; then
+  codesign --force --sign - --identifier local.visi.pet "$APP"
+  codesign --verify --strict "$APP"
+  echo "4/4 Verified preview at $APP. No installation or launch."
+  exit 0
+fi
 
 # Sign in-place with a persistent Apple Development SHA-1 identity so macOS TCC keeps Accessibility & Screen Recording across updates!
 SIGNED_WITH=""

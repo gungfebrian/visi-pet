@@ -633,7 +633,7 @@ enum VoiceCommandRouter {
                 return VoiceCommandResult(
                     handled: true,
                     reply: "Karakter diganti ke \(fig).",
-                    visiCmd: ["figure": fig, "feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
+                    visiCmd: ["saveAvatar": true, "figure": fig, "feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
                     openTab: nil,
                     startFocusMinutes: nil,
                     stopFocus: false,
@@ -645,7 +645,7 @@ enum VoiceCommandRouter {
             return VoiceCommandResult(
                 handled: true,
                 reply: "Menggulung jadi bola.",
-                visiCmd: ["form": "ball"],
+                visiCmd: ["saveAvatar": true, "form": "ball"],
                 openTab: nil,
                 startFocusMinutes: nil,
                 stopFocus: false,
@@ -656,7 +656,7 @@ enum VoiceCommandRouter {
             return VoiceCommandResult(
                 handled: true,
                 reply: "Kembali ke wujud figur.",
-                visiCmd: ["form": "figure", "activity": "idle"],
+                visiCmd: ["saveAvatar": true, "form": "figure", "activity": "idle"],
                 openTab: nil,
                 startFocusMinutes: nil,
                 stopFocus: false,

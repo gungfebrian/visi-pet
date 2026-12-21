@@ -46,6 +46,8 @@ function tickMaster(now: number) {
   let effectiveCap: number;
   if (sleeping) {
     effectiveCap = 20;
+  } else if (currentTier === "eco") {
+    effectiveCap = capFps;
   } else if (isBoosted) {
     effectiveCap = 0; // Uncapped native VSync (60/120Hz ProMotion) during speech, portal, glide, hover!
   } else if (currentTier === "balanced") {

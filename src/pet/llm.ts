@@ -127,6 +127,8 @@ export type ChatMessage = {
   withScreen?: boolean;
   permission?: PermissionKind;
   approval?: PendingApproval;
+  localOnly?: boolean;
+  ephemeral?: boolean;
   latencyMs?: number;
   usedBackup?: string;
 };
@@ -393,49 +395,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const STORAGE_KEY = "visipet_v3_settings";
-const MIGRATION_KEY = "visipet_v45_migrated";
-const XRAY_MIGRATION_KEY = "visipet_v46_xray_off";
-
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    let changed = false;
-    // One-time upgrade from older default ("ask" + far ⌃⌥Space) -> unrestricted Full Access + close ⌥Space / ⌥Tab
-    if (!localStorage.getItem(MIGRATION_KEY)) {
-      if (merged.permissionMode === "ask") {
-        merged.permissionMode = "full";
-        merged.agentMasterEnabled = true;
-        merged.agentAllowApps = true;
-        merged.agentAllowBrowser = true;
-        merged.agentAllowAntigravityMcp = true;
-        merged.agentAllowExternalAi = true;
-        changed = true;
-      }
-      if (merged.voiceHotkey === "ctrl_opt_space") {
-        merged.voiceHotkey = "opt_space";
-        changed = true;
-      }
-      if (merged.chatHotkey === "ctrl_opt_tab") {
-        merged.chatHotkey = "opt_tab";
-        changed = true;
-      }
-      localStorage.setItem(MIGRATION_KEY, "1");
-    }
-    // One-time fix: turn off X-Ray hover fade by default so Visi & timer NEVER darken when hovered!
-    if (!localStorage.getItem(XRAY_MIGRATION_KEY)) {
-      if (merged.proximityFade) {
-        merged.proximityFade = false;
-        changed = true;
-      }
-      localStorage.setItem(XRAY_MIGRATION_KEY, "1");
-    }
-    if (changed) saveSettings(merged);
-    return merged;
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch { /* Fall back to defaults without overwriting saved choices. */ }
+  return DEFAULT_SETTINGS;
 }
 
 export function saveSettings(s: AppSettings) {
