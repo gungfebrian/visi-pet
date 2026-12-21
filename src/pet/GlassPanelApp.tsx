@@ -59,7 +59,39 @@ import {
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
-import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub, type PilotTier } from "./persistence";
+import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub, type PilotTier, type SkydiveMode } from "./persistence";
+
+const SKYDIVE_MODES: {
+  id: SkydiveMode;
+  label: string;
+  short: string;
+  desc: string;
+}[] = [
+  {
+    id: "drive",
+    label: "Drive",
+    short: "Auto cursor & keyboard",
+    desc: "Auto cursor & keyboard — jalankan klik, ketik & navigasi penuh.",
+  },
+  {
+    id: "guide",
+    label: "Guide",
+    short: "Visual co-pilot",
+    desc: "Co-pilot visual coach — menunjuk tombol, lanjut saat kamu klik.",
+  },
+  {
+    id: "ghost",
+    label: "Ghost",
+    short: "Background AX",
+    desc: "Background AX tanpa curi mouse — kerja senyap di balik layar.",
+  },
+];
+
+const SKYDIVE_EXAMPLES = [
+  "Buka YouTube di Safari",
+  "Tampilkan angka",
+  "Geser jendela ke kiri",
+];
 
 const PILOT_TIERS: {
   id: PilotTier;
@@ -501,6 +533,14 @@ const Icon = {
       <path d="M12 5v14M5 12h14" />
     </svg>
   ),
+  Parachute: () => (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 11a8 8 0 0 1 16 0Z" />
+      <path d="M4 11l8 7 8-7" />
+      <path d="M12 3v15" />
+      <circle cx="12" cy="19.5" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  ),
 };
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
@@ -559,6 +599,10 @@ export function GlassPanelApp() {
   const [localMode, setLocalMode] = useState(panel.local);
   const [pilotTier, setPilotTier] = useState<PilotTier>(panel.pilotTier);
   const [pilotHud, setPilotHud] = useState<boolean>(panel.pilotHud);
+  const [skydiveActive, setSkydiveActive] = useState(false);
+  const [skydiveMode, setSkydiveMode] = useState<SkydiveMode>(panel.skydiveMode);
+  const [skydiveMuted, setSkydiveMuted] = useState(false);
+  const [skydiveLiveText, setSkydiveLiveText] = useState("");
   const localModeRef = useRef(localMode);
   localModeRef.current = localMode;
   const [studioSub, setStudioSub] = useState<StudioSub>(panel.studioSub);
@@ -719,12 +763,36 @@ export function GlassPanelApp() {
     setSaveFailed(!saveChat(messages));
   }, [messages]);
   useEffect(() => {
-    savePanel(tab, studioSub, localMode, pilotTier, pilotHud);
+    savePanel(tab, studioSub, localMode, pilotTier, pilotHud, skydiveMode);
+  }, [tab, studioSub, localMode, pilotTier, pilotHud, skydiveMode]);
+
+  useEffect(() => {
     postHost({ type: "localMode", enabled: localMode, tier: pilotTier, hud: pilotHud });
     if (localMode && pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled)) {
       controlMlx("status");
     }
-  }, [tab, studioSub, localMode, pilotTier, pilotHud]);
+  }, [localMode, pilotTier, pilotHud]);
+
+  function toggleSkydiveLive(nextActive = !skydiveActive) {
+    postHost({
+      type: "setSkydive",
+      active: nextActive,
+      mode: skydiveMode,
+      tier: pilotTier,
+      hud: pilotHud,
+    });
+  }
+
+  function selectSkydiveMode(nextMode: SkydiveMode) {
+    setSkydiveMode(nextMode);
+    postHost({ type: "setSkydiveMode", mode: nextMode });
+  }
+
+  function toggleSkydiveMute() {
+    const nextMuted = !skydiveMuted;
+    setSkydiveMuted(nextMuted);
+    postHost({ type: "setSkydiveMute", muted: nextMuted });
+  }
 
   function selectPilotTier(next: PilotTier) {
     const releaseMlx = next === "eco" && mlx.running;
@@ -1188,6 +1256,7 @@ export function GlassPanelApp() {
       type: "syncProvider",
       provider: localMode ? "local" : settings.provider,
       model: settings.model,
+      apiKey: settings.apiKey,
     });
     if (localMode) return;
     if (settings.provider === "ollama" || settings.fallbackProvider === "ollama") {
@@ -1368,6 +1437,48 @@ export function GlassPanelApp() {
       } else if (t === "pilotProgress" && typeof ev.stage === "string") {
         setThinkingStage(ev.stage);
         setPilotApproval(typeof ev.approval === "string" && ev.approval ? ev.approval : null);
+      } else if (t === "skydiveState") {
+        const active = Boolean(ev.active);
+        setSkydiveActive(active);
+        if (ev.mode === "drive" || ev.mode === "guide" || ev.mode === "ghost") {
+          setSkydiveMode(ev.mode);
+        }
+        setSkydiveMuted(Boolean(ev.muted));
+        if (!active) setSkydiveLiveText("");
+      } else if (t === "skydivePartial") {
+        setSkydiveLiveText(typeof ev.text === "string" ? ev.text : "");
+      } else if (t === "skydiveTurnLog") {
+        const now = Date.now();
+        const userText = typeof ev.userText === "string" ? ev.userText.trim() : "";
+        const replyText = typeof ev.replyText === "string" ? ev.replyText.trim() : "";
+        const isLocalOnly = Boolean(ev.localOnly);
+        const isEphemeral = Boolean(ev.ephemeral);
+        const modeTag = typeof ev.mode === "string" && ev.mode ? `Skydive · ${ev.mode}` : "Skydive";
+        setMessages((prev) => {
+          const additions: ChatMessage[] = [];
+          if (userText) {
+            additions.push({
+              id: `sd-u-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              role: "user",
+              text: userText,
+              localOnly: isLocalOnly,
+              ephemeral: isEphemeral,
+            });
+          }
+          if (replyText) {
+            additions.push({
+              id: `sd-a-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              role: "assistant",
+              text: replyText,
+              expression: modeTag,
+              localOnly: isLocalOnly,
+              ephemeral: isEphemeral,
+            });
+          }
+          if (additions.length === 0) return prev;
+          return [...prev, ...additions].slice(-80);
+        });
+        setSkydiveLiveText("");
       } else if (t === "backgroundCancelled") {
         setPilotApproval(null);
         turnSeqRef.current += 1;
@@ -1647,10 +1758,11 @@ export function GlassPanelApp() {
 
   async function submitPrompt(rawText?: string) {
     const text = (rawText ?? input).trim();
-    if (!text || busy) return;
+    if (!text || (busy && !skydiveActive)) return;
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "36px";
-    const useScreen = !localMode && includeScreen;
+    const routeSkydiveOrLocal = localMode || skydiveActive;
+    const useScreen = !routeSkydiveOrLocal && includeScreen;
     setIncludeScreen(false);
     if (!rawText && listening) postHost({ type: "stopListen" });
 
@@ -1660,21 +1772,21 @@ export function GlassPanelApp() {
     appendMessage(userMsg);
     setBusy(true);
 
-    // Keep local turns outside the normal provider, attachment, cloud TTS and fallback paths.
-    if (localMode) {
+    // Route Local or Live Skydive turns directly through Swift's Hybrid Skydive Engine (non-blocking steer!).
+    if (routeSkydiveOrLocal) {
       const id = `pilot-${mySeq}`;
-      setThinkingStage("Menyiapkan perintah…");
+      setThinkingStage(skydiveActive ? "Skydive menjalankan…" : "Menyiapkan perintah…");
       setPilotApproval(null);
-      sendVisi({ activity: "working", thinkingBar: "Local", pill: null });
-      addTask({ id, title: "Local · Mac", source: "visi", status: "running" });
+      sendVisi({ activity: "working", thinkingBar: skydiveActive ? "Skydive" : "Local", pill: null });
+      addTask({ id, title: skydiveActive ? "Skydive · Live" : "Local · Mac", source: "visi", status: "running" });
       const result = await invokeHost<{ ok?: boolean; reply?: string; error?: string; ephemeral?: boolean }>(
         { type: "pilotStart", text }, 360_000,
       );
       if (mySeq !== turnSeqRef.current) return;
       if (result.error) postHost({ type: "cancelBrain" });
       appendMessage({
-        id: `local-${Date.now()}`, role: "assistant", localOnly: true, ephemeral: result.ephemeral !== false,
-        text: result.reply || result.error || "Tugas lokal terhenti.",
+        id: `local-${Date.now()}`, role: "assistant", localOnly: localMode, ephemeral: result.ephemeral !== false,
+        text: result.reply || result.error || "Tugas terhenti.",
       });
       updateTask(id, { status: result.ok ? "done" : "error", finishedAt: Date.now() });
       setPilotApproval(null);
@@ -2239,14 +2351,17 @@ export function GlassPanelApp() {
               </button>
             </div>
             <span className="brand-sub">
-              {settings.agentMode !== "auto"
-                ? ROLE_META[settings.agentMode].label
-                : activeRole !== "companion"
-                  ? ROLE_META[activeRole].label
-                  : pet.activity}
+              {skydiveActive
+                ? `Skydive ${skydiveMode}`
+                : settings.agentMode !== "auto"
+                  ? ROLE_META[settings.agentMode].label
+                  : activeRole !== "companion"
+                    ? ROLE_META[activeRole].label
+                    : pet.activity}
               {" · "}
               {pet.fps} fps
               {metrics ? ` · ${metrics.appRamMB}MB` : ""}
+              {" · v6.0"}
             </span>
           </div>
         </div>
@@ -2619,30 +2734,63 @@ export function GlassPanelApp() {
       {tab === "chat" && (
         <>
           <div className="chat-subbar">
-            <button type="button" className="chat-new-btn pilot-toggle" aria-pressed={localMode}
-              disabled={busy || listening} title="Local · Apple Intelligence and Mac controls"
-              onClick={() => {
-                setIncludeScreen(false);
-                setQuickModelOpen(false);
-                setLocalMode(!localMode);
-              }}>
-              <span aria-hidden="true" />Local
-            </button>
+            <div className="chat-subbar-left">
+              <button
+                type="button"
+                className={`chat-new-btn skydive-toggle ${skydiveActive ? "is-live" : ""} mode-${skydiveMode}`}
+                aria-pressed={skydiveActive}
+                title={
+                  skydiveActive
+                    ? `Skydive Live (${skydiveMode}) — klik untuk Stop (⌃⌥D)`
+                    : "Mulai Skydive Live Hands-Free (⌃⌥D)"
+                }
+                onClick={() => {
+                  setQuickModelOpen(false);
+                  toggleSkydiveLive();
+                }}
+              >
+                <Icon.Parachute />
+                <span>Skydive</span>
+                {skydiveActive && (
+                  <span
+                    className={`skydive-pill-dot ${skydiveMuted ? "is-muted" : skydiveMode === "guide" ? "is-guide" : ""}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                className="chat-new-btn pilot-toggle"
+                aria-pressed={localMode}
+                disabled={busy || listening}
+                title="Local · Apple Intelligence & MLX offline mode"
+                onClick={() => {
+                  setIncludeScreen(false);
+                  setQuickModelOpen(false);
+                  setLocalMode(!localMode);
+                }}
+              >
+                <span aria-hidden="true" />Local
+              </button>
+            </div>
             <span className="chat-subbar-meta">
-              {localMode
-                ? settings.permissionMode === "restricted"
-                  ? "Hanya baca"
-                  : pilotTier === "eco"
-                    ? "Konfirmasi ketat"
-                    : settings.permissionMode === "full"
-                      ? "Auto aman · guard destruktif"
-                      : "Konfirmasi aksi"
-                : settings.permissionMode === "full"
-                ? "Full Access"
-                : settings.permissionMode === "restricted"
-                  ? "Read Only"
-                  : "Plan First"}
-              {!localMode && ` · Voice ${formatHotkeyLabel(settings.voiceHotkey)}`}
+              {skydiveActive
+                ? `${skydiveMuted ? "Muted" : "Live"} · ${skydiveMode === "guide" ? "Guide" : skydiveMode === "ghost" ? "Ghost" : "Drive"}`
+                : localMode
+                  ? settings.permissionMode === "restricted"
+                    ? "Hanya baca"
+                    : pilotTier === "eco"
+                      ? "Konfirmasi ketat"
+                      : settings.permissionMode === "full"
+                        ? "Auto aman"
+                        : "Konfirmasi aksi"
+                  : `${
+                      settings.permissionMode === "full"
+                        ? "Full"
+                        : settings.permissionMode === "restricted"
+                          ? "Read"
+                          : "Plan"
+                    } · ${formatHotkeyLabel(settings.voiceHotkey)}`}
             </span>
             {messages.some((m) => m.role === "user") && (
               <button
@@ -2652,60 +2800,132 @@ export function GlassPanelApp() {
                 title="Clear this conversation from this Mac"
               >
                 <Icon.NewChat />
-                <span>New Chat</span>
+                <span>New</span>
               </button>
             )}
           </div>
-          {localMode && (
-            <div className="pilot-resource-bar">
-              <div className="pilot-tier-group" role="radiogroup" aria-label="Pilih resource tier Local AI">
-                {PILOT_TIERS.map((t) => (
+          {(skydiveActive || localMode) && (
+            <div className={`skydive-strip ${skydiveActive ? "is-live" : ""} mode-${skydiveMode}`}>
+              <div className="skydive-strip-row">
+                <div className="skydive-mode-group" role="radiogroup" aria-label="Skydive execution mode">
+                  {SKYDIVE_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={skydiveMode === m.id}
+                      className={`skydive-mode-btn ${skydiveMode === m.id ? "active" : ""} mode-${m.id}`}
+                      title={m.desc}
+                      onClick={() => selectSkydiveMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="skydive-mode-hint">
+                  {SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.short}
+                </span>
+              </div>
+
+              <div className="skydive-strip-row">
+                <div className="pilot-tier-group" role="radiogroup" aria-label="Pilih resource tier Local AI">
+                  {PILOT_TIERS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={pilotTier === t.id}
+                      className={`pilot-tier-btn ${pilotTier === t.id ? "active" : ""} tier-${t.id}`}
+                      disabled={busy}
+                      title={`${t.label} (${t.ram}): ${t.desc}`}
+                      onClick={() => selectPilotTier(t.id)}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="pilot-tier-meta">
                   <button
-                    key={t.id}
                     type="button"
-                    role="radio"
-                    aria-checked={pilotTier === t.id}
-                    className={`pilot-tier-btn ${pilotTier === t.id ? "active" : ""} tier-${t.id}`}
+                    className={`pilot-hud-chip ${pilotHud ? "on" : ""}`}
+                    aria-pressed={pilotHud}
                     disabled={busy}
-                    title={`${t.label} (${t.ram}): ${t.desc}`}
-                    onClick={() => selectPilotTier(t.id)}
+                    title="Tampilkan Skydive On-Screen Overlay HUD (highlight tombol, badge SoM, klik ripple, Esc×2 stop)"
+                    onClick={() => setPilotHud((v) => !v)}
                   >
-                    {t.label}
+                    HUD
                   </button>
-                ))}
+                  {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) ? (
+                    <button
+                      type="button"
+                      className="pilot-mlx-chip"
+                      disabled={mlxBusy || busy}
+                      title={mlx.running ? "Stop MLX server untuk bebaskan RAM" : "Nyalakan MLX lokal untuk otak Turbo"}
+                      onClick={() => controlMlx(mlx.running ? "stop" : "start")}
+                    >
+                      {mlxBusy ? "…" : mlx.running ? "Stop MLX" : "+ MLX"}
+                    </button>
+                  ) : (
+                    <span>
+                      {pilotTier === "turbo" && mlx.running
+                        ? "MLX Live"
+                        : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="pilot-tier-meta">
-                <button
-                  type="button"
-                  className={`pilot-hud-chip ${pilotHud ? "on" : ""}`}
-                  aria-pressed={pilotHud}
-                  disabled={busy}
-                  title="Tampilkan Skydive On-Screen Overlay HUD (highlight tombol, badge SoM, klik ripple, Esc×2 stop)"
-                  onClick={() => setPilotHud((v) => !v)}
-                >
-                  HUD
-                </button>
-                {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) ? (
-                  <button
-                    type="button"
-                    className="pilot-mlx-chip"
-                    disabled={mlxBusy || busy}
-                    title={mlx.running ? "Stop MLX server untuk bebaskan RAM" : "Nyalakan MLX lokal untuk otak Turbo"}
-                    onClick={() => controlMlx(mlx.running ? "stop" : "start")}
-                  >
-                    {mlxBusy ? "…" : mlx.running ? "Stop MLX" : "+ MLX"}
-                  </button>
-                ) : (
-                  <span>
-                    {pilotTier === "turbo" && mlx.running
-                      ? "MLX Live"
-                      : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
+
+              {skydiveActive && (
+                <div className={`skydive-live-banner ${skydiveMuted ? "is-muted" : ""}`} role="status" aria-live="polite">
+                  <span
+                    className={`skydive-live-dot ${skydiveMuted ? "is-muted" : skydiveMode === "guide" ? "is-guide" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span className="skydive-live-text" title={skydiveLiveText || undefined}>
+                    {skydiveMuted
+                      ? "🔇 Mic dijeda"
+                      : skydiveLiveText || "🎙 Always-Listening aktif — langsung bicara perintahmu…"}
                   </span>
-                )}
-              </div>
+                  <div className="skydive-live-actions">
+                    <button
+                      type="button"
+                      className={`skydive-mini-btn ${skydiveMuted ? "is-muted" : ""}`}
+                      onClick={toggleSkydiveMute}
+                      title={skydiveMuted ? "Unmute mikrofon Skydive" : "Jeda mikrofon Skydive"}
+                    >
+                      {skydiveMuted ? "Unmute" : "Mute"}
+                    </button>
+                    <button
+                      type="button"
+                      className="skydive-mini-btn is-stop"
+                      onClick={() => toggleSkydiveLive(false)}
+                      title="Stop Skydive Live (⌃⌥D)"
+                    >
+                      Stop (⌃⌥D)
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
-          {localMode && !busy && (
+          {skydiveActive && !busy && (
+            <div className="pilot-hints">
+              {SKYDIVE_EXAMPLES.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  className="chat-new-btn"
+                  onClick={() => {
+                    setInput(example);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {example}
+                </button>
+              ))}
+            </div>
+          )}
+          {!skydiveActive && localMode && !busy && (
             <div className="pilot-hints">
               {["Ringkas layar", "Buka Finder lalu baca layar", "skydive: cari pengaturan"].map((example) => (
                 <button key={example} type="button" className="chat-new-btn"
@@ -2903,7 +3123,7 @@ export function GlassPanelApp() {
                   if (inputRef.current) inputRef.current.style.height = "36px";
                 }
               }}
-              placeholder={listening ? "Speak freely — won't cut off..." : localMode ? "Buka, klik, ketik, atau baca layar…" : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
+              placeholder={listening ? "Speak freely — won't cut off..." : skydiveActive ? "Skydive Live: bicara langsung atau ketik perintah/koreksi…" : localMode ? "Buka, klik, ketik, atau baca layar…" : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
             />
             {busy ? (
               <button
@@ -2983,10 +3203,42 @@ export function GlassPanelApp() {
               <>
                 {renderAccordion(
                   "ai.localPilot",
-                  "Local Agent Resources",
-                  `${localMode ? "ON" : "OFF"} · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}`,
-                  localMode,
+                  "Skydive & Local Resources",
+                  `${skydiveActive ? `Live · ${skydiveMode}` : localMode ? "Local ON" : "Standby"} · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}`,
+                  localMode || skydiveActive,
                   <>
+                    <div className="skydive-studio-box">
+                      <div className="well-head">
+                        <span className="well-title">Skydive Mode</span>
+                        <span className="well-meta">{SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.short}</span>
+                      </div>
+                      <div className="skydive-mode-group is-full" role="radiogroup" aria-label="Skydive execution mode">
+                        {SKYDIVE_MODES.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={skydiveMode === m.id}
+                            className={`skydive-mode-btn ${skydiveMode === m.id ? "active" : ""} mode-${m.id}`}
+                            title={m.desc}
+                            onClick={() => selectSkydiveMode(m.id)}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="well-meta">{SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.desc}</span>
+                      <button
+                        type="button"
+                        className={`gpill sm ${skydiveActive ? "recording" : "emerald"}`}
+                        style={{ width: "100%", height: 33 }}
+                        onClick={() => toggleSkydiveLive()}
+                      >
+                        <Icon.Parachute />
+                        <span>{skydiveActive ? `Stop Skydive Live (${skydiveMode}) · ⌃⌥D` : "Skydive Live (⌃⌥D)"}</span>
+                      </button>
+                    </div>
+                    <div className="acc-divider" />
                     <div className="pilot-studio-cards" role="radiogroup" aria-label="Local AI resource profile">
                       {PILOT_TIERS.map((t) => (
                         <button

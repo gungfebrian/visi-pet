@@ -50,8 +50,9 @@ export function saveAvatar(cmd: Record<string, unknown>, live: Pick<Avatar, "hea
 export type Tab = "chat" | "focus" | "tasks" | "studio";
 export type StudioSub = "ai" | "voice" | "visi" | "system";
 export type PilotTier = "eco" | "balanced" | "turbo";
+export type SkydiveMode = "drive" | "guide" | "ghost";
 
-export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; pilotTier: PilotTier; pilotHud: boolean } {
+export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; pilotTier: PilotTier; pilotHud: boolean; skydiveMode: SkydiveMode } {
   const s = read(PANEL);
   return {
     tab: ["chat", "focus", "tasks", "studio"].includes(s?.tab) ? s.tab : "chat",
@@ -59,11 +60,19 @@ export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; p
     local: s?.local === true,
     pilotTier: s?.pilotTier === "eco" || s?.pilotTier === "turbo" ? s.pilotTier : "balanced",
     pilotHud: s?.pilotHud !== false,
+    skydiveMode: s?.skydiveMode === "guide" || s?.skydiveMode === "ghost" ? s.skydiveMode : "drive",
   };
 }
 
-export function savePanel(tab: Tab, studioSub: StudioSub, local: boolean, pilotTier: PilotTier = "balanced", pilotHud = true) {
-  return write(PANEL, { tab, studioSub, local, pilotTier, pilotHud });
+export function savePanel(
+  tab: Tab,
+  studioSub: StudioSub,
+  local: boolean,
+  pilotTier: PilotTier = "balanced",
+  pilotHud = true,
+  skydiveMode: SkydiveMode = "drive",
+) {
+  return write(PANEL, { tab, studioSub, local, pilotTier, pilotHud, skydiveMode });
 }
 
 // Text only. Never rehydrate approvals, screen attachments, pending actions or jobs.
