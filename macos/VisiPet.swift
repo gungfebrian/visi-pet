@@ -1357,12 +1357,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard senderWebView === glassWebView else { return }
             let enabled = body["enabled"] as? Bool == true
             let nextTier = PilotTier(rawOrDefault: body["tier"] as? String)
+            let hud = body["hud"] as? Bool
             if enabled != localMode {
                 pilot.cancel()
                 voiceEngine.cancelListening()
                 localMode = enabled
             }
-            pilot.configure(tier: nextTier, localEnabled: localMode)
+            pilot.configure(tier: nextTier, localEnabled: localMode, hud: hud)
             // When downgrading to Eco while in Local mode, release idle MLX server if requested
             if localMode && nextTier == .eco && body["releaseMlx"] as? Bool == true {
                 CliBridge.stopMlxServer { _ in }

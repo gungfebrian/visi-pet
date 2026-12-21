@@ -19,7 +19,7 @@ if [[ "${1:-}" != "--preview" && -d "$ROOT/VisiPet.app" ]]; then
   rm -rf "$ROOT/VisiPet.app"
 fi
 
-echo "1/4 Building VisiPet v4.5.0 web bundle..."
+echo "1/4 Building VisiPet v5.0.0 web bundle..."
 cd "$ROOT"
 "$ROOT/node_modules/.bin/tsc" --noEmit
 "$ROOT/node_modules/.bin/vite" build --config vite.pet.config.ts
@@ -44,6 +44,7 @@ swiftc -O \
   "$ROOT/macos/SystemMetricsBridge.swift" \
   "$ROOT/macos/CalendarEngine.swift" \
   "$ROOT/macos/AgentControlEngine.swift" \
+  "$ROOT/macos/SkydiveOverlay.swift" \
   "$ROOT/macos/LocalPilot.swift" \
   "$ROOT/macos/StudyEngine.swift" \
   "$ROOT/macos/VoiceCommandRouter.swift" \
