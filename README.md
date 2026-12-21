@@ -1,14 +1,14 @@
-# VisiPet `v4.5.0` — Native macOS Liquid Glass AI Companion & Personal Agent
+# VisiPet `v5.0.0` — Native macOS Liquid Glass AI Companion & Local Skydive Agent
 
-A native macOS floating 3D AI companion and autonomous desktop agent built for **Apple Silicon**, combining [`visi-react`](https://github.com/joshkim456/visi) WebGL expressions, genuine macOS `NSGlassEffectView` Liquid Glass, multi-provider AI failover, offline M5 voice cloning & speech recognition, and a distraction-free 2-mode Timer HUD.
+A native macOS floating 3D AI companion and autonomous desktop agent built for **Apple Silicon**, combining [`visi-react`](https://github.com/joshkim456/visi) WebGL expressions, genuine macOS `NSGlassEffectView` Liquid Glass, a **Hybrid 2-Speed Local Skydive Engine** with live on-screen HUD overlays, multi-provider AI failover, offline M5 voice cloning & speech recognition, and a distraction-free 2-mode Timer HUD.
 
-> **Current Version:** `v4.5.0` (`CFBundleVersion 450`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
+> **Current Version:** `v5.0.0` (`CFBundleVersion 500`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ---
 
-## Local mode & Flexible Resource Tiers (`v4.5.0`)
+## Local Skydive Engine & Flexible Resource Tiers (`v5.0.0`)
 
-Open **Chat → Local** (or **Studio → AI → Local Agent Resources**). Pick your resource tier anytime to downgrade for battery/RAM or upgrade for Skydive-style speed:
+Open **Chat → Local** (or **Studio → AI → Local Agent Resources**). Toggle the click-through **HUD** overlay (`Esc ×2` or mouse jolt to emergency-stop), run fast direct chains (`buka`, `klik`, `ketik`, `gulir`, `tekan cmd+f`), or run autonomous goals with `skydive: <tujuan>`. Pick your resource tier anytime to downgrade for battery/RAM or upgrade for M5 speed:
 
 | Tier | Resource Footprint | Engine & Screen Reading | Speed & Autonomy |
 | --- | --- | --- | --- |

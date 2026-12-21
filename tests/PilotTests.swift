@@ -18,6 +18,15 @@ struct PilotTests {
         precondition((try? PilotStep.parse(Array(repeating: "klik Search", count: 5).joined(separator: " lalu "), maxSteps: PilotTier.eco.maxSteps)) == nil)
         let scrollSteps = try PilotStep.parse("gulir bawah lalu scroll up")
         precondition(scrollSteps == [.scroll("down"), .scroll("up")])
+        // Shortcuts, destructive shortcuts, and Skydive Auto goal parsing + JSON planner parser
+        let keySteps = try PilotStep.parse("tekan cmd+f lalu ketik halo lalu tekan enter")
+        precondition(keySteps == [.key("cmd+f"), .type("halo"), .key("enter")])
+        precondition(PilotStep.isDestructive("cmd+q") && PilotStep.isDestructive("cmd+w"))
+        precondition(!PilotStep.shouldAutoRun(label: "cmd+q", request: "cmd+q", role: "Shortcut", tier: .turbo, permissionMode: "full"))
+        let autoGoal = try PilotStep.parse("skydive: cari pengaturan bluetooth")
+        precondition(autoGoal == [.goal("cari pengaturan bluetooth")])
+        let plan = PlannedAction.parseJSON("```json\n{\"action\":\"click\",\"index\":3,\"text\":null,\"reason\":\"Klik Search\"}\n```")
+        precondition(plan == PlannedAction(action: "click", index: 3, text: nil, reason: "Klik Search"))
         // Resource tier defaults & destructive action guard
         precondition(PilotTier(rawOrDefault: "eco") == .eco && !PilotTier.eco.ocrClickFallback && !PilotTier.eco.allowFullAuto)
         precondition(PilotTier(rawOrDefault: "turbo") == .turbo && PilotTier.turbo.preferMlx && PilotTier.turbo.mouseJoltAbort)

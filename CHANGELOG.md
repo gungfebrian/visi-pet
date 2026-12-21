@@ -4,6 +4,13 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v5.0.0` — 2026-12-22
+### Added
+- **Local Skydive Engine (Hybrid 2-Speed + Live On-Screen HUD):**
+  - Added [SkydiveOverlay.swift](./macos/SkydiveOverlay.swift): 100% click-through transparent `NSPanel` overlay that highlights targeted AX/OCR bounding boxes, flashes Set-of-Mark (`[1]..[N]`) indices, renders click ripples, displays a top-center live status pill, and arms global **Esc ×2** emergency abort (0% CPU when idle).
+  - Upgraded [LocalPilot.swift](./macos/LocalPilot.swift) with **AX Geometry + Set-of-Mark Vision OCR Fusion**, `CGEvent` click fallback for web/Electron/canvas elements, safe keyboard shortcuts (`tekan cmd+f`, `enter`, `tab`, `cmd+l`, blocking destructive `cmd+q`/`cmd+w`), and **System-2 Autonomous Goal Loop** (`skydive: <goal>` / `auto: <goal>`).
+  - Added persistent **Skydive HUD** toggle (`HUD` chip in Chat Local bar and `Studio → AI → Local Agent Resources`).
+
 ## `v4.5.0` — 2026-12-21
 ### Added
 - **Flexible Local Resource Tiers (`Eco` / `Balanced` / `Turbo`):** Accessible segmented picker in Chat (when Local is active) and detailed profile cards in `Studio → AI → Local Agent Resources` so you can scale resources down (`Eco`: ~0 MB extra RAM, 160 AX nodes, strict approvals, releases prewarmed sessions & idle MLX) or up (`Balanced`: prewarmed Apple Intelligence + fast Vision OCR click fallback; `Turbo`: MLX local brain priority + accurate Vision OCR coordinate clicking + up to 10 steps + Skydive-style mouse-jolt abort).
