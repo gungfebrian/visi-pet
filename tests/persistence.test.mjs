@@ -30,13 +30,13 @@ test("bad data falls back without applying arbitrary fields", () => {
   data.set("visipet_chat_v1", "{");
   assert.deepEqual(loadChat(), []);
   savePanel("studio", "visi", true);
-  assert.deepEqual(loadPanel(), { tab: "studio", studioSub: "visi", local: true, pilotTier: "balanced", pilotHud: true });
-  savePanel("chat", "ai", true, "turbo", false);
-  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "turbo", pilotHud: false });
-  savePanel("chat", "ai", true, "eco", true);
-  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "eco", pilotHud: true });
-  data.set("visipet_panel_v1", '{"tab":"chat","studioSub":"ai","local":true,"pilotTier":"invalid"}');
-  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "balanced", pilotHud: true });
+  assert.deepEqual(loadPanel(), { tab: "studio", studioSub: "visi", local: true, pilotTier: "balanced", pilotHud: true, skydiveMode: "drive" });
+  savePanel("chat", "ai", true, "turbo", false, "guide");
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "turbo", pilotHud: false, skydiveMode: "guide" });
+  savePanel("chat", "ai", true, "eco", true, "ghost");
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "eco", pilotHud: true, skydiveMode: "ghost" });
+  data.set("visipet_panel_v1", '{"tab":"chat","studioSub":"ai","local":true,"pilotTier":"invalid","skydiveMode":"bogus"}');
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "balanced", pilotHud: true, skydiveMode: "drive" });
 });
 
 test("bounded text history excludes approvals and screen content; New Chat clears it", () => {

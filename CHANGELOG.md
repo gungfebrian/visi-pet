@@ -4,6 +4,14 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v6.0.0` — 2026-12-22
+### Added
+- **Real-Time Hybrid Skydive Engine (`Antigravity Warm Cortex + M5 Spinal Reflexes` — Zero API Key Required):**
+  - **Always-Here `[🪂 Skydive]` Live Toggle (`⌃⌥D`):** Floating Liquid Glass pill on Visi's upper-right shoulder ([PetStage.tsx](./src/pet/PetStage.tsx) + geometric hit-zone in [WindowBehavior.swift](./macos/WindowBehavior.swift)), always-visible `[Skydive]` toggle in Chat & Menu Bar, and 2-panel Notch-safe HUD ([SkydiveOverlay.swift](./macos/SkydiveOverlay.swift)) with a clickable non-activating Top Control Bar (`Drive · Guide · Ghost`, live streaming caption, `🎙` Mute, `■ Stop`, `Esc ×2` hard kill).
+  - **Continuous Always-Listening Duplex Voice ([AudioVoiceEngine.swift](./macos/AudioVoiceEngine.swift)):** Hands-free continuous speech loop with AirPods-safe software echo gating, `180 ms` loud-speech barge-in, adaptive semantic End-of-Turn (`430 ms` imperatives / `650 ms` commands / `1,050 ms` trailing conjunctions replacing `3.2 s` silence wait), `250 ms` speculative app pre-focus, `15-second` `16 kHz` PCM rolling ring buffer replaying into cached `Qwen3-ASR-0.6B-4bit` / `Whisper-Turbo-Q4`, and `10-minute` idle auto-sleep.
+  - **Persistent Zero-Leak `SCStream` & Adaptive Pixel-Diff Gate ([SCStreamBuffer.swift](./macos/SCStreamBuffer.swift)):** Session-scoped `2 FPS ↔ 15 FPS` capture (`0%` CPU & torn down when OFF), `<0.1 ms` `160×90` luma L1 pixel-diff UI settle gate (`cua-speedrun` / `AOI`).
+  - **4-Plane Hybrid Action-Chunk Cortex ([LocalPilot.swift](./macos/LocalPilot.swift)):** Plane-0 `<25 ms` fuzzy browser+site router (`"buka youtube di safaari"`), instant Set-of-Mark voice numbers (`"tampilkan angka"` → `"klik 7"`), Plane-1 pre-warmed `Antigravity` (`gemini-helium-low`) + optional `Gemini Flash` batched **Multi-Action Chunks** (`1–4` steps), Plane-2 `.safetensors`-verified MLX, Plane-3 Apple 3B floor, `Guide` (passive `CGEventTap` user-click auto-advance) / `Drive` / `Ghost AX` modes, `doubleClick` / `rightClick` / `hover` / `drag` / `CGEvent` Unicode typing fallback, `DuplexGUI` `taskEpoch` mid-task preemption (`steer`), and Visual Prompt Injection sanitization.
+
 ## `v5.0.0` — 2026-12-22
 ### Added
 - **Local Skydive Engine (Hybrid 2-Speed + Live On-Screen HUD):**
