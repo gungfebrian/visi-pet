@@ -12,6 +12,21 @@ struct PilotTests {
         precondition((try? PilotStep.parse("buka Finder lalu klik")) == nil)
         precondition((try? PilotStep.parse("buka https://example.com")) == nil)
         precondition((try? PilotStep.parse(Array(repeating: "klik Search", count: 7).joined(separator: " lalu "))) == nil)
+        // Tier-scaled step limits & scroll parsing
+        let turboSteps = try PilotStep.parse(Array(repeating: "klik Search", count: 10).joined(separator: " lalu "), maxSteps: PilotTier.turbo.maxSteps)
+        precondition(turboSteps.count == 10)
+        precondition((try? PilotStep.parse(Array(repeating: "klik Search", count: 5).joined(separator: " lalu "), maxSteps: PilotTier.eco.maxSteps)) == nil)
+        let scrollSteps = try PilotStep.parse("gulir bawah lalu scroll up")
+        precondition(scrollSteps == [.scroll("down"), .scroll("up")])
+        // Resource tier defaults & destructive action guard
+        precondition(PilotTier(rawOrDefault: "eco") == .eco && !PilotTier.eco.ocrClickFallback && !PilotTier.eco.allowFullAuto)
+        precondition(PilotTier(rawOrDefault: "turbo") == .turbo && PilotTier.turbo.preferMlx && PilotTier.turbo.mouseJoltAbort)
+        precondition(PilotTier(rawOrDefault: "unknown") == .balanced)
+        precondition(PilotStep.shouldAutoRun(label: "Settings", request: "Settings", role: "AXButton", tier: .balanced, permissionMode: "full"))
+        precondition(!PilotStep.shouldAutoRun(label: "Settings", request: "Settings", role: "AXButton", tier: .eco, permissionMode: "full"))
+        precondition(!PilotStep.shouldAutoRun(label: "Settings", request: "Settings", role: "AXButton", tier: .turbo, permissionMode: "ask"))
+        precondition(!PilotStep.shouldAutoRun(label: "Delete", request: "Delete", role: "AXButton", tier: .turbo, permissionMode: "full"))
+        precondition(!PilotStep.shouldAutoRun(label: "Kirim", request: "Kirim", role: "AXButton", tier: .turbo, permissionMode: "full"))
         precondition(PilotStep.automatic(label: "Back", request: "back", role: "AXButton"))
         for label in ["Send", "Kirim", "Delete", "Beli", "Share", "Back and pay", "Install"] {
             precondition(!PilotStep.automatic(label: label, request: label, role: "AXButton"))
