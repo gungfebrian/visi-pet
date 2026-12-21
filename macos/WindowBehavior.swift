@@ -426,7 +426,9 @@ final class WindowBehaviorEngine {
         } else {
             inTimerBar = abs(mouse.x - bodyCenter.x) <= 92 && mouse.y >= frame.minY && mouse.y <= frame.minY + 62
         }
-        let isHovering = inBody || inTopBar || inTimerBar
+        let skydivePillCenter = NSPoint(x: frame.maxX - 16, y: frame.maxY - 46)
+        let inSkydivePill = hypot(mouse.x - skydivePillCenter.x, mouse.y - skydivePillCenter.y) <= 20
+        let isHovering = inBody || inTopBar || inTimerBar || inSkydivePill
         if isHovering != lastHovered {
             lastHovered = isHovering
             onHoverChanged?(isHovering)

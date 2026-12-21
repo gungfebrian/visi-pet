@@ -19,6 +19,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     var onVoiceStatus: ((_ state: String, _ detail: String?) -> Void)?
     var onSttEvent: (([String: Any]) -> Void)?
 
+    // Continuous Always-Listening Skydive Duplex callbacks & atomic state
+    var onSkydivePartial: ((String) -> Void)?
+    var onSkydiveTurn: ((String) -> Void)?
+    var onSkydiveBargeIn: (() -> Void)?
+    var onSkydiveAutoSleep: (() -> Void)?
+
     // Dedicated playback-only engine (+ guaranteed AVAudioPlayer fallback if HAL route changes)
     private let playEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -31,6 +37,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var stateLock = os_unfair_lock_s()
     private var _activeSpeakToken: UUID?
     private var _isSpeakingFlag = false
+    private var _isSkydiveContinuous = false
+    private var _isSkydiveMicMuted = false
+    private var _ttsEndedAt: Date = .distantPast
     private var activeSpeakToken: UUID? {
         get {
             os_unfair_lock_lock(&stateLock)
@@ -54,6 +63,51 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             _isSpeakingFlag = newValue
             os_unfair_lock_unlock(&stateLock)
         }
+    }
+    private(set) var isSkydiveContinuous: Bool {
+        get {
+            os_unfair_lock_lock(&stateLock)
+            defer { os_unfair_lock_unlock(&stateLock) }
+            return _isSkydiveContinuous
+        }
+        set {
+            os_unfair_lock_lock(&stateLock)
+            _isSkydiveContinuous = newValue
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
+    private(set) var isSkydiveMicMuted: Bool {
+        get {
+            os_unfair_lock_lock(&stateLock)
+            defer { os_unfair_lock_unlock(&stateLock) }
+            return _isSkydiveMicMuted
+        }
+        set {
+            os_unfair_lock_lock(&stateLock)
+            _isSkydiveMicMuted = newValue
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
+    private var ttsEndedAt: Date {
+        get {
+            os_unfair_lock_lock(&stateLock)
+            defer { os_unfair_lock_unlock(&stateLock) }
+            return _ttsEndedAt
+        }
+        set {
+            os_unfair_lock_lock(&stateLock)
+            _ttsEndedAt = newValue
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
+
+    private func isSpeakingOrInPostTtsTail() -> Bool {
+        os_unfair_lock_lock(&stateLock)
+        let speaking = _isSpeakingFlag || _activeSpeakToken != nil
+        let ended = _ttsEndedAt
+        os_unfair_lock_unlock(&stateLock)
+        if speaking { return true }
+        return Date().timeIntervalSince(ended) < 0.22
     }
 
     private var rmsLock = os_unfair_lock_s()
@@ -102,6 +156,34 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private var qwenDetectedSpeech = false
     private var configObserver: NSObjectProtocol?
 
+    // Continuous Always-Listening Skydive Duplex state (AirPods-safe software echo gating + 15s 16kHz ring buffer)
+    private static let skydiveRingCapacity = 15 * 16000 // 240,000 Int16 samples = 480 KB
+    private var skydiveRingLock = os_unfair_lock_s()
+    private var skydiveRingBuf: [Int16] = []
+    private var skydiveRingTotalSamples: Int64 = 0
+    private var skydiveLocale: String = "id-ID"
+    private var skydivePreferredEngine: String = "apple"
+    private var skydiveSessionGeneration: UInt64 = 0
+    private var skydiveAutoSleepTimer: Timer?
+    private var skydiveHousekeepingTimer: Timer?
+    private var skydiveVadFallbackTimer: Timer?
+    private var skydivePartialThrottleTimer: Timer?
+    private var skydiveAppleRetryTimer: Timer?
+    private var skydiveMicRecoveryTimer: Timer?
+    private var micConfigObserver: NSObjectProtocol?
+    private var recognitionTaskStartedAt: Date = .distantPast
+    private var lastMicSpeechAt: Date = .distantPast
+    private var bargeInLoudTicks: Int = 0
+    private var skydiveVadSpeechActive: Bool = false
+    private var skydiveSpeechStartAt: Date?
+    private var skydiveVoicedTicks: Int = 0
+    private var skydiveUtteranceStartSampleIndex: Int64?
+    private var skydiveAsrSawTextThisUtterance: Bool = false
+    private var skydiveConsecutiveAppleErrors: Int = 0
+    private var lastSkydivePartialAt: Date = .distantPast
+    private var lastEmittedSkydivePartial: String = ""
+    private var pendingSkydivePartial: String?
+
     /// Single source of truth for Swift hotkeys & UI: true while starting, listening, or flushing final words.
     var isListeningActive: Bool { isListening || isStartingListen || isFinalizingListen || pendingLocalTranscript != nil }
 
@@ -129,12 +211,18 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func powerDownForVoiceOff() {
-        DispatchQueue.main.async { [weak self] in
+        let work = { [weak self] in
             guard let self = self else { return }
+            self.teardownSkydiveContinuous(emitAutoSleep: false)
             self.idleEngineTimer?.invalidate()
             self.idleEngineTimer = nil
             self.stopSpeaking()
             self.resetPlayEngineGraph()
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
         }
         shutdownLocalWorker()
     }
@@ -153,9 +241,38 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     deinit {
         if let obs = configObserver { NotificationCenter.default.removeObserver(obs) }
-        stopSpeaking()
-        stopListening()
-        shutdownLocalWorker()
+        if let obs = micConfigObserver { NotificationCenter.default.removeObserver(obs) }
+        skydiveAutoSleepTimer?.invalidate()
+        skydiveHousekeepingTimer?.invalidate()
+        skydiveVadFallbackTimer?.invalidate()
+        skydivePartialThrottleTimer?.invalidate()
+        skydiveAppleRetryTimer?.invalidate()
+        skydiveMicRecoveryTimer?.invalidate()
+        sttSilenceTimer?.invalidate()
+        sttFlushTimer?.invalidate()
+        recordingDeadline?.invalidate()
+        rmsTimer?.invalidate()
+        idleEngineTimer?.invalidate()
+        os_unfair_lock_lock(&skydiveRingLock)
+        skydiveRingBuf.removeAll(keepingCapacity: false)
+        skydiveRingTotalSamples = 0
+        os_unfair_lock_unlock(&skydiveRingLock)
+        isSkydiveContinuous = false
+        isSkydiveMicMuted = false
+        activeSpeakToken = nil
+        isSpeakingFlag = false
+        fallbackPlayer?.stop()
+        fallbackPlayer = nil
+        playerNode.stop()
+        if let tmp = activeTempFile {
+            try? FileManager.default.removeItem(at: tmp)
+            activeTempFile = nil
+        }
+        stopActiveRecognitionResources()
+        teardownMicEngine()
+        workerStdout?.readabilityHandler = nil
+        try? workerStdin?.close()
+        if let p = workerProcess, p.isRunning { p.terminate() }
     }
 
     private static var hfHubDir: String { NSHomeDirectory() + "/.cache/huggingface/hub" }
@@ -287,6 +404,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func stopSpeaking() {
+        stopSpeakingInternal(isBargeIn: false, startingNextSpeak: false)
+    }
+
+    private func stopSpeakingInternal(isBargeIn: Bool, startingNextSpeak: Bool) {
         activeSpeakToken = nil
         fallbackToken = nil
         fallbackPlayer?.stop()
@@ -296,12 +417,26 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             try? FileManager.default.removeItem(at: tmp)
             activeTempFile = nil
         }
-        if isSpeakingFlag {
+        let wasSpeaking = isSpeakingFlag
+        if wasSpeaking {
             isSpeakingFlag = false
+            if isSkydiveContinuous {
+                if isBargeIn {
+                    ttsEndedAt = .distantPast
+                } else if !startingNextSpeak {
+                    ttsEndedAt = Date()
+                }
+            }
             stopRmsPump()
             DispatchQueue.main.async { [weak self] in
-                self?.onSpeechState?(false)
+                guard let self = self else { return }
+                self.onSpeechState?(false)
+                if !isBargeIn && !startingNextSpeak && self.isSkydiveContinuous && !self.isCurrentlySpeaking {
+                    self.handleSkydiveTtsEndedNaturally(preserveEndTimestamp: true)
+                }
             }
+        } else if isBargeIn {
+            ttsEndedAt = .distantPast
         }
         DispatchQueue.main.async { [weak self] in
             self?.onVoiceStatus?("idle", nil)
@@ -724,6 +859,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             isSpeakingFlag = false
             stopRmsPump()
             onSpeechState?(false)
+            if isSkydiveContinuous {
+                handleSkydiveTtsEndedNaturally(preserveEndTimestamp: false)
+            }
         }
         onVoiceStatus?("idle", nil)
         // Zero-Waste Audio: tear down CoreAudio output IOProc & bus-0 tap 2.5s after silence -> 0 Hz idle CPU!
@@ -738,8 +876,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     func speakApple(text: String, voiceName: String?, rateWpm: Int?, fx: String = "none", volume: Float? = nil, language: String = "id") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if isListening { stopListening() }
-        stopSpeaking()
+        if isListening && !isSkydiveContinuous { stopListening() }
+        stopSpeakingInternal(isBargeIn: false, startingNextSpeak: true)
 
         let token = UUID()
         activeSpeakToken = token
@@ -928,8 +1066,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     func speakLocalNeural(engineName: String, text: String, language: String, instruct: String, fx: String = "none", refAudio: String = "", refText: String = "", refLang: String = "", volume: Float? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if isListening { stopListening() }
-        stopSpeaking()
+        if isListening && !isSkydiveContinuous { stopListening() }
+        stopSpeakingInternal(isBargeIn: false, startingNextSpeak: true)
 
         let token = UUID()
         activeSpeakToken = token
@@ -1023,8 +1161,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             speakApple(text: text, voiceName: "Damayanti", rateWpm: nil, fx: fx, volume: volume)
             return
         }
-        if isListening { stopListening() }
-        stopSpeaking()
+        if isListening && !isSkydiveContinuous { stopListening() }
+        stopSpeakingInternal(isBargeIn: false, startingNextSpeak: true)
 
         let token = UUID()
         activeSpeakToken = token
@@ -1067,6 +1205,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - Dedicated STT Input (Apple 0 MB · Qwen3-ASR 0.6B Auto ID+EN · Whisper Large-v3-Turbo Q4!)
     func startListening(locale: String, sttEngine: String = "apple", localOnly: Bool = false) {
+        if isSkydiveContinuous {
+            if isSkydiveMicMuted {
+                setSkydiveMicMuted(false)
+            } else if !sttAccumulatedText.isEmpty || !lastSttTranscript.isEmpty {
+                commitSkydiveTurn()
+            }
+            return
+        }
         if isSpeakingFlag { stopSpeaking() }
         // Pressing voice again while already listening MUST send the captured speech, NEVER retry/restart!
         if isListeningActive {
@@ -1654,33 +1800,137 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         return req
     }
 
+    private func isCurrentRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) -> Bool {
+        os_unfair_lock_lock(&sttRequestLock)
+        let current = (recognitionRequest === request)
+        os_unfair_lock_unlock(&sttRequestLock)
+        return current
+    }
+
     private func rotateRecognitionTaskWhileListening() {
         guard isListening, !sttSubmitted, let recognizer = speechRecognizer else { return }
-        recognitionTask?.cancel()
-        recognitionTask = nil
+        skydiveAppleRetryTimer?.invalidate()
+        skydiveAppleRetryTimer = nil
         let nextReq = makeRecognitionRequest(for: recognizer)
         os_unfair_lock_lock(&sttRequestLock)
         let oldReq = recognitionRequest
         recognitionRequest = nextReq
         os_unfair_lock_unlock(&sttRequestLock)
+        let oldTask = recognitionTask
+        recognitionTask = nil
         oldReq?.endAudio()
+        oldTask?.cancel()
         startRecognitionTask(recognizer: recognizer, request: nextReq)
     }
 
     private func startRecognitionTask(recognizer: SFSpeechRecognizer, request: SFSpeechAudioBufferRecognitionRequest) {
+        recognitionTaskStartedAt = Date()
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self = self else { return }
             // Ignore stale callbacks from a rotated-out request
-            os_unfair_lock_lock(&self.sttRequestLock)
-            let isCurrent = (self.recognitionRequest === request)
-            os_unfair_lock_unlock(&self.sttRequestLock)
-            guard isCurrent else { return }
+            guard self.isCurrentRecognitionRequest(request) else { return }
+
+            if self.isSkydiveContinuous {
+                if let result = result {
+                    let segment = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let firstTs = result.bestTranscription.segments.first?.timestamp
+                    let isFinal = result.isFinal
+                    DispatchQueue.main.async {
+                        guard self.isSkydiveContinuous,
+                              self.isListening,
+                              !self.isSkydiveMicMuted,
+                              !self.sttSubmitted,
+                              self.isCurrentRecognitionRequest(request) else { return }
+
+                        // AirPods-safe software echo gating: never transcribe speaker output or 220ms post-TTS reverb!
+                        if self.isSpeakingOrInPostTtsTail() {
+                            if isFinal {
+                                self.rotateRecognitionTaskWhileListening()
+                            }
+                            return
+                        }
+
+                        self.skydiveConsecutiveAppleErrors = 0
+
+                        if !segment.isEmpty {
+                            let combined = self.absorbIncomingSegment(segment, firstSegTs: firstTs)
+                            self.skydiveAsrSawTextThisUtterance = true
+                            self.lastVoiceActivityAt = Date()
+                            self.lastWordReceivedAt = Date()
+                            self.resetSkydiveAutoSleepTimer()
+                            self.emitSkydivePartialThrottled(combined)
+                            let eotDelay = Self.computeSkydiveEotDelay(for: combined)
+                            self.scheduleSkydiveEotTimer(seconds: eotDelay)
+                        }
+
+                        if isFinal {
+                            if !self.lastSttTranscript.isEmpty {
+                                self.sttAccumulatedText = Self.appendWithoutWordOverlap(base: self.sttAccumulatedText, addition: self.lastSttTranscript)
+                                self.lastSttTranscript = ""
+                                self.lastUtteranceStartTs = nil
+                            }
+                            let pending = self.sttAccumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if pending.count >= 2 {
+                                if Date().timeIntervalSince(self.lastMicSpeechAt) >= 0.30 {
+                                    self.commitSkydiveTurn()
+                                } else {
+                                    self.rotateRecognitionTaskWhileListening()
+                                    let eotDelay = Self.computeSkydiveEotDelay(for: pending)
+                                    self.scheduleSkydiveEotTimer(seconds: eotDelay)
+                                }
+                            } else {
+                                self.rotateRecognitionTaskWhileListening()
+                            }
+                        }
+                    }
+                }
+                if let error = error {
+                    let code = (error as NSError).code
+                    DispatchQueue.main.async {
+                        guard self.isSkydiveContinuous,
+                              self.isListening,
+                              !self.isSkydiveMicMuted,
+                              !self.sttSubmitted,
+                              self.isCurrentRecognitionRequest(request) else { return }
+
+                        if self.isSpeakingOrInPostTtsTail() {
+                            self.scheduleSkydiveAppleRetry(delay: 0.30)
+                            return
+                        }
+
+                        let pending = Self.appendWithoutWordOverlap(base: self.sttAccumulatedText, addition: self.lastSttTranscript)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if pending.count >= 2 {
+                            self.commitSkydiveTurn()
+                            return
+                        }
+
+                        // Apple produced empty text & errored: if VAD already caught >= 0.45s speech and user paused, slice ring buffer for MLX!
+                        if self.skydiveVadSpeechActive && Date().timeIntervalSince(self.lastMicSpeechAt) >= 0.35 {
+                            self.triggerSkydiveVadMlxFallbackIfEligible(forceImmediate: true)
+                        }
+
+                        // Benign idle/cancel codes rotate swiftly; offline/network errors back off cleanly while ring-buffer MLX stays live!
+                        if code == 216 || code == 1110 {
+                            self.skydiveConsecutiveAppleErrors = 0
+                            self.scheduleSkydiveAppleRetry(delay: 0.15)
+                        } else {
+                            self.skydiveConsecutiveAppleErrors += 1
+                            let backoff = min(15.0, 0.5 * pow(2.0, Double(min(self.skydiveConsecutiveAppleErrors - 1, 5))))
+                            self.scheduleSkydiveAppleRetry(delay: backoff)
+                        }
+                    }
+                }
+                return
+            }
+
             if let result = result {
                 let segment = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 let firstTs = result.bestTranscription.segments.first?.timestamp
                 let isFinal = result.isFinal
                 DispatchQueue.main.async {
                     guard (self.isListening || self.isFinalizingListen), !self.sttSubmitted else { return }
+                    guard self.isCurrentRecognitionRequest(request) else { return }
                     if !segment.isEmpty {
                         let combined = self.absorbIncomingSegment(segment, firstSegTs: firstTs)
                         if self.isFinalizingListen {
@@ -1720,6 +1970,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 let code = (error as NSError).code
                 DispatchQueue.main.async {
                     guard (self.isListening || self.isFinalizingListen), !self.sttSubmitted else { return }
+                    guard self.isCurrentRecognitionRequest(request) else { return }
                     if self.isFinalizingListen {
                         self.commitFinalizedTranscript(cancelled: false)
                         return
@@ -1741,6 +1992,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     private func startRecordingDeadline() {
         recordingDeadline?.invalidate()
+        guard !isSkydiveContinuous else {
+            recordingDeadline = nil
+            return
+        }
         recordingDeadline = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
             self?.stopListening()
         }
@@ -1749,6 +2004,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private func teardownMicEngine() {
         recordingDeadline?.invalidate()
         recordingDeadline = nil
+        if let obs = micConfigObserver {
+            NotificationCenter.default.removeObserver(obs)
+            micConfigObserver = nil
+        }
         if let eng = micEngine {
             eng.inputNode.removeTap(onBus: 0)
             eng.stop()
@@ -1822,6 +2081,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func stopListening() {
+        if isSkydiveContinuous {
+            if !sttAccumulatedText.isEmpty || !lastSttTranscript.isEmpty {
+                commitSkydiveTurn()
+            }
+            return
+        }
         if isFinalizingListen { return }
         if isStartingListen && !isListening {
             cancelListening()
@@ -1833,6 +2098,13 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     // Discards partial transcript without submitting (` backtick / Cancel button / Esc)
     func cancelListening() {
+        if isSkydiveContinuous {
+            resetSkydiveUtteranceState()
+            if isListening && !isSkydiveMicMuted && speechRecognizer != nil {
+                rotateRecognitionTaskWhileListening()
+            }
+            return
+        }
         if pendingLocalTranscript != nil {
             pendingLocalTranscript = nil
             onSttEvent?(["listening": false, "cancelled": true])
@@ -1844,5 +2116,880 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
         commitFinalizedTranscript(cancelled: true)
+    }
+
+    // MARK: - Continuous Always-Listening Skydive Duplex Pipeline
+
+    private static let skydiveShortControls: Set<String> = [
+        "stop", "berhenti", "batal", "cukup", "ya", "lanjut", "gas", "oke", "ok",
+        "tidak", "enter", "tab", "escape", "tampilkan angka", "show numbers"
+    ]
+
+    private static let skydiveTrailingConjunctions: Set<String> = [
+        "lalu", "terus", "kemudian", "dan", "di", "ke", "dari", "sama", "untuk",
+        "and", "then", "in", "on", "to", "for", "with"
+    ]
+
+    /// Adaptive fast semantic End-of-Turn delay for hands-free Skydive mode:
+    /// - Trailing conjunctions -> 1,050 ms (waits for user's continuation)
+    /// - Short imperative / control commands -> 430 ms (instant response)
+    /// - Standard spoken commands -> 650 ms
+    static func computeSkydiveEotDelay(for text: String) -> TimeInterval {
+        let cleaned = text
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        let words = cleaned
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty }
+        guard let lastWord = words.last else { return 0.65 }
+
+        if skydiveTrailingConjunctions.contains(lastWord) {
+            return 1.05
+        }
+
+        let normalized = words.joined(separator: " ")
+        if skydiveShortControls.contains(normalized) {
+            return 0.43
+        }
+        if (words.first == "scroll" || words.first == "gulir") && words.count <= 4 {
+            return 0.43
+        }
+        if words.count == 2,
+           (words[0] == "klik" || words[0] == "click"),
+           words[1].allSatisfy(\.isNumber) {
+            return 0.43
+        }
+
+        return 0.65
+    }
+
+    func setSkydiveContinuous(_ enabled: Bool, locale: String, sttEngine: String = "apple") {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.setSkydiveContinuous(enabled, locale: locale, sttEngine: sttEngine)
+            }
+            return
+        }
+
+        if !enabled {
+            teardownSkydiveContinuous(emitAutoSleep: false)
+            return
+        }
+
+        let targetLocale = locale.isEmpty ? "id-ID" : locale
+        let targetEngine = sttEngine.isEmpty ? "apple" : sttEngine
+
+        if isSkydiveContinuous {
+            let changed = (skydiveLocale != targetLocale || skydivePreferredEngine != targetEngine)
+            skydiveLocale = targetLocale
+            skydivePreferredEngine = targetEngine
+            resetSkydiveAutoSleepTimer()
+            if changed && !isSkydiveMicMuted {
+                skydiveSessionGeneration &+= 1
+                stopActiveRecognitionResources()
+                teardownMicEngine()
+                isStartingListen = false
+                isListening = false
+                isFinalizingListen = false
+                resetSkydiveUtteranceState()
+                startSkydiveListeningSession()
+            } else if !isSkydiveMicMuted && !isListening && !isStartingListen {
+                startSkydiveListeningSession()
+            }
+            return
+        }
+
+        // Cleanly cancel any single-shot push-to-talk session before entering continuous duplex mode
+        if isListeningActive || micEngine != nil || recognitionTask != nil {
+            cancelListening()
+        }
+
+        skydiveLocale = targetLocale
+        skydivePreferredEngine = targetEngine
+        requireOfflineSpeech = false
+        isSkydiveContinuous = true
+        isSkydiveMicMuted = false
+        skydiveSessionGeneration &+= 1
+        ttsEndedAt = .distantPast
+        skydiveConsecutiveAppleErrors = 0
+        resetSkydiveUtteranceState()
+
+        os_unfair_lock_lock(&skydiveRingLock)
+        if skydiveRingBuf.count != Self.skydiveRingCapacity {
+            skydiveRingBuf = [Int16](repeating: 0, count: Self.skydiveRingCapacity)
+        } else {
+            for i in 0..<skydiveRingBuf.count { skydiveRingBuf[i] = 0 }
+        }
+        skydiveRingTotalSamples = 0
+        os_unfair_lock_unlock(&skydiveRingLock)
+
+        resetSkydiveAutoSleepTimer()
+        startSkydiveListeningSession()
+    }
+
+    func setSkydiveMicMuted(_ muted: Bool) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.setSkydiveMicMuted(muted)
+            }
+            return
+        }
+        guard isSkydiveContinuous else {
+            isSkydiveMicMuted = false
+            return
+        }
+        guard muted != isSkydiveMicMuted else { return }
+
+        if muted {
+            isSkydiveMicMuted = true
+            skydiveSessionGeneration &+= 1
+            skydiveHousekeepingTimer?.invalidate()
+            skydiveHousekeepingTimer = nil
+            skydiveAppleRetryTimer?.invalidate()
+            skydiveAppleRetryTimer = nil
+            skydiveMicRecoveryTimer?.invalidate()
+            skydiveMicRecoveryTimer = nil
+            stopActiveRecognitionResources()
+            teardownMicEngine()
+            isStartingListen = false
+            isListening = false
+            isFinalizingListen = false
+            resetSkydiveUtteranceState()
+            os_unfair_lock_lock(&skydiveRingLock)
+            skydiveRingTotalSamples = 0
+            os_unfair_lock_unlock(&skydiveRingLock)
+        } else {
+            isSkydiveMicMuted = false
+            skydiveSessionGeneration &+= 1
+            resetSkydiveUtteranceState()
+            os_unfair_lock_lock(&skydiveRingLock)
+            if skydiveRingBuf.count != Self.skydiveRingCapacity {
+                skydiveRingBuf = [Int16](repeating: 0, count: Self.skydiveRingCapacity)
+            }
+            skydiveRingTotalSamples = 0
+            os_unfair_lock_unlock(&skydiveRingLock)
+            resetSkydiveAutoSleepTimer()
+            startSkydiveListeningSession()
+        }
+    }
+
+    private func startSkydiveListeningSession() {
+        guard isSkydiveContinuous, !isSkydiveMicMuted else { return }
+        let generation = skydiveSessionGeneration
+        let locale = skydiveLocale
+        let preferred = skydivePreferredEngine
+        let avail = Self.localVoiceAvailability()
+        let hasLocalMlx = (avail["qwen3Asr"] == true || avail["whisperTurbo"] == true)
+        let wantMlxPrimary = (preferred == "qwen3-asr" && avail["qwen3Asr"] == true)
+            || (preferred == "whisper-turbo" && avail["whisperTurbo"] == true)
+
+        isStartingListen = true
+
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] micGranted in
+            DispatchQueue.main.async {
+                guard let self = self,
+                      self.isSkydiveContinuous,
+                      !self.isSkydiveMicMuted,
+                      self.skydiveSessionGeneration == generation else { return }
+                guard micGranted else {
+                    self.isStartingListen = false
+                    self.onSttEvent?(["listening": false, "permission": "microphone", "error": "Izin Mikrofon dibutuhkan untuk Skydive Voice."])
+                    self.teardownSkydiveContinuous(emitAutoSleep: false)
+                    return
+                }
+
+                if wantMlxPrimary {
+                    self.beginSkydiveRecognition(locale: locale, useApple: false, generation: generation, retryCount: 0)
+                    return
+                }
+
+                SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+                    DispatchQueue.main.async {
+                        guard let self = self,
+                              self.isSkydiveContinuous,
+                              !self.isSkydiveMicMuted,
+                              self.skydiveSessionGeneration == generation else { return }
+                        if authStatus == .authorized {
+                            self.beginSkydiveRecognition(locale: locale, useApple: true, generation: generation, retryCount: 0)
+                        } else if hasLocalMlx {
+                            // Gracefully run continuous VAD + 15s ring buffer -> offline MLX even without Apple Speech permission!
+                            self.beginSkydiveRecognition(locale: locale, useApple: false, generation: generation, retryCount: 0)
+                        } else {
+                            self.isStartingListen = false
+                            self.onSttEvent?(["listening": false, "permission": "speech", "error": "Izin Speech Recognition dibutuhkan untuk Skydive Voice."])
+                            self.teardownSkydiveContinuous(emitAutoSleep: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func beginSkydiveRecognition(locale: String, useApple: Bool, generation: UInt64, retryCount: Int) {
+        guard isSkydiveContinuous,
+              !isSkydiveMicMuted,
+              skydiveSessionGeneration == generation else { return }
+
+        stopActiveRecognitionResources()
+        teardownMicEngine()
+
+        let avail = Self.localVoiceAvailability()
+        let hasLocalMlx = (avail["qwen3Asr"] == true || avail["whisperTurbo"] == true)
+
+        var chosenRecognizer: SFSpeechRecognizer? = nil
+        if useApple,
+           SFSpeechRecognizer.authorizationStatus() == .authorized,
+           let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+           recognizer.isAvailable {
+            chosenRecognizer = recognizer
+        }
+
+        if chosenRecognizer == nil && !hasLocalMlx {
+            isStartingListen = false
+            onSttEvent?(["listening": false, "error": "Speech recognizer \(locale) tidak tersedia."])
+            teardownSkydiveContinuous(emitAutoSleep: false)
+            return
+        }
+
+        // Strictly separate micEngine without setVoiceProcessingEnabled(true) so AirPods stay 48kHz stereo A2DP!
+        let recEngine = AVAudioEngine()
+        micEngine = recEngine
+        let inputNode = recEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            micEngine = nil
+            if retryCount < 2 {
+                skydiveMicRecoveryTimer?.invalidate()
+                skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+                    self?.beginSkydiveRecognition(locale: locale, useApple: useApple, generation: generation, retryCount: retryCount + 1)
+                }
+                return
+            }
+            isStartingListen = false
+            onSttEvent?(["listening": false, "error": "Format mikrofon tidak valid."])
+            teardownSkydiveContinuous(emitAutoSleep: false)
+            return
+        }
+
+        sttActiveLocale = locale
+        var initialRequest: SFSpeechAudioBufferRecognitionRequest? = nil
+        if let r = chosenRecognizer {
+            speechRecognizer = r
+            sttActiveEngine = "apple"
+            let req = makeRecognitionRequest(for: r)
+            os_unfair_lock_lock(&sttRequestLock)
+            recognitionRequest = req
+            os_unfair_lock_unlock(&sttRequestLock)
+            initialRequest = req
+        } else {
+            speechRecognizer = nil
+            sttActiveEngine = (skydivePreferredEngine == "whisper-turbo" && avail["whisperTurbo"] == true)
+                ? "whisper-turbo"
+                : (avail["qwen3Asr"] == true ? "qwen3-asr" : "whisper-turbo")
+            os_unfair_lock_lock(&sttRequestLock)
+            recognitionRequest = nil
+            os_unfair_lock_unlock(&sttRequestLock)
+        }
+
+        os_unfair_lock_lock(&skydiveRingLock)
+        if skydiveRingBuf.count != Self.skydiveRingCapacity {
+            skydiveRingBuf = [Int16](repeating: 0, count: Self.skydiveRingCapacity)
+        }
+        skydiveRingTotalSamples = 0
+        os_unfair_lock_unlock(&skydiveRingLock)
+
+        let inRate = inputFormat.sampleRate
+        let step = max(1.0, inRate / 16000.0)
+        var decimatePhase = 0.0
+        var lastPush = Date.distantPast
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+            guard let self = self else { return }
+            let speakingOrTail = self.isSpeakingOrInPostTtsTail()
+
+            if !speakingOrTail {
+                os_unfair_lock_lock(&self.sttRequestLock)
+                let activeReq = self.recognitionRequest
+                os_unfair_lock_unlock(&self.sttRequestLock)
+                activeReq?.append(buffer)
+            }
+
+            guard let chData = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+            let n = Int(buffer.frameLength)
+            let samples = chData[0]
+
+            // Zero-allocation decimation into fixed 15-second 16 kHz Int16 ring buffer (240,000 samples = 480 KB)
+            var pos = decimatePhase
+            os_unfair_lock_lock(&self.skydiveRingLock)
+            let cap = self.skydiveRingBuf.count
+            if cap == Self.skydiveRingCapacity {
+                var total = self.skydiveRingTotalSamples
+                while pos < Double(n) {
+                    let idx = Int(pos)
+                    let sampleVal: Int16
+                    if speakingOrTail {
+                        sampleVal = 0
+                    } else {
+                        let clamped = max(-1.0, min(1.0, samples[idx]))
+                        sampleVal = Int16(clamped * 32767.0)
+                    }
+                    self.skydiveRingBuf[Int(total % Int64(cap))] = sampleVal
+                    total &+= 1
+                    pos += step
+                }
+                self.skydiveRingTotalSamples = total
+            }
+            os_unfair_lock_unlock(&self.skydiveRingLock)
+            decimatePhase = max(0.0, pos - Double(n))
+
+            let now = Date()
+            if now.timeIntervalSince(lastPush) < 0.06 { return }
+            lastPush = now
+
+            var rms: Float = 0
+            vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
+            let db = 20.0 * log10f(max(rms, 1e-5))
+            let level = max(0.0, min(1.0, (db + 55.0) / 45.0))
+            DispatchQueue.main.async {
+                self.handleSkydiveMicTick(level: level, generation: generation)
+            }
+        }
+
+        recEngine.prepare()
+        do {
+            try recEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            micEngine = nil
+            stopActiveRecognitionResources()
+            if retryCount < 2 {
+                skydiveMicRecoveryTimer?.invalidate()
+                skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+                    self?.beginSkydiveRecognition(locale: locale, useApple: useApple, generation: generation, retryCount: retryCount + 1)
+                }
+                return
+            }
+            isStartingListen = false
+            onSttEvent?(["listening": false, "error": "Gagal menyalakan mikrofon."])
+            teardownSkydiveContinuous(emitAutoSleep: false)
+            return
+        }
+
+        // Gracefully recover if user connects/disconnects AirPods or USB mics mid-Skydive
+        micConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: recEngine,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self,
+                  self.isSkydiveContinuous,
+                  !self.isSkydiveMicMuted else { return }
+            self.skydiveMicRecoveryTimer?.invalidate()
+            self.skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                guard let self = self,
+                      self.isSkydiveContinuous,
+                      !self.isSkydiveMicMuted else { return }
+                self.skydiveSessionGeneration &+= 1
+                self.stopActiveRecognitionResources()
+                self.teardownMicEngine()
+                self.isListening = false
+                self.isStartingListen = false
+                self.startSkydiveListeningSession()
+            }
+        }
+
+        // Disable 45s push-to-talk deadline in continuous mode (replaced by 10-min auto-sleep timer)
+        recordingDeadline?.invalidate()
+        recordingDeadline = nil
+        isStartingListen = false
+        isListening = true
+        isFinalizingListen = false
+        sttSubmitted = false
+        lastVoiceActivityAt = Date()
+        lastWordReceivedAt = Date()
+        skydiveConsecutiveAppleErrors = 0
+        startSkydiveHousekeepingTimer()
+
+        if let r = chosenRecognizer, let req = initialRequest {
+            startRecognitionTask(recognizer: r, request: req)
+        }
+    }
+
+    private func handleSkydiveMicTick(level: Float, generation: UInt64) {
+        guard isSkydiveContinuous,
+              isListening,
+              !isSkydiveMicMuted,
+              skydiveSessionGeneration == generation else { return }
+
+        // 1. AirPods-safe software echo gating & intentional human Barge-In (~180ms sustained loud speech >= 0.62)
+        if isCurrentlySpeaking {
+            if level >= 0.62 {
+                bargeInLoudTicks += 1
+                if bargeInLoudTicks >= 3 {
+                    handleSkydiveBargeIn()
+                }
+            } else {
+                bargeInLoudTicks = 0
+            }
+            return
+        }
+
+        bargeInLoudTicks = 0
+
+        // 2. Post-TTS 220ms room-reverb suppression tail
+        if isSpeakingOrInPostTtsTail() {
+            return
+        }
+
+        // 3. Human speech VAD (onset > 0.36) for 15s ring-buffer MLX fallback & 10-min idle auto-sleep reset
+        if level > 0.36 {
+            let now = Date()
+            lastMicSpeechAt = now
+            lastVoiceActivityAt = now
+            resetSkydiveAutoSleepTimer()
+
+            if !skydiveVadSpeechActive {
+                skydiveVadSpeechActive = true
+                skydiveSpeechStartAt = now
+                skydiveVoicedTicks = 1
+                skydiveUtteranceStartSampleIndex = currentRingStartIndexWithPreRoll()
+                skydiveAsrSawTextThisUtterance = !(sttAccumulatedText.isEmpty && lastSttTranscript.isEmpty)
+            } else {
+                skydiveVoicedTicks += 1
+                // Prevent >14.5s continuous monologue from overwriting start of 15s ring buffer when Apple ASR is silent
+                if let started = skydiveSpeechStartAt,
+                   !skydiveAsrSawTextThisUtterance,
+                   sttAccumulatedText.isEmpty && lastSttTranscript.isEmpty,
+                   now.timeIntervalSince(started) >= 14.5 {
+                    triggerSkydiveVadMlxFallbackIfEligible(forceImmediate: true)
+                    skydiveVadSpeechActive = true
+                    skydiveSpeechStartAt = now
+                    skydiveVoicedTicks = 1
+                    skydiveUtteranceStartSampleIndex = currentRingStartIndexWithPreRoll()
+                    skydiveAsrSawTextThisUtterance = false
+                }
+            }
+            scheduleSkydiveVadFallbackTimer()
+        }
+    }
+
+    private func handleSkydiveBargeIn() {
+        bargeInLoudTicks = 0
+        stopSpeakingInternal(isBargeIn: true, startingNextSpeak: false)
+        ttsEndedAt = .distantPast
+        resetSkydiveUtteranceState()
+        resetSkydiveAutoSleepTimer()
+        if isListening && !isSkydiveMicMuted && speechRecognizer != nil {
+            rotateRecognitionTaskWhileListening()
+        }
+        onSkydiveBargeIn?()
+    }
+
+    private func handleSkydiveTtsEndedNaturally(preserveEndTimestamp: Bool) {
+        guard isSkydiveContinuous, !isCurrentlySpeaking else { return }
+        if !preserveEndTimestamp {
+            ttsEndedAt = Date()
+        }
+        resetSkydiveUtteranceState()
+        if isListening && !isSkydiveMicMuted && speechRecognizer != nil {
+            rotateRecognitionTaskWhileListening()
+        }
+    }
+
+    private func emitSkydivePartialThrottled(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != lastEmittedSkydivePartial else { return }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(lastSkydivePartialAt)
+        if elapsed >= 0.16 {
+            skydivePartialThrottleTimer?.invalidate()
+            skydivePartialThrottleTimer = nil
+            pendingSkydivePartial = nil
+            lastSkydivePartialAt = now
+            lastEmittedSkydivePartial = trimmed
+            onSkydivePartial?(trimmed)
+        } else {
+            pendingSkydivePartial = trimmed
+            if skydivePartialThrottleTimer == nil {
+                let remaining = max(0.02, 0.16 - elapsed)
+                skydivePartialThrottleTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.skydivePartialThrottleTimer = nil
+                    guard self.isSkydiveContinuous,
+                          self.isListening,
+                          !self.isSkydiveMicMuted,
+                          !self.isSpeakingOrInPostTtsTail(),
+                          let pending = self.pendingSkydivePartial,
+                          !pending.isEmpty,
+                          pending != self.lastEmittedSkydivePartial else {
+                        self.pendingSkydivePartial = nil
+                        return
+                    }
+                    self.pendingSkydivePartial = nil
+                    self.lastSkydivePartialAt = Date()
+                    self.lastEmittedSkydivePartial = pending
+                    self.onSkydivePartial?(pending)
+                }
+            }
+        }
+    }
+
+    private func scheduleSkydiveEotTimer(seconds: TimeInterval) {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            guard let self = self,
+                  self.isSkydiveContinuous,
+                  self.isListening,
+                  !self.isSkydiveMicMuted,
+                  !self.isSpeakingOrInPostTtsTail() else { return }
+            let sinceMic = Date().timeIntervalSince(self.lastMicSpeechAt)
+            let sinceWord = Date().timeIntervalSince(self.lastWordReceivedAt)
+            if sinceMic < 0.24 && sinceWord < 1.6 {
+                self.scheduleSkydiveEotTimer(seconds: 0.22)
+                return
+            }
+            self.commitSkydiveTurn()
+        }
+    }
+
+    private func commitSkydiveTurn() {
+        let rawCombined = Self.appendWithoutWordOverlap(base: sttAccumulatedText, addition: lastSttTranscript)
+        let cleanText = rawCombined.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        resetSkydiveUtteranceState()
+
+        // Immediately rotate to a fresh SFSpeechAudioBufferRecognitionRequest without stopping micEngine!
+        if isSkydiveContinuous && isListening && !isSkydiveMicMuted && speechRecognizer != nil {
+            rotateRecognitionTaskWhileListening()
+        }
+
+        guard cleanText.count >= 2 else { return }
+        resetSkydiveAutoSleepTimer()
+        onSkydiveTurn?(cleanText)
+    }
+
+    private func scheduleSkydiveVadFallbackTimer() {
+        skydiveVadFallbackTimer?.invalidate()
+        // Wait 0.80s when Apple ASR is actively attached (giving Apple first priority), or 0.65s in direct MLX fallback mode
+        let wait: TimeInterval = (speechRecognizer != nil && skydiveConsecutiveAppleErrors == 0) ? 0.80 : 0.65
+        skydiveVadFallbackTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+            self?.triggerSkydiveVadMlxFallbackIfEligible(forceImmediate: false)
+        }
+    }
+
+    private func triggerSkydiveVadMlxFallbackIfEligible(forceImmediate: Bool) {
+        skydiveVadFallbackTimer?.invalidate()
+        skydiveVadFallbackTimer = nil
+
+        guard isSkydiveContinuous,
+              isListening,
+              !isSkydiveMicMuted,
+              !isSpeakingOrInPostTtsTail() else { return }
+
+        let startAt = skydiveSpeechStartAt
+        let startIdx = skydiveUtteranceStartSampleIndex
+        let voicedTicks = skydiveVoicedTicks
+        let sawAppleText = skydiveAsrSawTextThisUtterance || !sttAccumulatedText.isEmpty || !lastSttTranscript.isEmpty
+        let speechSpan = startAt.map { lastMicSpeechAt.timeIntervalSince($0) + 0.06 } ?? 0
+
+        skydiveVadSpeechActive = false
+        skydiveSpeechStartAt = nil
+        skydiveVoicedTicks = 0
+        skydiveUtteranceStartSampleIndex = nil
+        skydiveAsrSawTextThisUtterance = false
+
+        guard !sawAppleText,
+              speechSpan >= 0.45,
+              voicedTicks >= 4,
+              let idx = startIdx else { return }
+
+        // Rotate any silent/stalled Apple request so it cannot double-emit the exact same utterance later
+        if !forceImmediate && speechRecognizer != nil && skydiveConsecutiveAppleErrors == 0 {
+            rotateRecognitionTaskWhileListening()
+        }
+
+        transcribeSkydiveRingSlice(from: idx)
+    }
+
+    private func currentRingStartIndexWithPreRoll() -> Int64 {
+        os_unfair_lock_lock(&skydiveRingLock)
+        let total = skydiveRingTotalSamples
+        os_unfair_lock_unlock(&skydiveRingLock)
+        // Include ~250ms (4,000 samples @ 16kHz) pre-roll so the initial consonant is never clipped
+        let preRoll: Int64 = 4000
+        let earliest = max(0, total - Int64(Self.skydiveRingCapacity))
+        return max(earliest, total - preRoll)
+    }
+
+    private func sliceSkydiveRingBuffer(from startSampleIndex: Int64) -> [Int16] {
+        os_unfair_lock_lock(&skydiveRingLock)
+        defer { os_unfair_lock_unlock(&skydiveRingLock) }
+        let cap = skydiveRingBuf.count
+        guard cap == Self.skydiveRingCapacity else { return [] }
+        let endIdx = skydiveRingTotalSamples
+        let earliest = max(0, endIdx - Int64(cap))
+        let clampedStart = max(startSampleIndex, earliest)
+        let count = Int(min(Int64(cap), max(0, endIdx - clampedStart)))
+        guard count > 0 else { return [] }
+
+        var out = [Int16]()
+        out.reserveCapacity(count)
+        let startPos = Int(clampedStart % Int64(cap))
+        let firstLen = min(count, cap - startPos)
+        out.append(contentsOf: skydiveRingBuf[startPos..<(startPos + firstLen)])
+        let remaining = count - firstLen
+        if remaining > 0 {
+            out.append(contentsOf: skydiveRingBuf[0..<remaining])
+        }
+        return out
+    }
+
+    private func transcribeSkydiveRingSlice(from startSampleIndex: Int64) {
+        let avail = Self.localVoiceAvailability()
+        let primaryModel: String
+        let fallbackModel: String?
+        if skydivePreferredEngine == "whisper-turbo" && avail["whisperTurbo"] == true {
+            primaryModel = "whisper-turbo"
+            fallbackModel = avail["qwen3Asr"] == true ? "qwen3-asr" : nil
+        } else if avail["qwen3Asr"] == true {
+            primaryModel = "qwen3-asr"
+            fallbackModel = avail["whisperTurbo"] == true ? "whisper-turbo" : nil
+        } else if avail["whisperTurbo"] == true {
+            primaryModel = "whisper-turbo"
+            fallbackModel = nil
+        } else {
+            return
+        }
+
+        let samples = sliceSkydiveRingBuffer(from: startSampleIndex)
+        guard samples.count >= 4500 else { return }
+        let hasAudioSignal = samples.contains(where: { $0 > 550 || $0 < -550 })
+        guard hasAudioSignal else { return }
+
+        let generation = skydiveSessionGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let wavURL = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("visipet-skydive-\(UUID().uuidString).wav")
+            guard Self.writeWav16kMono(samples: samples, to: wavURL) else { return }
+            self.runSkydiveLocalSttAttempt(
+                wavURL: wavURL,
+                modelName: primaryModel,
+                fallbackModel: fallbackModel,
+                generation: generation
+            )
+        }
+    }
+
+    private func runSkydiveLocalSttAttempt(
+        wavURL: URL,
+        modelName: String,
+        fallbackModel: String?,
+        generation: UInt64
+    ) {
+        let reqId = UUID().uuidString
+        workerQueue.async { [weak self] in
+            guard let self = self else {
+                try? FileManager.default.removeItem(at: wavURL)
+                return
+            }
+            os_unfair_lock_lock(&self.workerMetaLock)
+            self.workerLastUsedAt = Date()
+            os_unfair_lock_unlock(&self.workerMetaLock)
+
+            let escalateOrDrop: () -> Void = { [weak self] in
+                guard let self = self else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    return
+                }
+                if let nextModel = fallbackModel {
+                    self.runSkydiveLocalSttAttempt(
+                        wavURL: wavURL,
+                        modelName: nextModel,
+                        fallbackModel: nil,
+                        generation: generation
+                    )
+                } else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                }
+            }
+
+            guard self.ensureLocalWorker(), let stdin = self.workerStdin else {
+                escalateOrDrop()
+                return
+            }
+
+            self.workerPending[reqId] = { [weak self] ok, textVal, _ in
+                guard let self = self else {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    return
+                }
+                let clean = (textVal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if ok {
+                    try? FileManager.default.removeItem(at: wavURL)
+                    guard clean.count >= 2 else { return }
+                    DispatchQueue.main.async {
+                        guard self.isSkydiveContinuous,
+                              !self.isSkydiveMicMuted,
+                              self.skydiveSessionGeneration == generation else { return }
+                        self.resetSkydiveAutoSleepTimer()
+                        self.onSkydiveTurn?(clean)
+                    }
+                } else {
+                    escalateOrDrop()
+                }
+            }
+
+            let req: [String: Any] = [
+                "id": reqId,
+                "op": "transcribe",
+                "audio": wavURL.path,
+                "sttModel": modelName
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: req),
+               var line = String(data: data, encoding: .utf8) {
+                line.append("\n")
+                do {
+                    try stdin.write(contentsOf: Data(line.utf8))
+                } catch {
+                    self.workerPending.removeValue(forKey: reqId)
+                    escalateOrDrop()
+                    return
+                }
+            } else {
+                self.workerPending.removeValue(forKey: reqId)
+                escalateOrDrop()
+                return
+            }
+
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18.0) { [weak self] in
+                self?.workerQueue.async {
+                    guard let self = self, let cb = self.workerPending.removeValue(forKey: reqId) else { return }
+                    cb(false, nil, "skydive_stt_timeout")
+                }
+            }
+        }
+    }
+
+    private func scheduleSkydiveAppleRetry(delay: TimeInterval) {
+        skydiveAppleRetryTimer?.invalidate()
+        guard isSkydiveContinuous, isListening, !isSkydiveMicMuted, speechRecognizer != nil else { return }
+        skydiveAppleRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self = self,
+                  self.isSkydiveContinuous,
+                  self.isListening,
+                  !self.isSkydiveMicMuted,
+                  self.speechRecognizer != nil else { return }
+            self.rotateRecognitionTaskWhileListening()
+        }
+    }
+
+    private func startSkydiveHousekeepingTimer() {
+        skydiveHousekeepingTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            guard let self = self,
+                  self.isSkydiveContinuous,
+                  self.isListening,
+                  !self.isSkydiveMicMuted,
+                  self.speechRecognizer != nil,
+                  self.recognitionTask != nil,
+                  !self.isCurrentlySpeaking else { return }
+            let taskAge = Date().timeIntervalSince(self.recognitionTaskStartedAt)
+            let idleMic = Date().timeIntervalSince(self.lastMicSpeechAt)
+            // Proactively rotate before Apple's ~55s per-task limit whenever idle between utterances
+            if taskAge > 40.0,
+               !self.skydiveVadSpeechActive,
+               self.sttAccumulatedText.isEmpty,
+               self.lastSttTranscript.isEmpty,
+               idleMic > 1.0 {
+                self.rotateRecognitionTaskWhileListening()
+            }
+        }
+        timer.tolerance = 1.0
+        skydiveHousekeepingTimer = timer
+    }
+
+    private func resetSkydiveAutoSleepTimer() {
+        skydiveAutoSleepTimer?.invalidate()
+        guard isSkydiveContinuous else {
+            skydiveAutoSleepTimer = nil
+            return
+        }
+        let timer = Timer.scheduledTimer(withTimeInterval: 600.0, repeats: false) { [weak self] _ in
+            guard let self = self, self.isSkydiveContinuous else { return }
+            self.teardownSkydiveContinuous(emitAutoSleep: true)
+        }
+        timer.tolerance = 5.0
+        skydiveAutoSleepTimer = timer
+    }
+
+    private func resetSkydiveUtteranceState() {
+        sttSilenceTimer?.invalidate()
+        sttSilenceTimer = nil
+        sttFlushTimer?.invalidate()
+        sttFlushTimer = nil
+        skydiveVadFallbackTimer?.invalidate()
+        skydiveVadFallbackTimer = nil
+        skydivePartialThrottleTimer?.invalidate()
+        skydivePartialThrottleTimer = nil
+        sttAccumulatedText = ""
+        lastSttTranscript = ""
+        lastUtteranceStartTs = nil
+        bargeInLoudTicks = 0
+        skydiveVadSpeechActive = false
+        skydiveSpeechStartAt = nil
+        skydiveVoicedTicks = 0
+        skydiveUtteranceStartSampleIndex = nil
+        skydiveAsrSawTextThisUtterance = false
+        lastEmittedSkydivePartial = ""
+        pendingSkydivePartial = nil
+    }
+
+    private func stopActiveRecognitionResources() {
+        os_unfair_lock_lock(&sttRequestLock)
+        let reqToEnd = recognitionRequest
+        recognitionRequest = nil
+        os_unfair_lock_unlock(&sttRequestLock)
+        let taskToCancel = recognitionTask
+        recognitionTask = nil
+        speechRecognizer = nil
+        reqToEnd?.endAudio()
+        taskToCancel?.cancel()
+    }
+
+    private func teardownSkydiveContinuous(emitAutoSleep: Bool) {
+        let wasContinuous = isSkydiveContinuous
+        isSkydiveContinuous = false
+        isSkydiveMicMuted = false
+        skydiveSessionGeneration &+= 1
+
+        skydiveAutoSleepTimer?.invalidate()
+        skydiveAutoSleepTimer = nil
+        skydiveHousekeepingTimer?.invalidate()
+        skydiveHousekeepingTimer = nil
+        skydiveAppleRetryTimer?.invalidate()
+        skydiveAppleRetryTimer = nil
+        skydiveMicRecoveryTimer?.invalidate()
+        skydiveMicRecoveryTimer = nil
+
+        resetSkydiveUtteranceState()
+        if wasContinuous {
+            stopActiveRecognitionResources()
+            teardownMicEngine()
+            isStartingListen = false
+            isListening = false
+            isFinalizingListen = false
+            sttSubmitted = true
+        }
+
+        os_unfair_lock_lock(&skydiveRingLock)
+        skydiveRingBuf.removeAll(keepingCapacity: false)
+        skydiveRingTotalSamples = 0
+        os_unfair_lock_unlock(&skydiveRingLock)
+
+        if emitAutoSleep && wasContinuous {
+            onSkydiveAutoSleep?()
+        }
     }
 }
