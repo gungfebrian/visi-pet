@@ -2747,3 +2747,19 @@ input[type="range"] {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
+
+.pilot-toggle > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .45;
+}
+.pilot-toggle[aria-pressed="true"] {
+  background: rgba(66, 222, 167, .16);
+  border-color: rgba(89, 245, 197, .46);
+}
+.pilot-toggle[aria-pressed="true"] > span { background: #62f0bf; opacity: 1; }
+.pilot-hints { display: flex; gap: 6px; padding: 3px 14px 6px; }
+.pilot-approval { align-self: stretch; font-size: 12px; }
+.pilot-approval .approval-detail, .pilot-text { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -73,7 +73,7 @@ final class AgentControlEngine {
     }
 
     private static let extAppLock = NSLock()
-    private static weak var lastExternalApp: NSRunningApplication?
+    private static var lastExternalApp: NSRunningApplication?
 
     static func recordLastExternalApp(_ app: NSRunningApplication) {
         extAppLock.lock()
@@ -81,7 +81,7 @@ final class AgentControlEngine {
         extAppLock.unlock()
     }
 
-    private static func getLastExternalApp() -> NSRunningApplication? {
+    static func getLastExternalApp() -> NSRunningApplication? {
         extAppLock.lock()
         let app = lastExternalApp
         extAppLock.unlock()
@@ -124,6 +124,7 @@ final class AgentControlEngine {
         "settings": "System Settings",
         "system settings": "System Settings",
         "calculator": "Calculator",
+        "kalkulator": "Calculator",
         "preview": "Preview"
     ]
 

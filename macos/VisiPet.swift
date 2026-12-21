@@ -51,6 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     private var isGlassOpen = false
     private var isSnoozed = false
+    private var screenAsleep = false
+    private var powerPaused = false
+    private var receivedBehavior = false
+    private var petReady = false
+    private var restoredPosition = false
     private var isDragging = false
     private var dragStartMouse: NSPoint = .zero
     private var dragStartOrigin: NSPoint = .zero
@@ -112,9 +117,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private let behaviorEngine = WindowBehaviorEngine()
     private let studyEngine = StudyEngine()
     private let agentEngine = AgentControlEngine()
+    private let pilot = LocalPilot()
+    private var localMode = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
+        if let front = NSWorkspace.shared.frontmostApplication, front.activationPolicy == .regular,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            AgentControlEngine.recordLastExternalApp(front)
+        }
         webRoot = Bundle.main.resourceURL!.appendingPathComponent("web")
         setupEditMenu()
         setupPetPanel()
@@ -124,6 +135,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         wireBehaviorEngine()
         wireStudyEngine()
         wireAgentEngine()
+        pilot.policy = { [weak self] in self?.agentEngine.policy ?? AgentPolicy(masterEnabled: false) }
+        pilot.target = {
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                return front.activationPolicy == .regular ? front : nil
+            }
+            return AgentControlEngine.getLastExternalApp()
+        }
+        pilot.progress = { [weak self] stage, approval in
+            guard let self else { return }
+            if approval != nil { self.setGlassOpen(true, tab: "chat") }
+            self.sendPetCommand(["thinkingBar": approval == nil ? stage : "Konfirmasi di Chat"])
+            self.sendGlassEvent(["type": "pilotProgress", "stage": stage, "approval": approval ?? ""])
+        }
         registerGlobalHotkey()
         // Track the last active external macOS app (0% CPU observer!) so type_text & press_key always land in Gung's real app!
         workspaceActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -183,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         stillThinkingTimer?.invalidate()
+        pilot.cancel()
         studyEngine.stop()
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
@@ -191,6 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         CliBridge.resetAntigravityWorker(rewarm: false)
         CliBridge.stopMlxServer { _ in }
         SystemMetricsBridge.cleanupStaleTempFiles()
+        petWebView.configuration.userContentController.removeScriptMessageHandler(forName: "visiHost")
+        glassWebView.configuration.userContentController.removeScriptMessageHandler(forName: "visiHost")
         httpListener?.cancel()
         teardownGlobalHotkeys()
     }
@@ -495,6 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     /// Cancels ALL running background tasks (AI CLI, HTTP, shell actions, voice listening/speaking) immediately!
     private func cancelBackgroundTasks() {
+        pilot.cancel()
         stillThinkingTimer?.invalidate()
         stillThinkingTimer = nil
         setVoiceCancelHotkeyActive(false)
@@ -532,7 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         voiceEngine.stopSpeaking()
         setVoiceCancelHotkeyActive(true)
-        voiceEngine.startListening(locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
+        voiceEngine.startListening(locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine, localOnly: localMode)
     }
 
     private func toggleVoiceMuteFromAnywhere() {
@@ -687,8 +716,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let nextSide = isSideTimerLayout
         behaviorEngine.hasLeftTimer = nextSide
         behaviorEngine.leftTimerInset = sideTimerWidth
-        sendPetCommand(["timerPlacement": nextSide ? "left" : "below"])
         guard force || hasBottomHud != prevHud || nextSide != prevSide else { return }
+        sendPetCommand(["timerPlacement": nextSide ? "left" : "below"])
         lastSideTimerLayout = nextSide
 
         let old = petPanel.frame
@@ -749,7 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let tab = tab {
                 sendGlassEvent(["type": "setTab", "tab": tab])
             }
-            if activeProvider == "antigravity-cli" && !CliBridge.isAntigravityWarm() {
+            if !localMode && activeProvider == "antigravity-cli" && !CliBridge.isAntigravityWarm() {
                 CliBridge.warmAntigravity(model: activeModel)
             }
             sendGlassEvent(["type": "studyState", "snapshot": studyEngine.snapshotDict()])
@@ -813,7 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let self = self else { return }
             if hidden {
                 self.petPanel.orderOut(nil)
-                self.glassPanel.orderOut(nil)
+                if self.isGlassOpen { self.setGlassOpen(false) }
                 self.sendPetPower(paused: true)
             } else if !self.isSnoozed {
                 self.petPanel.orderFrontRegardless()
@@ -834,6 +863,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             self?.sendPetCommand(["hovered": hovered])
         }
         behaviorEngine.onPowerState = { [weak self] paused in
+            self?.screenAsleep = paused
             self?.sendPetPower(paused: paused)
         }
         behaviorEngine.onDodgeReaction = { [weak self] in
@@ -841,6 +871,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         behaviorEngine.onPortalFx = { [weak self] phase in
             self?.sendPetCommand(["portalFx": phase])
+        }
+        behaviorEngine.onPinnedDestination = { [weak self] origin in
+            self?.savePinnedPosition(origin)
+            self?.sendGlassEvent(["type": "moveModeChanged", "moveMode": "pinned"])
         }
         behaviorEngine.start()
     }
@@ -1206,7 +1240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func syncGazeTimer() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let wantTimer = (self.behaviorEngine.config.gazeMode == "mouse") && !self.isSnoozed
+            let wantTimer = (self.behaviorEngine.config.gazeMode == "mouse") && !self.powerPaused
             if !wantTimer {
                 self.gazeTimer?.invalidate()
                 self.gazeTimer = nil
@@ -1242,9 +1276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "petReady":
             if let px = body["size"] as? Double {
                 userPetSize = CGFloat(max(110, min(300, px)))
-                if behaviorEngine.config.moveMode != "perch" {
-                    resizePet(to: userPetSize, repositionGlass: false)
-                }
+                resizePet(to: effectiveSize(behaviorEngine.config.moveMode), repositionGlass: false)
             }
             if let g = body["gazeMode"] as? String {
                 var next = behaviorEngine.config
@@ -1252,7 +1284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 behaviorEngine.applyConfig(next)
             }
             let snap = studyEngine.snapshotDict()
-            syncPetFrameForBottomHud(studyActive: (snap["active"] as? [String: Any]) != nil)
+            petReady = true
+            syncPetFrameForBottomHud(studyActive: (snap["active"] as? [String: Any]) != nil, force: true)
+            restorePinnedPosition()
+            syncGazeTimer()
             sendPetCommand(["studyBar": studyBarPayload(from: snap)])
         case "openFocus":
             triggerFocusHotkey()
@@ -1280,6 +1315,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if isGlassOpen { positionGlassNearPet() }
         case "dragEnd":
             isDragging = false
+            if body["moved"] as? Bool == true {
+                if behaviorEngine.config.moveMode != "pinned" {
+                    var next = behaviorEngine.config
+                    next.moveMode = "pinned"
+                    behaviorEngine.applyConfig(next)
+                    resizePet(to: userPetSize, repositionGlass: false)
+                    syncPetFrameForBottomHud(force: true)
+                    sendGlassEvent(["type": "moveModeChanged", "moveMode": "pinned"])
+                }
+                savePinnedPosition(petPanel.frame.origin)
+            }
         case "openContextMenu":
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         case "visiCmd":
@@ -1307,6 +1353,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     resizePet(to: userPetSize, repositionGlass: false)
                 }
             }
+        case "localMode":
+            guard senderWebView === glassWebView else { return }
+            let enabled = body["enabled"] as? Bool == true
+            if enabled != localMode {
+                pilot.cancel()
+                voiceEngine.cancelListening()
+                localMode = enabled
+            }
+        case "pilotStart":
+            guard senderWebView === glassWebView, let id = body["id"] as? String,
+                  let text = body["text"] as? String else { return }
+            guard localMode else {
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": false, "reply": "Aktifkan Local dulu."])
+                return
+            }
+            let showResult = isGlassOpen
+            pilot.start(text) { [weak self] reply, ok in
+                guard let self else { return }
+                if showResult && self.pilot.usedWindow && !self.isGlassOpen && !self.isSnoozed && !Task.isCancelled {
+                    self.setGlassOpen(true, tab: "chat")
+                }
+                self.resolveProxy(on: self.glassWebView, id: id, payload: ["ok": ok, "reply": reply, "ephemeral": self.pilot.usedWindow])
+            }
+        case "pilotDecision":
+            guard senderWebView === glassWebView, let id = body["token"] as? String else { return }
+            pilot.decide(id, approved: body["approved"] as? Bool == true)
         case "voiceCommand":
             let id = (body["id"] as? String) ?? ""
             let text = (body["text"] as? String) ?? ""
@@ -1437,20 +1509,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     next.alwaysOnTop = t
                     alwaysOnTopItem.state = t ? .on : .off
                 }
-                let wantCompact = (next.moveMode == "perch" || next.moveMode == "notch")
-                let wasCompact = (prevMove == "perch" || prevMove == "notch")
-                if next.moveMode == "notch" && prevMove != "notch" {
-                    resizePet(to: min(userPetSize, 100), repositionGlass: false)
-                } else if next.moveMode == "perch" && prevMove != "perch" {
-                    resizePet(to: min(userPetSize, 112), repositionGlass: false)
-                } else if !wantCompact && wasCompact {
-                    resizePet(to: userPetSize, repositionGlass: false)
-                }
+                let size = effectiveSize(next.moveMode)
+                if petSize != size { resizePet(to: size, repositionGlass: false) }
                 let lvl: NSWindow.Level = next.alwaysOnTop ? (next.moveMode == "notch" ? .statusBar : .floating) : .normal
                 petPanel.level = lvl
                 glassPanel.level = next.alwaysOnTop ? .floating : .normal
                 behaviorEngine.applyConfig(next)
                 syncPetFrameForBottomHud(force: next.moveMode != prevMove)
+                receivedBehavior = true
+                restorePinnedPosition()
                 syncGazeTimer()
                 sendPetCommand(["gazeMode": next.gazeMode, "appAdaptive": next.appAdaptive])
             }
@@ -1934,7 +2001,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voiceEngine.stopListening()
             } else {
                 setVoiceCancelHotkeyActive(true)
-                voiceEngine.startListening(locale: locale, sttEngine: sttEngine)
+                voiceEngine.startListening(locale: locale, sttEngine: sttEngine, localOnly: localMode)
             }
         case "stopListen":
             setVoiceCancelHotkeyActive(false)
@@ -1943,6 +2010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             setVoiceCancelHotkeyActive(false)
             voiceEngine.cancelListening()
         case "cancelBrain":
+            pilot.cancel()
             stillThinkingTimer?.invalidate()
             stillThinkingTimer = nil
             CliBridge.cancelAll()
@@ -2078,9 +2146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if #available(macOS 26.0, *) { isLiquidGlass = true } else { isLiquidGlass = false }
             let perms = permissionsDict()
             let voices = voiceEngine.availableAppleVoices()
+            let skipProviders = localMode
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let agyEmail = CliBridge.antigravityAccountEmail()
-                let mcps = CliBridge.listAntigravityMcps()
+                let agyEmail = skipProviders ? "" : CliBridge.antigravityAccountEmail()
+                let mcps = skipProviders ? [] : CliBridge.listAntigravityMcps()
                 let savedAccs = SavedAccountsStore.loadAll()
                 let mlxModels = CliBridge.cachedMlxModels()
                 self?.resolveProxy(
@@ -2131,6 +2200,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         sendGlassEvent(["type": "focusState", "active": false])
     }
 
+    private func effectiveSize(_ mode: String) -> CGFloat {
+        switch mode {
+        case "notch": return min(userPetSize, 100)
+        case "perch": return min(userPetSize, 112)
+        default: return userPetSize
+        }
+    }
+
+    private func savePinnedPosition(_ origin: NSPoint) {
+        UserDefaults.standard.set([Double(origin.x), Double(origin.y)], forKey: "visiPinnedOrigin")
+    }
+
+    // The two WebViews boot independently. Apply only after both mode and final size are known.
+    private func restorePinnedPosition() {
+        guard receivedBehavior, petReady, !restoredPosition else { return }
+        restoredPosition = true
+        guard behaviorEngine.config.moveMode == "pinned",
+              let xy = UserDefaults.standard.array(forKey: "visiPinnedOrigin") as? [Double],
+              xy.count == 2, xy.allSatisfy({ $0.isFinite }) else { return }
+        let frame = NSRect(origin: NSPoint(x: xy[0], y: xy[1]), size: petPanel.frame.size)
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        guard let bounds = (NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main)?.visibleFrame else { return }
+        petPanel.setFrameOrigin(NSPoint(
+            x: max(bounds.minX, min(frame.minX, bounds.maxX - frame.width)),
+            y: max(bounds.minY, min(frame.minY, bounds.maxY - frame.height))
+        ))
+    }
+
     private func resizePet(to px: CGFloat, repositionGlass: Bool = true) {
         petSize = px
         let old = petPanel.frame
@@ -2139,6 +2236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let nextOrigin = NSPoint(x: old.midX - nextSize.width * 0.5, y: old.minY)
         petPanel.setFrame(NSRect(origin: nextOrigin, size: nextSize), display: true, animate: false)
         sendPetCommand(["size": Double(px)])
+        if restoredPosition && behaviorEngine.config.moveMode == "pinned" { savePinnedPosition(nextOrigin) }
         if repositionGlass && isGlassOpen { positionGlassNearPet() }
     }
 
@@ -2284,7 +2382,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func sendPetPower(paused: Bool) {
+    private func sendPetPower(paused requested: Bool) {
+        let paused = requested || screenAsleep || isSnoozed || !petPanel.isVisible
+        powerPaused = paused
+        behaviorEngine.suspend(paused)
+        syncGazeTimer()
         DispatchQueue.main.async { [weak self] in
             self?.petWebView.evaluateJavaScript("window.__visiPower && window.__visiPower({paused:\(paused ? "true" : "false")});", completionHandler: nil)
         }
@@ -2393,10 +2495,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         isSnoozed.toggle()
         snoozeItem.state = isSnoozed ? .on : .off
         if isSnoozed {
+            pilot.cancel()
             voiceEngine.stopSpeaking()
-            voiceEngine.stopListening()
-            glassPanel.orderOut(nil)
-            isGlassOpen = false
+            voiceEngine.cancelListening()
+            if isGlassOpen { setGlassOpen(false) }
             petPanel.orderOut(nil)
             sendPetPower(paused: true)
         } else {
@@ -2410,6 +2512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             var next = behaviorEngine.config
             next.gazeMode = g
             behaviorEngine.applyConfig(next)
+            syncGazeTimer()
             sendPetCommand(["gazeMode": g])
             sendGlassEvent(["type": "gazeModeChanged", "gazeMode": g])
         }
@@ -2444,15 +2547,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     @objc private func pickFigure(_ sender: NSMenuItem) {
-        if let fig = sender.representedObject as? String { sendPetCommand(["figure": fig]) }
+        if let fig = sender.representedObject as? String { sendPetCommand(["figure": fig, "saveAvatar": true]) }
     }
 
     @objc private func toggleAlwaysOnTop() {
-        let on = petPanel.level == .floating
-        let lvl: NSWindow.Level = on ? .normal : .floating
-        petPanel.level = lvl
-        glassPanel.level = lvl
-        alwaysOnTopItem.state = on ? .off : .on
+        var next = behaviorEngine.config
+        next.alwaysOnTop.toggle()
+        behaviorEngine.applyConfig(next)
+        petPanel.level = next.alwaysOnTop ? (next.moveMode == "notch" ? .statusBar : .floating) : .normal
+        glassPanel.level = next.alwaysOnTop ? .floating : .normal
+        alwaysOnTopItem.state = next.alwaysOnTop ? .on : .off
+        sendGlassEvent(["type": "alwaysOnTopChanged", "enabled": next.alwaysOnTop])
     }
 
     @objc private func toggleLoginMenu() {
@@ -2466,9 +2571,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var next = behaviorEngine.config
         next.moveMode = "pinned"
         behaviorEngine.applyConfig(next)
+        resizePet(to: userPetSize, repositionGlass: false)
+        syncPetFrameForBottomHud(force: true)
+        sendGlassEvent(["type": "moveModeChanged", "moveMode": "pinned"])
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let size = petPanel.frame.size
         petPanel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 24, y: screen.minY + 20))
+        savePinnedPosition(petPanel.frame.origin)
         petPanel.orderFrontRegardless()
         if isGlassOpen { positionGlassNearPet() }
     }
@@ -2505,11 +2614,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func receiveHttp(on conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
-            guard let self = self else { return }
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard error == nil, let self = self else { conn.cancel(); return }
             var acc = buffer
             if let data = data { acc.append(data) }
 
+            guard acc.count <= 1_048_576 else { conn.cancel(); return }
             let sep = Data("\r\n\r\n".utf8)
             if let range = acc.range(of: sep) {
                 let headerText = String(data: acc[..<range.lowerBound], encoding: .utf8) ?? ""
@@ -2517,10 +2627,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 var contentLength = 0
                 for line in headerText.split(separator: "\r\n") {
                     if line.lowercased().hasPrefix("content-length:") {
-                        contentLength = Int(line.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) ?? 0
+                        guard let length = Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
+                              (0...1_048_576).contains(length) else { conn.cancel(); return }
+                        contentLength = length
                     }
                 }
-                if bodyData.count >= contentLength || isComplete {
+                if bodyData.count >= contentLength {
                     self.handleLocalRequest(headerText: headerText, bodyData: Data(bodyData.prefix(contentLength)), conn: conn)
                     return
                 }
@@ -2545,7 +2657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         if method == "POST" && (path == "/visi" || path == "/hook") {
             if let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
-                sendPetCommand(obj)
+                sendPetCommand(obj.filter { $0.key != "saveAvatar" })
                 var ev = obj
                 ev["type"] = "agentEvent"
                 sendGlassEvent(ev)
