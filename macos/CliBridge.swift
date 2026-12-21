@@ -304,6 +304,14 @@ enum CliBridge {
         mlxLock.unlock()
     }
 
+    static func activeMlxEndpoint() -> (baseUrl: String, model: String)? {
+        mlxLock.lock()
+        defer { mlxLock.unlock() }
+        guard let p = mlxProc, p.isRunning, !mlxModelId.isEmpty else { return nil }
+        mlxLastUsedAt = Date()
+        return ("http://127.0.0.1:\(mlxPort)", mlxModelId)
+    }
+
     static func reclaimIdleMlx(maxIdleSec: TimeInterval = 360) {
         mlxLock.lock()
         let running = mlxProc?.isRunning == true

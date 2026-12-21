@@ -4,6 +4,11 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v4.5.0` — 2026-12-21
+### Added
+- **Flexible Local Resource Tiers (`Eco` / `Balanced` / `Turbo`):** Accessible segmented picker in Chat (when Local is active) and detailed profile cards in `Studio → AI → Local Agent Resources` so you can scale resources down (`Eco`: ~0 MB extra RAM, 160 AX nodes, strict approvals, releases prewarmed sessions & idle MLX) or up (`Balanced`: prewarmed Apple Intelligence + fast Vision OCR click fallback; `Turbo`: MLX local brain priority + accurate Vision OCR coordinate clicking + up to 10 steps + Skydive-style mouse-jolt abort).
+- **Skydive-Inspired Speedups & Actions:** Replaced fixed `550ms` app-open sleeps with `30–90ms` event-driven polling, shortened post-click settle times (`80–240ms`), added Vision OCR bounding-box `CGEvent` clicking for web/Electron/canvas UIs, added `scroll`/`gulir` commands, and added a destructive-action safety guard so `Full Access` flows smoothly while still protecting destructive verbs (`Delete`, `Hapus`, `Send`, `Kirim`, `Pay`, `Beli`, `Quit`, etc.).
+
 ## `v4.4.0` — 2026-12-21
 
 - Added Local chat, on-demand window reading, explicit single-window OCR, on-device control selection, approval and Stop.

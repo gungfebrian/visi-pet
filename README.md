@@ -1,12 +1,20 @@
-# VisiPet `v4.4.0` — Native macOS Liquid Glass AI Companion & Personal Agent
+# VisiPet `v4.5.0` — Native macOS Liquid Glass AI Companion & Personal Agent
 
 A native macOS floating 3D AI companion and autonomous desktop agent built for **Apple Silicon**, combining [`visi-react`](https://github.com/joshkim456/visi) WebGL expressions, genuine macOS `NSGlassEffectView` Liquid Glass, multi-provider AI failover, offline M5 voice cloning & speech recognition, and a distraction-free 2-mode Timer HUD.
 
-> **Current Version:** `v4.4.0` (`CFBundleVersion 440`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
+> **Current Version:** `v4.5.0` (`CFBundleVersion 450`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ---
 
-## Local mode in v4.4.0
+## Local mode & Flexible Resource Tiers (`v4.5.0`)
+
+Open **Chat → Local** (or **Studio → AI → Local Agent Resources**). Pick your resource tier anytime to downgrade for battery/RAM or upgrade for Skydive-style speed:
+
+| Tier | Resource Footprint | Engine & Screen Reading | Speed & Autonomy |
+| --- | --- | --- | --- |
+| **Eco** | `~0 MB` extra RAM | Lazy Apple 3B, AX-only (160 nodes), releases warm sessions & MLX | Up to 4 steps, strict confirmation on all non-safe actions |
+| **Balanced** *(default)* | Low RAM | Prewarmed Apple Intelligence, AX (320 nodes) + fast Vision OCR click fallback | Event-driven window wait (`40ms` poll), up to 6 steps, respects `Full Access` with destructive-action guard |
+| **Turbo** | M5 24 GB | Local M5 MLX brain priority (fallback to prewarmed Apple), AX (480 nodes) + accurate Vision OCR coordinate click | `30ms` event-driven wait, `80ms` settle, up to 10 steps, Skydive-style mouse-jolt emergency abort |
 
 Open **Chat → Local**. The green indicator means typed messages and voice commands use the on-device route. Turn Local off to return to your configured chat provider. The switch is saved across launches. Existing integrations outside Local chat have their own settings.
 

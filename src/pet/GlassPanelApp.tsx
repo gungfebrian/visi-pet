@@ -59,7 +59,37 @@ import {
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
 
-import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub } from "./persistence";
+import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub, type PilotTier } from "./persistence";
+
+const PILOT_TIERS: {
+  id: PilotTier;
+  label: string;
+  short: string;
+  ram: string;
+  desc: string;
+}[] = [
+  {
+    id: "eco",
+    label: "Eco",
+    short: "0 MB · Hemat",
+    ram: "~0 MB",
+    desc: "Apple 3B hemat daya, AX scan ringan (160 node), konfirmasi ketat.",
+  },
+  {
+    id: "balanced",
+    label: "Balanced",
+    short: "Cepat · AX+OCR",
+    ram: "Rendah",
+    desc: "Apple prewarmed, wait event-driven, fallback klik Vision OCR cepat.",
+  },
+  {
+    id: "turbo",
+    label: "Turbo",
+    short: "Skydive · MLX/Vision",
+    ram: "M5 24GB",
+    desc: "Prioritas MLX lokal + Vision OCR akurat, 10 langkah, stop saat mouse digeser.",
+  },
+];
 
 const ACCORDION_KEY = "visipet_studio_accordions_v1";
 
@@ -527,6 +557,7 @@ export function GlassPanelApp() {
   const [panel] = useState(loadPanel);
   const [tab, setTab] = useState<Tab>(panel.tab);
   const [localMode, setLocalMode] = useState(panel.local);
+  const [pilotTier, setPilotTier] = useState<PilotTier>(panel.pilotTier);
   const localModeRef = useRef(localMode);
   localModeRef.current = localMode;
   const [studioSub, setStudioSub] = useState<StudioSub>(panel.studioSub);
@@ -687,9 +718,21 @@ export function GlassPanelApp() {
     setSaveFailed(!saveChat(messages));
   }, [messages]);
   useEffect(() => {
-    savePanel(tab, studioSub, localMode);
-    postHost({ type: "localMode", enabled: localMode });
-  }, [tab, studioSub, localMode]);
+    savePanel(tab, studioSub, localMode, pilotTier);
+    postHost({ type: "localMode", enabled: localMode, tier: pilotTier });
+    if (localMode && pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled)) {
+      controlMlx("status");
+    }
+  }, [tab, studioSub, localMode, pilotTier]);
+
+  function selectPilotTier(next: PilotTier) {
+    const releaseMlx = next === "eco" && mlx.running;
+    setPilotTier(next);
+    if (releaseMlx) {
+      postHost({ type: "localMode", enabled: localMode, tier: next, releaseMlx: true });
+      setMlx((prev) => ({ ...prev, running: false }));
+    }
+  }
 
   function startNewChatPage() {
     if (busy) cancelBrain();
@@ -2188,9 +2231,9 @@ export function GlassPanelApp() {
                   });
                 }}
                 disabled={localMode}
-                title={localMode ? "Local uses Apple Intelligence" : "Quick switch AI model, role mode, backup & voice cues"}
+                title={localMode ? `Local · ${PILOT_TIERS.find((t) => t.id === pilotTier)?.desc ?? "On device"}` : "Quick switch AI model, role mode, backup & voice cues"}
               >
-                <span>{localMode ? "On device" : headerBadge}</span>
+                <span>{localMode ? `Local · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}` : headerBadge}</span>
                 {!localMode && <Icon.ChevronDown />}
               </button>
             </div>
@@ -2585,7 +2628,15 @@ export function GlassPanelApp() {
               <span aria-hidden="true" />Local
             </button>
             <span className="chat-subbar-meta">
-              {localMode ? (settings.permissionMode === "restricted" ? "Hanya baca" : "Konfirmasi aksi sensitif") : settings.permissionMode === "full"
+              {localMode
+                ? settings.permissionMode === "restricted"
+                  ? "Hanya baca"
+                  : pilotTier === "eco"
+                    ? "Konfirmasi ketat"
+                    : settings.permissionMode === "full"
+                      ? "Auto aman · guard destruktif"
+                      : "Konfirmasi aksi"
+                : settings.permissionMode === "full"
                 ? "Full Access"
                 : settings.permissionMode === "restricted"
                   ? "Read Only"
@@ -2604,6 +2655,44 @@ export function GlassPanelApp() {
               </button>
             )}
           </div>
+          {localMode && (
+            <div className="pilot-resource-bar">
+              <div className="pilot-tier-group" role="radiogroup" aria-label="Pilih resource tier Local AI">
+                {PILOT_TIERS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={pilotTier === t.id}
+                    className={`pilot-tier-btn ${pilotTier === t.id ? "active" : ""} tier-${t.id}`}
+                    disabled={busy}
+                    title={`${t.label} (${t.ram}): ${t.desc}`}
+                    onClick={() => selectPilotTier(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="pilot-tier-meta">
+                <span>
+                  {pilotTier === "turbo" && mlx.running
+                    ? "MLX Live"
+                    : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
+                </span>
+                {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) && (
+                  <button
+                    type="button"
+                    className="pilot-mlx-chip"
+                    disabled={mlxBusy || busy}
+                    title={mlx.running ? "Stop MLX server untuk bebaskan RAM" : "Nyalakan MLX lokal untuk otak Turbo"}
+                    onClick={() => controlMlx(mlx.running ? "stop" : "start")}
+                  >
+                    {mlxBusy ? "…" : mlx.running ? "Stop MLX" : "+ MLX"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {localMode && !busy && (
             <div className="pilot-hints">
               {["Ringkas layar", "Buka Finder lalu baca layar"].map((example) => (
@@ -2880,6 +2969,54 @@ export function GlassPanelApp() {
             const accList = provKey ? (savedAccounts[provKey] ?? []) : [];
             return (
               <>
+                {renderAccordion(
+                  "ai.localPilot",
+                  "Local Agent Resources",
+                  `${localMode ? "ON" : "OFF"} · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}`,
+                  localMode,
+                  <>
+                    <div className="pilot-studio-cards" role="radiogroup" aria-label="Local AI resource profile">
+                      {PILOT_TIERS.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={pilotTier === t.id}
+                          className={`pilot-studio-card ${pilotTier === t.id ? "active" : ""}`}
+                          disabled={busy}
+                          onClick={() => selectPilotTier(t.id)}
+                        >
+                          <div className="pilot-studio-head">
+                            <strong>{t.label}</strong>
+                            <span>{t.ram}</span>
+                          </div>
+                          <div className="pilot-studio-desc">{t.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pill-wrap compact-gap" style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className={`gpill xs ${localMode ? "emerald" : ""}`}
+                        disabled={busy || listening}
+                        onClick={() => setLocalMode(!localMode)}
+                      >
+                        {localMode ? "Local Mode: ON" : "Aktifkan Local Mode"}
+                      </button>
+                      {(mlx.installed || sysInfo.mlxInstalled) && (
+                        <button
+                          type="button"
+                          className="gpill xs"
+                          disabled={mlxBusy}
+                          onClick={() => controlMlx(mlx.running ? "stop" : "start")}
+                        >
+                          {mlxBusy ? "Loading…" : mlx.running ? "Release MLX RAM" : "Warm M5 MLX"}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+
                 {renderAccordion(
                   "ai.provider",
                   "AI Provider & Model",

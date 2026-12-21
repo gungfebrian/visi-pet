@@ -30,7 +30,13 @@ test("bad data falls back without applying arbitrary fields", () => {
   data.set("visipet_chat_v1", "{");
   assert.deepEqual(loadChat(), []);
   savePanel("studio", "visi", true);
-  assert.deepEqual(loadPanel(), { tab: "studio", studioSub: "visi", local: true });
+  assert.deepEqual(loadPanel(), { tab: "studio", studioSub: "visi", local: true, pilotTier: "balanced" });
+  savePanel("chat", "ai", true, "turbo");
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "turbo" });
+  savePanel("chat", "ai", true, "eco");
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "eco" });
+  data.set("visipet_panel_v1", '{"tab":"chat","studioSub":"ai","local":true,"pilotTier":"invalid"}');
+  assert.deepEqual(loadPanel(), { tab: "chat", studioSub: "ai", local: true, pilotTier: "balanced" });
 });
 
 test("bounded text history excludes approvals and screen content; New Chat clears it", () => {
