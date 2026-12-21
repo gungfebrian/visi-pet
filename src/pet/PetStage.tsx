@@ -438,6 +438,11 @@ export function PetStage() {
   const [sttListening, setSttListening] = useState(false);
   const [sttText, setSttText] = useState("");
   const [sttLevel, setSttLevel] = useState(0);
+  const [skydiveState, setSkydiveState] = useState<{ active: boolean; mode: string; muted: boolean }>({
+    active: false,
+    mode: "drive",
+    muted: false,
+  });
   const sttListeningRef = useRef(false);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
@@ -701,6 +706,17 @@ export function PetStage() {
 
       if (cmd.timerPlacement === "left" || cmd.timerPlacement === "below") {
         setTimerPlacement(cmd.timerPlacement);
+        if (Object.keys(cmd).length === 1) return;
+      }
+
+      if (cmd.skydive && typeof cmd.skydive === "object") {
+        const s = cmd.skydive as Record<string, unknown>;
+        setSkydiveState((prev) => ({
+          active: typeof s.active === "boolean" ? s.active : prev.active,
+          mode: typeof s.mode === "string" ? s.mode : prev.mode,
+          muted: typeof s.muted === "boolean" ? s.muted : prev.muted,
+        }));
+        if (s.active === true) markAliveWake(2400);
         if (Object.keys(cmd).length === 1) return;
       }
       markAliveWake(2400);
@@ -1075,6 +1091,46 @@ export function PetStage() {
         <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
+      <button
+        type="button"
+        className={`skydive-float-btn ${skydiveState.active ? "is-active" : ""} mode-${skydiveState.mode} ${skydiveState.muted ? "is-muted" : ""}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          postHost({ type: "toggleSkydive" });
+        }}
+        title={
+          skydiveState.active
+            ? `Skydive Live (${skydiveState.mode}) — Klik untuk Stop (⌃⌥D)`
+            : "Mulai Skydive Live Hands-Free (⌃⌥D)"
+        }
+        aria-label={skydiveState.active ? "Stop Skydive Live" : "Mulai Skydive Live"}
+        aria-pressed={skydiveState.active}
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 11a8 8 0 0 1 16 0Z" />
+          <path d="M4 11l8 7 8-7" />
+          <path d="M12 3v15" />
+          <circle cx="12" cy="19.5" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+        {skydiveState.active && (
+          <span
+            className={`skydive-float-dot ${skydiveState.muted ? "is-muted" : skydiveState.mode === "guide" ? "is-guide" : "is-live"}`}
+            aria-hidden="true"
+          />
+        )}
+      </button>
       {studyBar && (
         <div
           className={`study-dock-below ${isSideTimer ? "is-side-left" : ""} ${studyBar.phase === "break" ? "is-break" : ""} ${studyBar.paused ? "is-paused" : ""}`}

@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var openChatMenuItem: NSMenuItem?
     private var voiceCmdMenuItem: NSMenuItem?
     private var muteVoiceMenuItem: NSMenuItem?
+    private var skydiveMenuItem: NSMenuItem?
     private var studyStatusMenuItem: NSMenuItem!
 
     private var httpLock = NSLock()
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastDoneCueAt: Date = .distantPast
     private var activeProvider: String = "antigravity-cli"
     private var activeModel: String = CliBridge.defaultAntigravityModel
+    private var activeApiKey: String = ""
     private var httpListener: NWListener?
     private var hotKeyHandlerInstalled = false
     private var hotKeyRef: EventHotKeyRef?
@@ -78,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var muteHotKeyRef: EventHotKeyRef?
     private var cancelVoiceHotKeyRef: EventHotKeyRef?
     private var cancelTaskHotKeyRef: EventHotKeyRef?
+    private var skydiveHotKeyRef: EventHotKeyRef?
     private var fnEventTap: CFMachPort?
     private var fnRunLoopSource: CFRunLoopSource?
     private var rightOptGlobalMonitor: Any?
@@ -135,6 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         wireBehaviorEngine()
         wireStudyEngine()
         wireAgentEngine()
+        pilot.agentEngine = agentEngine
+        pilot.activeProviderConfig = { [weak self] in
+            guard let self else { return ("antigravity-cli", CliBridge.defaultAntigravityModel, "") }
+            return (self.activeProvider, self.activeModel, self.activeApiKey)
+        }
         pilot.policy = { [weak self] in self?.agentEngine.policy ?? AgentPolicy(masterEnabled: false) }
         pilot.target = {
             if let front = NSWorkspace.shared.frontmostApplication,
@@ -148,6 +156,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if approval != nil { self.setGlassOpen(true, tab: "chat") }
             self.sendPetCommand(["thinkingBar": approval == nil ? stage : "Konfirmasi di Chat"])
             self.sendGlassEvent(["type": "pilotProgress", "stage": stage, "approval": approval ?? ""])
+        }
+        SkydiveOverlay.shared.onControlAction = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case "cycleMode":
+                self.applySkydiveSession(active: self.pilot.skydiveActive, mode: self.pilot.mode.next, muted: self.pilot.micMuted, showToast: false)
+            case "toggleMute":
+                self.applySkydiveSession(active: self.pilot.skydiveActive, mode: self.pilot.mode, muted: !self.pilot.micMuted, showToast: false)
+            case "stop":
+                self.applySkydiveSession(active: false, mode: self.pilot.mode, muted: false, showToast: true)
+            default:
+                break
+            }
         }
         registerGlobalHotkey()
         // Track the last active external macOS app (0% CPU observer!) so type_text & press_key always land in Gung's real app!
@@ -208,6 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         stillThinkingTimer?.invalidate()
+        pilot.setSkydiveSession(active: false)
+        voiceEngine.setSkydiveContinuous(false, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
         pilot.cancel()
         studyEngine.stop()
         behaviorEngine.stop()
@@ -237,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let mhk = muteHotKeyRef { UnregisterEventHotKey(mhk); muteHotKeyRef = nil }
         if let chk = cancelVoiceHotKeyRef { UnregisterEventHotKey(chk); cancelVoiceHotKeyRef = nil }
         if let xhk = cancelTaskHotKeyRef { UnregisterEventHotKey(xhk); cancelTaskHotKeyRef = nil }
+        if let shk = skydiveHotKeyRef { UnregisterEventHotKey(shk); skydiveHotKeyRef = nil }
         if let tap = fnEventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let src = fnRunLoopSource {
@@ -323,6 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                             AppDelegate.sharedDelegate?.cancelVoiceFromHotkey()
                         } else if hkID.id == 8 {
                             AppDelegate.sharedDelegate?.cancelBackgroundTasks()
+                        } else if hkID.id == 9 {
+                            AppDelegate.sharedDelegate?.toggleSkydiveFromAnywhere()
                         } else {
                             AppDelegate.sharedDelegate?.toggleGlassFromHotkey()
                         }
@@ -363,10 +389,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 4), GetApplicationEventTarget(), 0, &legacyVoiceHotKeyRef)
         }
 
-        // 3. Timer (id 3 = ⌃⌥F), Mute/Unmute Voice (id 6 = ⌃⌥S), & Cancel Running Background Task (id 8 = ⌃⌥X)
+        // 3. Timer (id 3 = ⌃⌥F), Mute/Unmute Voice (id 6 = ⌃⌥S), Cancel Task (id 8 = ⌃⌥X), & Skydive Live (id 9 = ⌃⌥D)
         RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 3), GetApplicationEventTarget(), 0, &focusHotKeyRef)
         RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 6), GetApplicationEventTarget(), 0, &muteHotKeyRef)
         RegisterEventHotKey(UInt32(kVK_ANSI_X), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 8), GetApplicationEventTarget(), 0, &cancelTaskHotKeyRef)
+        RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(controlKey | optionKey), EventHotKeyID(signature: sig, id: 9), GetApplicationEventTarget(), 0, &skydiveHotKeyRef)
 
         // 4. On-Demand Fn+Space / Fn+Tab CGEventTap (0% overhead unless actually chosen!)
         var fnTapActive = true
@@ -566,6 +593,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func toggleVoiceMuteFromAnywhere() {
         applyVoiceMuted(!voicePrefs.autoSpeak, showPetPill: true)
+    }
+
+    private func toggleSkydiveFromAnywhere() {
+        if !petPanel.isVisible {
+            isSnoozed = false
+            snoozeItem.state = .off
+            petPanel.orderFrontRegardless()
+            sendPetPower(paused: false)
+        }
+        applySkydiveSession(active: !pilot.skydiveActive, mode: pilot.mode, muted: false, showToast: true)
+    }
+
+    private func applySkydiveSession(
+        active: Bool,
+        mode nextMode: SkydiveMode? = nil,
+        muted nextMuted: Bool? = nil,
+        tier nextTier: PilotTier? = nil,
+        hud nextHud: Bool? = nil,
+        showToast: Bool = true
+    ) {
+        if let nextTier {
+            pilot.configure(tier: nextTier, localEnabled: localMode || active, hud: nextHud)
+        } else if let nextHud {
+            pilot.configure(tier: pilot.tier, localEnabled: localMode || active, hud: nextHud)
+        }
+        let resolvedMode = nextMode ?? pilot.mode
+        let resolvedMuted = active ? (nextMuted ?? pilot.micMuted) : false
+        if active && voiceEngine.isListeningActive && !voiceEngine.isSkydiveContinuous {
+            setVoiceCancelHotkeyActive(false)
+            voiceEngine.cancelListening()
+        }
+        pilot.setSkydiveSession(active: active, mode: resolvedMode, muted: resolvedMuted)
+        if active {
+            voiceEngine.setSkydiveContinuous(true, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
+            voiceEngine.setSkydiveMicMuted(resolvedMuted)
+        } else {
+            voiceEngine.setSkydiveContinuous(false, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
+        }
+        skydiveMenuItem?.state = active ? .on : .off
+        skydiveMenuItem?.title = active ? "Stop Skydive Live (⌃⌥D)" : "Skydive Live Hands-Free (⌃⌥D)"
+        var petPayload: [String: Any] = [
+            "skydive": [
+                "active": active,
+                "mode": pilot.mode.rawValue,
+                "muted": pilot.micMuted
+            ]
+        ]
+        if showToast {
+            petPayload["pill"] = active ? "🪂 Skydive · \(pilot.mode.displayName)" : "Skydive Off"
+            petPayload["pillDuration"] = 1500
+        }
+        sendPetCommand(petPayload)
+        sendGlassEvent([
+            "type": "skydiveState",
+            "active": active,
+            "mode": pilot.mode.rawValue,
+            "muted": pilot.micMuted
+        ])
     }
 
     private func applyVoiceMuted(_ muted: Bool, showPetPill: Bool) {
@@ -823,9 +908,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
                 self.sendPetCommand(petCmd)
             }
+            if self.voiceEngine.isSkydiveContinuous && (payload["isFinal"] as? Bool) == true {
+                return
+            }
             var ev = payload
             ev["type"] = "stt"
             self.sendGlassEvent(ev)
+        }
+        voiceEngine.onSkydivePartial = { [weak self] partial in
+            guard let self = self, self.pilot.skydiveActive else { return }
+            let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            SkydiveOverlay.shared.updateLiveCaption("🎙 \(trimmed)", isActing: false)
+            self.sendGlassEvent(["type": "skydivePartial", "text": "🎙 \(trimmed)"])
+            self.pilot.speculativePreFocus(trimmed)
+        }
+        voiceEngine.onSkydiveBargeIn = { [weak self] in
+            guard let self = self, self.pilot.skydiveActive else { return }
+            SkydiveOverlay.shared.updateLiveCaption("🎙 Mendengarkan instruksi baru…", isActing: false)
+            self.sendGlassEvent(["type": "skydivePartial", "text": "🎙 Mendengarkan instruksi baru…"])
+        }
+        voiceEngine.onSkydiveAutoSleep = { [weak self] in
+            guard let self = self else { return }
+            self.applySkydiveSession(active: false, mode: self.pilot.mode, muted: false, showToast: true)
+        }
+        voiceEngine.onSkydiveTurn = { [weak self] transcript in
+            guard let self = self, self.pilot.skydiveActive else { return }
+            let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            self.pilot.resetSpeculativeState()
+            SkydiveOverlay.shared.updateLiveCaption("⚡ \(clean)", isActing: true)
+            self.sendGlassEvent(["type": "skydivePartial", "text": "⚡ \(clean)"])
+            self.sendPetCommand(["activity": "working", "thinkingBar": String(clean.prefix(28))])
+            self.pilot.steer(clean) { [weak self] reply, ok in
+                guard let self = self else { return }
+                self.sendPetCommand([
+                    "activity": "idle",
+                    "thinkingBar": NSNull(),
+                    "feeling": ok ? "calm" : "curious",
+                    "hold": 2.0
+                ])
+                self.sendGlassEvent([
+                    "type": "skydiveTurnLog",
+                    "userText": clean,
+                    "replyText": reply,
+                    "mode": self.pilot.mode.rawValue,
+                    "localOnly": self.localMode,
+                    "ephemeral": self.pilot.usedWindow
+                ])
+                self.sendGlassEvent(["type": "skydivePartial", "text": ""])
+                if self.pilot.skydiveActive {
+                    let idleCap = self.pilot.micMuted ? "🔇 Mic dijeda" : "🎙 Mendengarkan perintah…"
+                    SkydiveOverlay.shared.updateLiveCaption(idleCap, isActing: false)
+                }
+                if self.voicePrefs.autoSpeak && !reply.isEmpty && reply.count <= 170 && !reply.contains("\n") {
+                    self.speakAnnouncement(reply)
+                }
+            }
         }
     }
 
@@ -1368,15 +1507,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if localMode && nextTier == .eco && body["releaseMlx"] as? Bool == true {
                 CliBridge.stopMlxServer { _ in }
             }
+        case "toggleSkydive":
+            toggleSkydiveFromAnywhere()
+        case "setSkydive":
+            let active = body["active"] as? Bool == true
+            let nextMode = (body["mode"] as? String).map(SkydiveMode.init(rawOrDefault:))
+            let nextTier = (body["tier"] as? String).map(PilotTier.init(rawOrDefault:))
+            let nextHud = body["hud"] as? Bool
+            applySkydiveSession(active: active, mode: nextMode, muted: active ? false : false, tier: nextTier, hud: nextHud, showToast: true)
+        case "setSkydiveMode":
+            let nextMode = SkydiveMode(rawOrDefault: body["mode"] as? String)
+            pilot.setMode(nextMode)
+            sendPetCommand(["skydive": ["active": pilot.skydiveActive, "mode": nextMode.rawValue, "muted": pilot.micMuted]])
+            sendGlassEvent(["type": "skydiveState", "active": pilot.skydiveActive, "mode": nextMode.rawValue, "muted": pilot.micMuted])
+        case "setSkydiveMute":
+            let muted = body["muted"] as? Bool == true
+            applySkydiveSession(active: pilot.skydiveActive, mode: pilot.mode, muted: muted, showToast: false)
         case "pilotStart":
             guard senderWebView === glassWebView, let id = body["id"] as? String,
                   let text = body["text"] as? String else { return }
-            guard localMode else {
-                resolveProxy(on: senderWebView, id: id, payload: ["ok": false, "reply": "Aktifkan Local dulu."])
+            guard localMode || pilot.skydiveActive else {
+                resolveProxy(on: senderWebView, id: id, payload: ["ok": false, "reply": "Aktifkan Skydive atau Local dulu."])
                 return
             }
             let showResult = isGlassOpen
-            pilot.start(text) { [weak self] reply, ok in
+            pilot.steer(text) { [weak self] reply, ok in
                 guard let self else { return }
                 if showResult && self.pilot.usedWindow && !self.isGlassOpen && !self.isSnoozed && !Task.isCancelled {
                     self.setGlassOpen(true, tab: "chat")
@@ -1856,15 +2011,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "syncProvider":
             let provider = (body["provider"] as? String) ?? "antigravity-cli"
             let model = ((body["model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let key = body["apiKey"] as? String {
+                activeApiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             activeProvider = provider
             activeModel = model.isEmpty ? CliBridge.defaultAntigravityModel : model
-            if provider == "antigravity-cli" {
-                // Lazy warm: only warm when GlassPanel is actually open (0 MB agy worker at boot until needed!)
-                if isGlassOpen {
-                    CliBridge.warmAntigravity(model: activeModel)
+            if provider == "antigravity-cli" || pilot.skydiveActive {
+                if isGlassOpen || pilot.skydiveActive {
+                    CliBridge.warmAntigravity(model: provider == "antigravity-cli" ? activeModel : CliBridge.defaultAntigravityModel)
                 }
             } else {
-                // Immediately release ~212 MB Antigravity worker when user is on another provider!
                 CliBridge.resetAntigravityWorker(rewarm: false)
             }
             if provider != "mlx-local" {
@@ -2427,6 +2583,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let voiceItem = NSMenuItem(title: "Voice Command (\(Self.hotkeyLabel(voiceHotkeyPreset)))", action: #selector(voiceCommandMenu), keyEquivalent: "")
         voiceCmdMenuItem = voiceItem
         menu.addItem(voiceItem)
+        let skydiveItem = NSMenuItem(title: "Skydive Live Hands-Free (⌃⌥D)", action: #selector(toggleSkydiveMenu), keyEquivalent: "")
+        skydiveMenuItem = skydiveItem
+        menu.addItem(skydiveItem)
         let muteItem = NSMenuItem(title: "Mute Voice (⌃⌥S)", action: #selector(toggleMuteVoiceMenu), keyEquivalent: "")
         muteVoiceMenuItem = muteItem
         menu.addItem(muteItem)
@@ -2492,6 +2651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func toggleGlassMenu() { setGlassOpen(!isGlassOpen) }
     @objc private func voiceCommandMenu() { triggerVoiceHotkey() }
+    @objc private func toggleSkydiveMenu() { toggleSkydiveFromAnywhere() }
     @objc private func cancelBackgroundMenu() { cancelBackgroundTasks() }
     @objc private func toggleMuteVoiceMenu() { toggleVoiceMuteFromAnywhere() }
     @objc private func openFocusMenu() { triggerFocusHotkey() }
@@ -2502,6 +2662,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         isSnoozed.toggle()
         snoozeItem.state = isSnoozed ? .on : .off
         if isSnoozed {
+            if pilot.skydiveActive {
+                applySkydiveSession(active: false, mode: pilot.mode, muted: false, showToast: false)
+            }
             pilot.cancel()
             voiceEngine.stopSpeaking()
             voiceEngine.cancelListening()
@@ -2604,10 +2767,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let petURL = URL(string: "http://127.0.0.1:\(self.serverPort)/pet.html") {
-                        self.petWebView.load(URLRequest(url: petURL))
+                        self.petWebView.load(URLRequest(url: petURL, cachePolicy: .reloadIgnoringLocalCacheData))
                     }
                     if let glassURL = URL(string: "http://127.0.0.1:\(self.serverPort)/glass.html") {
-                        self.glassWebView.load(URLRequest(url: glassURL))
+                        self.glassWebView.load(URLRequest(url: glassURL, cachePolicy: .reloadIgnoringLocalCacheData))
                     }
                 }
             }
@@ -2649,7 +2812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func sendResponse(conn: NWConnection, status: String, contentType: String, body: Data) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: http://127.0.0.1:\(serverPort)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: http://127.0.0.1:\(serverPort)\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
         conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
