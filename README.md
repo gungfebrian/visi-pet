@@ -1,10 +1,34 @@
-# VisiPet `v4.3.0` — Native macOS Liquid Glass AI Companion & Personal Agent
+# VisiPet `v4.4.0` — Native macOS Liquid Glass AI Companion & Personal Agent
 
 A native macOS floating 3D AI companion and autonomous desktop agent built for **Apple Silicon**, combining [`visi-react`](https://github.com/joshkim456/visi) WebGL expressions, genuine macOS `NSGlassEffectView` Liquid Glass, multi-provider AI failover, offline M5 voice cloning & speech recognition, and a distraction-free 2-mode Timer HUD.
 
-> **Current Version:** `v4.3.0` (`CFBundleVersion 430`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
+> **Current Version:** `v4.4.0` (`CFBundleVersion 440`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ---
+
+## Local mode in v4.4.0
+
+Open **Chat → Local**. The green indicator means typed messages and voice commands use the on-device route. Turn Local off to return to your configured chat provider. The switch is saved across launches. Existing integrations outside Local chat have their own settings.
+
+| Try | Result |
+| --- | --- |
+| `Buka Finder lalu baca layar` | Opens Finder and lists readable labels in its focused window. |
+| `Ringkas layar` | Asks Apple's on-device model to summarize the window text. |
+| `Ringkas layar OCR` | Uses ScreenCaptureKit and Vision to read one matching window in memory. |
+| `Klik Search lalu ketik laporan` | Looks for Search, then asks before inserting text in a supported focused field. |
+| `Klik tombol untuk berbagi` | Asks the model to select from available controls and shows the proposed target for approval. |
+
+- Use up to six explicit steps joined by `lalu`, `kemudian`, or `then`. Only the command parser creates actions. The model can choose a control from a bounded list. It cannot run scripts. Local tasks have no cloud fallback.
+- Accessibility is needed for window inspection, clicks and text insertion. Explicit OCR also needs Screen Recording. The target is the frontmost app or the last active external app while VisiPet has focus. Apps with custom canvases or limited accessibility support may expose few usable controls. OCR reads text and does not enable coordinate clicking.
+- A short list of exactly named navigation buttons runs automatically. Other clicks and text insertion require confirmation within 45 seconds. An ambiguous or changed target stops execution. Use Stop or **⌃⌥X** to cancel pending steps. Completed steps cannot be undone this way.
+- Apple Intelligence must be available on macOS 26+ for model answers and semantic selection. Direct commands work without the model. Local voice prefers cached Qwen3-ASR via the existing voice-lab Python environment, otherwise it requires an on-device Apple Speech locale. The voice worker uses cached assets only.
+- The app restores the avatar, size, pinned position, panel tabs, preferences and current text conversation. Dragging pins the avatar. Chat history uses local WebKit storage in plain text, up to 80 messages, 32,000 characters per message and 256,000 total. **New Chat** clears this conversation. Local messages are excluded from regular provider context. Window-derived replies, screenshots, approvals and running jobs are excluded from saved chat. Previous builds cannot restore choices they never saved.
+
+### Build without installing
+
+Run `npm run build:preview` to typecheck, compile and verify the ad-hoc signed bundle at `dist-macos/VisiPet.app`. This leaves the installed app and the running session alone. Both builds use the same port and bundle identifier, so run only one at a time. The normal `build:pet` command below replaces the installed app.
+
+Run `bash tests/run.sh` with a current Swift SDK and Node 24+ for persistence, command parsing, policy and cancellation tests. Add `--model` for an optional on-device smoke test or `--leaks` to inspect the isolated Swift test process. These checks do not cover the full app, WebKit GPU process or physical microphone.
 
 ## Highlights in `v4.3.0`
 
@@ -36,13 +60,9 @@ A native macOS floating 3D AI companion and autonomous desktop agent built for *
 
 ---
 
-## Zero-Waste Resource Discipline (Apple Silicon M5)
+## Resource management
 
-- **Idle footprint:** `~105–145 MB` app RAM, **`0 MB` idle workers** (`agy`, `mlx_lm`, `local_tts_worker.py`, `Ollama` all auto-reap on idle or when switched off).
-- **Voice OFF:** `0 MB` Python TTS/STT RAM and `0 Hz` CoreAudio HAL IOProc.
-- **Fast M5 Voice Cloning (TTS):** Kyutai **Pocket-TTS 100M** (~395ms warm), **Chatterbox-Turbo 8-bit 350M**, **Piper ID ONNX** (~65ms), **OmniVoice MLX**, and **Apple Native** (`0 MB`).
-
----
+Stationary hover checks use a 12 Hz timer. Active motion uses 60 Hz. Snooze and display sleep suspend motion and window tracking. Eco mode limits rendering to 30 fps even during boosts. Voice capture has a 45-second deadline. Actual memory usage depends on WebKit, model selection and the current workload.
 
 ## Build & Update In-Place
 

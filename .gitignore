@@ -8,3 +8,7 @@ VisiPet.app/
 *.tmp
 .env
 .env.*
+
+dist-macos/
+__pycache__/
+*.pyc

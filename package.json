@@ -1,12 +1,13 @@
 {
   "name": "visi-pet",
   "private": true,
-  "version": "4.3.0",
+  "version": "4.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "build:preview": "bash macos/build-app.sh --preview",
     "build:pet": "bash macos/build-app.sh",
     "pet": "bash macos/build-app.sh && open /Applications/VisiPet.app"
   },
