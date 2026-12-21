@@ -49,18 +49,20 @@ export function saveAvatar(cmd: Record<string, unknown>, live: Pick<Avatar, "hea
 
 export type Tab = "chat" | "focus" | "tasks" | "studio";
 export type StudioSub = "ai" | "voice" | "visi" | "system";
+export type PilotTier = "eco" | "balanced" | "turbo";
 
-export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean } {
+export function loadPanel(): { tab: Tab; studioSub: StudioSub; local: boolean; pilotTier: PilotTier } {
   const s = read(PANEL);
   return {
     tab: ["chat", "focus", "tasks", "studio"].includes(s?.tab) ? s.tab : "chat",
     studioSub: ["ai", "voice", "visi", "system"].includes(s?.studioSub) ? s.studioSub : "ai",
     local: s?.local === true,
+    pilotTier: s?.pilotTier === "eco" || s?.pilotTier === "turbo" ? s.pilotTier : "balanced",
   };
 }
 
-export function savePanel(tab: Tab, studioSub: StudioSub, local: boolean) {
-  return write(PANEL, { tab, studioSub, local });
+export function savePanel(tab: Tab, studioSub: StudioSub, local: boolean, pilotTier: PilotTier = "balanced") {
+  return write(PANEL, { tab, studioSub, local, pilotTier });
 }
 
 // Text only. Never rehydrate approvals, screen attachments, pending actions or jobs.
