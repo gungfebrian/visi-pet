@@ -2885,269 +2885,912 @@ input[type="range"] {
 .pilot-approval .approval-detail, .pilot-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ============================================================
-   Skydive v6.0 — Always-Visible Pill, Mode Switcher & Live Feed
+   VisiPet v7.0 — Consumer Production Liquid Glass & Animated Icons
    ============================================================ */
-.chat-subbar-left {
+
+/* Compact 52px Header */
+.header.v7-header {
+  height: 52px;
+  min-height: 52px;
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+.v7-header .brand {
+  gap: 8px;
+}
+
+.v7-header .brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+}
+
+.v7-header .brand-row {
+  gap: 5px;
+}
+
+.v7-header .brand-row h1 {
+  font-size: 14px;
+  max-width: 82px;
+}
+
+.v7-header .brand-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.v7-header .header-actions {
+  gap: 5px;
+}
+
+.gpill.icon-only.header-btn {
+  width: 30px;
+  height: 30px;
+}
+
+/* Always-Clickable Unified Brain Pill */
+.meta-pill.brain-pill {
+  gap: 4px;
+  padding: 2.5px 7px;
+  max-width: 118px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--ink);
+}
+
+.meta-pill.brain-pill.is-local {
+  background: rgba(66, 222, 167, 0.12);
+  border-color: rgba(98, 240, 191, 0.3);
+  color: #b5f7dc;
+}
+
+.meta-pill.brain-pill:hover,
+.meta-pill.brain-pill.open {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.brain-pill-chev {
+  opacity: 0.72;
+  transition: transform 0.2s var(--ease-glass);
+}
+
+.meta-pill.brain-pill.open .brain-pill-chev {
+  transform: rotate(180deg);
+}
+
+/* Header Live Co-Pilot & Voice Buttons */
+.header-btn.live-btn.is-live.mode-drive {
+  background: linear-gradient(135deg, rgba(61, 220, 132, 0.28), rgba(16, 48, 38, 0.52));
+  color: #86efac;
+  box-shadow:
+    inset 0 1px 1px rgba(200, 255, 222, 0.34),
+    0 0 12px rgba(61, 220, 132, 0.26);
+}
+
+.header-btn.live-btn.is-live.mode-guide {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(14, 42, 54, 0.52));
+  color: #7dd3fc;
+  box-shadow:
+    inset 0 1px 1px rgba(186, 230, 253, 0.34),
+    0 0 12px rgba(56, 189, 248, 0.26);
+}
+
+.header-btn.live-btn.is-live.mode-ghost {
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.28), rgba(34, 24, 56, 0.52));
+  color: #ddd6fe;
+  box-shadow:
+    inset 0 1px 1px rgba(221, 214, 254, 0.34),
+    0 0 12px rgba(167, 139, 250, 0.26);
+}
+
+.header-btn.live-btn.is-live.is-muted {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(48, 34, 14, 0.52));
+  color: #fde68a;
+  box-shadow: inset 0 1px 1px rgba(254, 243, 199, 0.28);
+}
+
+.header-btn.voice-on {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--ink);
+}
+
+.header-btn.voice-on.is-speaking {
+  background: #ffffff;
+  color: #111216;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.32);
+}
+
+/* Unified Brain Popover Controls */
+.brain-source-seg {
+  flex: 1;
+}
+
+.brain-source-seg button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  flex-shrink: 0;
 }
 
-.skydive-toggle {
-  gap: 4px;
-  padding: 3px 8px;
-}
-
-.skydive-toggle.is-live {
-  background: linear-gradient(135deg, rgba(66, 222, 167, 0.22), rgba(16, 48, 40, 0.42));
-  border-color: rgba(98, 240, 191, 0.62);
-  color: #86efac;
-  box-shadow: 0 0 10px rgba(98, 240, 191, 0.2);
-}
-
-.skydive-toggle.is-live.mode-guide {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(14, 44, 54, 0.44));
-  border-color: rgba(103, 232, 249, 0.62);
-  color: #7ceeff;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
-}
-
-.skydive-toggle.is-live.mode-ghost {
-  background: linear-gradient(135deg, rgba(167, 139, 250, 0.22), rgba(32, 24, 54, 0.44));
-  border-color: rgba(196, 181, 253, 0.56);
-  color: #ddd6fe;
-  box-shadow: 0 0 10px rgba(167, 139, 250, 0.2);
-}
-
-.skydive-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: #62f0bf;
-  box-shadow: 0 0 6px rgba(98, 240, 191, 0.85);
-  flex-shrink: 0;
-}
-
-.skydive-pill-dot.is-guide {
-  background: #38bdf8;
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85);
-}
-
-.skydive-pill-dot.is-muted {
-  background: #fbbf24;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.85);
-}
-
-.skydive-strip {
-  margin: 0 12px 5px;
-  padding: 6px 8px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.skydive-strip.is-live {
-  background: linear-gradient(
-    145deg,
-    rgba(20, 48, 42, 0.42),
-    rgba(16, 20, 28, 0.56)
-  );
-  border-color: rgba(98, 240, 191, 0.34);
-}
-
-.skydive-strip.is-live.mode-guide {
-  background: linear-gradient(
-    145deg,
-    rgba(16, 44, 56, 0.44),
-    rgba(16, 20, 28, 0.56)
-  );
-  border-color: rgba(103, 232, 249, 0.34);
-}
-
-.skydive-strip.is-live.mode-ghost {
-  background: linear-gradient(
-    145deg,
-    rgba(36, 28, 58, 0.42),
-    rgba(16, 20, 28, 0.56)
-  );
-  border-color: rgba(196, 181, 253, 0.32);
-}
-
-.skydive-strip-row {
+.quick-tray-subhead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-width: 0;
 }
 
-.skydive-mode-group {
+.ondevice-tray-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ondevice-tray-box .seg-mini button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ondevice-card-info {
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hairline);
+}
+
+.inline-meta-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ============================================================
+   Single 36px Frosted Live Strip (Chat Tab — ONLY When Active!)
+   ============================================================ */
+.live-strip {
+  height: 36px;
+  min-height: 36px;
+  margin: 0 12px 4px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, rgba(20, 48, 42, 0.54), rgba(16, 18, 26, 0.62));
+  border: 1px solid rgba(98, 240, 191, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.25);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  transition: border-color 0.22s ease, background 0.22s ease;
+}
+
+.live-strip.mode-guide {
+  background: linear-gradient(135deg, rgba(16, 44, 58, 0.54), rgba(16, 18, 26, 0.62));
+  border-color: rgba(103, 232, 249, 0.36);
+}
+
+.live-strip.mode-ghost {
+  background: linear-gradient(135deg, rgba(38, 28, 60, 0.54), rgba(16, 18, 26, 0.62));
+  border-color: rgba(196, 181, 253, 0.34);
+}
+
+.live-strip.is-muted {
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.live-mode-pills {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: 9999px;
-  background: rgba(0, 0, 0, 0.28);
-  border: 1px solid var(--hairline);
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
 }
 
-.skydive-mode-group.is-full {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  width: 100%;
-}
-
-.skydive-mode-btn {
+.live-mode-pill {
   appearance: none;
-  border: 0;
+  border: none;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 9999px;
   background: transparent;
   color: var(--ink-muted);
   font-family: inherit;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background 0.2s var(--ease-spring), color 0.16s ease, padding 0.22s var(--ease-spring);
 }
 
-.skydive-mode-btn:hover {
+.live-mode-pill:hover {
   color: var(--ink);
 }
 
-.skydive-mode-btn:focus-visible {
-  outline: 2px solid rgba(98, 240, 191, 0.75);
-  outline-offset: 1px;
+.live-mode-pill.active {
+  padding: 0 9px;
 }
 
-.skydive-mode-btn.active.mode-drive {
-  background: rgba(66, 222, 167, 0.22);
+.live-mode-pill.active.mode-drive {
+  background: rgba(61, 220, 132, 0.22);
   color: #86efac;
 }
 
-.skydive-mode-btn.active.mode-guide {
+.live-mode-pill.active.mode-guide {
   background: rgba(56, 189, 248, 0.22);
-  color: #7ceeff;
+  color: #7dd3fc;
 }
 
-.skydive-mode-btn.active.mode-ghost {
+.live-mode-pill.active.mode-ghost {
   background: rgba(167, 139, 250, 0.24);
   color: #ddd6fe;
 }
 
-.skydive-mode-hint {
-  font-size: 10.5px;
-  color: var(--ink-muted);
+.live-mode-label {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  animation: vpFadeSlideIn 0.2s var(--ease-spring);
 }
 
-.skydive-live-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.3);
-  border: 1px solid rgba(98, 240, 191, 0.26);
-  min-width: 0;
-}
-
-.skydive-live-banner.is-muted {
-  border-color: rgba(251, 191, 36, 0.32);
-}
-
-.skydive-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: #62f0bf;
-  box-shadow: 0 0 8px rgba(98, 240, 191, 0.8);
-  flex-shrink: 0;
-  animation: skydivePulse 1.8s ease-in-out infinite;
-}
-
-.skydive-live-dot.is-guide {
-  background: #38bdf8;
-  box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
-}
-
-.skydive-live-dot.is-muted {
-  background: #fbbf24;
-  box-shadow: none;
-  animation: none;
-}
-
-@keyframes skydivePulse {
-  0%, 100% { opacity: 0.55; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1.12); }
-}
-
-.skydive-live-text {
+.live-strip-text {
   flex: 1;
   min-width: 0;
   font-size: 11px;
   font-weight: 500;
-  color: var(--ink);
+  color: var(--ink-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.skydive-live-actions {
+.live-strip-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
 
-.skydive-mini-btn {
+.live-icon-btn {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.08);
   color: var(--ink);
-  font-family: inherit;
-  font-size: 9.5px;
-  font-weight: 600;
-  padding: 2.5px 7px;
-  border-radius: 9999px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
   cursor: pointer;
-  white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
 }
 
-.skydive-mini-btn:hover {
+.live-icon-btn:hover {
   background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.34);
+  border-color: rgba(255, 255, 255, 0.3);
 }
 
-.skydive-mini-btn.is-muted {
-  border-color: rgba(251, 191, 36, 0.42);
-  background: rgba(251, 191, 36, 0.16);
+.live-icon-btn:active {
+  transform: scale(0.92);
+}
+
+.live-icon-btn.is-muted {
+  background: rgba(251, 191, 36, 0.2);
+  border-color: rgba(251, 191, 36, 0.45);
   color: #fde68a;
 }
 
-.skydive-mini-btn.is-stop {
-  border-color: rgba(248, 113, 113, 0.38);
-  background: rgba(248, 113, 113, 0.14);
+.live-icon-btn.is-stop {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.36);
   color: #fecaca;
 }
 
-.skydive-mini-btn.is-stop:hover {
-  background: rgba(248, 113, 113, 0.28);
-  border-color: rgba(248, 113, 113, 0.6);
+.live-icon-btn.is-stop:hover {
+  background: rgba(248, 113, 113, 0.3);
+  border-color: rgba(248, 113, 113, 0.62);
 }
 
-.skydive-studio-box {
+/* ============================================================
+   Chat Viewport, Floating New Chat & Welcome Quick Chips
+   ============================================================ */
+.chat-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-float-new {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 8;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(18, 20, 26, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink-secondary);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+  transition: background 0.18s ease, color 0.16s ease, border-color 0.18s ease, transform 0.14s ease;
+}
+
+.chat-float-new:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: var(--ink);
+}
+
+.chat-float-new:active {
+  transform: scale(0.93);
+}
+
+.save-warn-bar {
+  margin: 0 12px 4px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+  font-size: 11px;
+}
+
+.welcome-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.welcome-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.16s ease, transform 0.14s ease;
+}
+
+.welcome-chip:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.welcome-chip:active {
+  transform: scale(0.97);
+}
+
+/* ============================================================
+   Studio -> Brain Visual Mode Cards
+   ============================================================ */
+.mode-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.mode-visual-card {
+  appearance: none;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  padding: 9px 7px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.18s ease, transform 0.15s ease;
+}
+
+.mode-visual-card:hover {
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--ink);
+}
+
+.mode-visual-card strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mode-visual-card span {
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: var(--ink-muted);
+}
+
+.mode-visual-card.active.mode-drive {
+  background: rgba(61, 220, 132, 0.13);
+  border-color: rgba(98, 240, 191, 0.45);
+  color: #86efac;
+}
+
+.mode-visual-card.active.mode-guide {
+  background: rgba(56, 189, 248, 0.13);
+  border-color: rgba(103, 232, 249, 0.45);
+  color: #7dd3fc;
+}
+
+.mode-visual-card.active.mode-ghost {
+  background: rgba(167, 139, 250, 0.15);
+  border-color: rgba(196, 181, 253, 0.45);
+  color: #ddd6fe;
+}
+
+/* ============================================================
+   Studio -> Connectors Hub (Notion, Calendar, WhatsApp, Safari, Shortcuts, MCPs)
+   ============================================================ */
+.conn-hub {
+  gap: 7px;
+}
+
+.conn-item {
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.conn-item.is-open {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.conn-row {
+  appearance: none;
+  border: none;
+  background: transparent;
+  width: 100%;
+  padding: 8px 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.conn-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.conn-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.conn-info strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conn-info span {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conn-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--ink-secondary);
+}
+
+.conn-badge.is-on {
+  background: rgba(61, 220, 132, 0.14);
+  border-color: rgba(98, 240, 191, 0.34);
+  color: #86efac;
+}
+
+.conn-chev {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.2s var(--ease-glass);
+}
+
+.conn-chev.open {
+  transform: rotate(0deg);
+  color: var(--ink-secondary);
+}
+
+.conn-drawer {
+  padding: 8px 10px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conn-feedback {
+  font-size: 11px;
+  color: #b5f7dc;
+  line-height: 1.35;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(61, 220, 132, 0.09);
+  border: 1px solid rgba(98, 240, 191, 0.22);
+}
+
+.conn-hint {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.wa-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.shortcut-list,
+.mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-row,
+.mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hairline);
+}
+
+.shortcut-row.is-off {
+  opacity: 0.55;
+}
+
+.shortcut-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.shortcut-info strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shortcut-info span {
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shortcut-builder {
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.11);
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.glass-switch.mini-switch {
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+}
+
+.glass-switch.mini-switch::after {
+  width: 14px;
+  height: 14px;
+  top: 2px;
+  left: 2px;
+}
+
+.glass-switch.mini-switch:checked::after {
+  transform: translateX(14px);
+}
+
+/* ============================================================
+   AnimatedIcons.tsx — Dynamic SVG Micro-Animations
+   ============================================================ */
+.vp-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* LivePulseIcon 4-bar fluid waveform */
+.vp-live-bars .vp-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.vp-live-bars.is-idle .vp-bar {
+  opacity: 0.85;
+}
+
+.vp-live-bars.is-muted .vp-bar {
+  opacity: 0.45;
+  transform: scaleY(0.55);
+}
+
+.vp-live-bars.is-live .vp-bar-1 {
+  animation: vpWaveDance 1.05s ease-in-out infinite;
+}
+
+.vp-live-bars.is-live .vp-bar-2 {
+  animation: vpWaveDance 1.05s ease-in-out 0.16s infinite;
+}
+
+.vp-live-bars.is-live .vp-bar-3 {
+  animation: vpWaveDance 1.05s ease-in-out 0.32s infinite;
+}
+
+.vp-live-bars.is-live .vp-bar-4 {
+  animation: vpWaveDance 1.05s ease-in-out 0.48s infinite;
+}
+
+@keyframes vpWaveDance {
+  0%, 100% { transform: scaleY(0.42); opacity: 0.65; }
+  50% { transform: scaleY(1.18); opacity: 1; }
+}
+
+/* LivePulseIcon Guide concentric target rings */
+.vp-live-guide .vp-live-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.vp-live-guide .vp-live-ring-outer {
+  animation: vpGuideRing 1.9s ease-out infinite;
+}
+
+.vp-live-guide .vp-live-ring-inner {
+  animation: vpGuideRing 1.9s ease-out 0.45s infinite;
+}
+
+@keyframes vpGuideRing {
+  0% { transform: scale(0.84); opacity: 0.95; }
+  70% { transform: scale(1.08); opacity: 0.35; }
+  100% { transform: scale(0.84); opacity: 0.95; }
+}
+
+/* LivePulseIcon Ghost floating shimmer */
+.vp-live-ghost .vp-ghost-top {
+  animation: vpGhostFloat 2.4s ease-in-out infinite;
+}
+
+.vp-live-ghost .vp-ghost-mid {
+  animation: vpGhostFloat 2.4s ease-in-out 0.25s infinite;
+  opacity: 0.78;
+}
+
+.vp-live-ghost .vp-ghost-bot {
+  animation: vpGhostFloat 2.4s ease-in-out 0.5s infinite;
+  opacity: 0.5;
+}
+
+@keyframes vpGhostFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-1.3px); }
+}
+
+/* DynamicVoiceIcon sequential outward sound arcs */
+.vp-voice-icon.is-speaking .vp-voice-arc-1 {
+  animation: vpSoundArc 1.1s ease-out infinite;
+}
+
+.vp-voice-icon.is-speaking .vp-voice-arc-2 {
+  animation: vpSoundArc 1.1s ease-out 0.24s infinite;
+}
+
+@keyframes vpSoundArc {
+  0%, 100% { opacity: 0.25; }
+  45% { opacity: 1; }
+}
+
+/* BrainSourceIcon */
+.vp-brain-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.vp-cloud-stack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vp-cloud-spark {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+}
+
+.vp-brain-glyph.is-active .vp-brain-svg {
+  animation: vpSoftPulse 1.8s ease-in-out infinite;
+}
+
+.vp-brain-glyph.is-active .vp-cloud-spark {
+  animation: vpSparkTwinkle 1.6s ease-in-out infinite;
+}
+
+@keyframes vpSoftPulse {
+  0%, 100% { opacity: 0.78; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes vpSparkTwinkle {
+  0%, 100% { opacity: 0.45; transform: scale(0.85) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.15) rotate(12deg); }
+}
+
+/* ModeMotionIcon micro-motions */
+.vp-mode-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vp-mode-glyph.mode-drive.is-active .vp-mode-svg,
+button:hover > .vp-mode-glyph.mode-drive .vp-mode-svg {
+  animation: vpModeGlide 1.8s ease-in-out infinite;
+}
+
+.vp-mode-glyph.mode-guide.is-active .vp-mode-svg,
+button:hover > .vp-mode-glyph.mode-guide .vp-mode-svg {
+  animation: vpSoftPulse 1.9s ease-in-out infinite;
+}
+
+.vp-mode-glyph.mode-ghost.is-active .vp-mode-svg,
+button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
+  animation: vpGhostFloat 2.2s ease-in-out infinite;
+}
+
+@keyframes vpModeGlide {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(1.2px, -1.2px); }
+}
+
+@keyframes vpFadeSlideIn {
+  from { opacity: 0; transform: translateX(-3px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ConnectorGlyph badge + breathing emerald/amber status dot */
+.vp-conn-glyph {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: var(--ink);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.vp-conn-glyph.is-connected {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.vp-conn-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  border: 1.5px solid #12141a;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.vp-conn-dot.tone-emerald {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.72);
+  animation: vpDotBreathe 2.6s ease-in-out infinite;
+}
+
+.vp-conn-dot.tone-amber {
+  background: #fbbf24;
+  box-shadow: 0 0 5px rgba(251, 191, 36, 0.55);
+}
+
+@keyframes vpDotBreathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.vp-spin {
+  animation: vpSpin 0.9s linear infinite;
+}
+
+@keyframes vpSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Respect macOS Reduce Motion accessibility preference */
+@media (prefers-reduced-motion: reduce) {
+  .vp-live-bars .vp-bar,
+  .vp-live-guide .vp-live-ring,
+  .vp-live-ghost .vp-ghost-top,
+  .vp-live-ghost .vp-ghost-mid,
+  .vp-live-ghost .vp-ghost-bot,
+  .vp-voice-icon .vp-voice-arc,
+  .vp-brain-glyph .vp-brain-svg,
+  .vp-brain-glyph .vp-cloud-spark,
+  .vp-mode-glyph .vp-mode-svg,
+  .vp-conn-dot,
+  .live-mode-label,
+  .vp-spin,
+  .gpill.recording,
+  .thinking-row.animated,
+  .thinking-wave span {
+    animation: none !important;
+    transition: none !important;
+  }
 }

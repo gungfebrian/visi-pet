@@ -507,7 +507,7 @@ export function PetStage() {
       window.clearTimeout(pillTimerRef.current);
       pillTimerRef.current = null;
     }
-    const clean = text ? text.replace(/🧠\s*/g, "").trim() : null;
+    const clean = text ? text.replace(/[\u{1F9E0}\u{1FA82}]\s*/gu, "").trim() : null;
     setPill(clean || null);
     if (clean && durationMs > 0) {
       pillTimerRef.current = window.setTimeout(() => setPill(null), durationMs);
@@ -690,7 +690,7 @@ export function PetStage() {
 
       if ("thinkingBar" in cmd) {
         const tb = cmd.thinkingBar;
-        const cleanTb = typeof tb === "string" ? tb.replace(/🧠\s*/g, "").trim() : "";
+        const cleanTb = typeof tb === "string" ? tb.replace(/[\u{1F9E0}\u{1FA82}]\s*/gu, "").trim() : "";
         setThinkingBar(cleanTb || null);
         if (Object.keys(cmd).length === 1) return;
       }
@@ -992,6 +992,22 @@ export function PetStage() {
   const topPillLabel = !sttListening && !topThinkingLabel && pill ? pill : null;
   const isLongCaption = sttText.length > 14;
 
+  const liveModeKey =
+    skydiveState.mode === "guide" || skydiveState.mode === "ghost" ? skydiveState.mode : "drive";
+  const liveModeLabel =
+    liveModeKey === "guide" ? "Guide" : liveModeKey === "ghost" ? "Ghost" : "Drive";
+  const showGuideRings = skydiveState.active && !skydiveState.muted && liveModeKey === "guide";
+  const liveBtnTitle = !skydiveState.active
+    ? "Live Co-Pilot (⌃⌥D)"
+    : skydiveState.muted
+      ? "Live Co-Pilot · Mic Muted (⌃⌥D)"
+      : `Live Co-Pilot · ${liveModeLabel} (⌃⌥D)`;
+  const liveBtnAriaLabel = !skydiveState.active
+    ? "Start Live Co-Pilot (⌃⌥D)"
+    : skydiveState.muted
+      ? "Stop Live Co-Pilot (Mic Muted)"
+      : `Stop Live Co-Pilot (${liveModeLabel})`;
+
   return (
     <div
       className={`stage-shell ${hasBottomHud ? (isSideTimer ? "has-timer-left" : "has-timer") : ""} ${petHovered ? "is-hovered" : ""}`}
@@ -1093,42 +1109,58 @@ export function PetStage() {
       </div>
       <button
         type="button"
-        className={`skydive-float-btn ${skydiveState.active ? "is-active" : ""} mode-${skydiveState.mode} ${skydiveState.muted ? "is-muted" : ""}`}
+        className={`skydive-float-btn ${skydiveState.active ? "is-active" : ""} mode-${liveModeKey} ${skydiveState.muted ? "is-muted" : ""}`}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           postHost({ type: "toggleSkydive" });
         }}
-        title={
-          skydiveState.active
-            ? `Skydive Live (${skydiveState.mode}) — Klik untuk Stop (⌃⌥D)`
-            : "Mulai Skydive Live Hands-Free (⌃⌥D)"
-        }
-        aria-label={skydiveState.active ? "Stop Skydive Live" : "Mulai Skydive Live"}
+        title={liveBtnTitle}
+        aria-label={liveBtnAriaLabel}
         aria-pressed={skydiveState.active}
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M4 11a8 8 0 0 1 16 0Z" />
-          <path d="M4 11l8 7 8-7" />
-          <path d="M12 3v15" />
-          <circle cx="12" cy="19.5" r="1.5" fill="currentColor" stroke="none" />
-        </svg>
-        {skydiveState.active && (
-          <span
-            className={`skydive-float-dot ${skydiveState.muted ? "is-muted" : skydiveState.mode === "guide" ? "is-guide" : "is-live"}`}
+        {showGuideRings ? (
+          <svg
+            className="live-orb-svg is-guide-rings"
+            width="15"
+            height="15"
+            viewBox="0 0 18 18"
+            fill="none"
             aria-hidden="true"
-          />
+          >
+            <circle
+              className="live-orb-ring ring-outer"
+              cx="9"
+              cy="9"
+              r="6.8"
+              stroke="currentColor"
+              strokeWidth="1.3"
+            />
+            <circle
+              className="live-orb-ring ring-inner"
+              cx="9"
+              cy="9"
+              r="4.2"
+              stroke="currentColor"
+              strokeWidth="1.35"
+            />
+            <circle className="live-orb-core" cx="9" cy="9" r="1.9" fill="currentColor" />
+          </svg>
+        ) : (
+          <svg
+            className="live-orb-svg is-wave-bars"
+            width="14"
+            height="14"
+            viewBox="0 0 18 18"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect className="live-orb-bar bar-1" x="3" y="6.5" width="1.8" height="5" rx="0.9" fill="currentColor" />
+            <rect className="live-orb-bar bar-2" x="6.4" y="3.5" width="1.8" height="11" rx="0.9" fill="currentColor" />
+            <rect className="live-orb-bar bar-3" x="9.8" y="5" width="1.8" height="8" rx="0.9" fill="currentColor" />
+            <rect className="live-orb-bar bar-4" x="13.2" y="6.5" width="1.8" height="5" rx="0.9" fill="currentColor" />
+          </svg>
         )}
       </button>
       {studyBar && (

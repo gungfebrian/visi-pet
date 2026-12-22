@@ -14,7 +14,10 @@ export type Provider =
   | "local";
 
 export type VoiceEngineType = "piper" | "pocket" | "turbo" | "omnivoice" | "apple" | "openai";
-export type SttEngineType = "apple" | "qwen3-asr" | "whisper-turbo";
+export type SttEngineType = "auto" | "apple" | "qwen3-asr" | "whisper-turbo";
+export type BrainSource = "cloud" | "on-device";
+export type LiveTtsStyle = "concise" | "full" | "silent";
+export type LiveTtsEngine = "match" | "apple" | "piper" | "pocket";
 export type AgentMode = "auto" | "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type ResolvedRole = "companion" | "ta-defense" | "dsa-mentor" | "manager";
 export type HarnessPermissionMode = "restricted" | "ask" | "full";
@@ -60,7 +63,8 @@ export type AppSettings = {
   // Global Shortcuts
   voiceHotkey: VoiceHotkeyPreset;
   chatHotkey: ChatHotkeyPreset;
-  // Primary AI
+  // Primary AI & Unified Brain Source
+  brainSource: BrainSource;
   provider: Provider;
   apiKey: string;
   openaiTtsKey: string;
@@ -77,8 +81,14 @@ export type AppSettings = {
   agentAllowAntigravityMcp: boolean;
   agentAllowExternalAi: boolean;
   agentConfirmRisky: boolean;
+  // Connectors (Notion, Calendar, WhatsApp)
   notionMemoryUrl: string;
-  // Voice
+  notionApiKey: string;
+  notionDefaultPageId: string;
+  notionPreferMcp: boolean;
+  whatsappContacts: Record<string, string>;
+  defaultCalendarName: string;
+  // Voice & Live Co-Pilot TTS
   autoSpeak: boolean;
   agentVoiceCues: boolean;
   voiceEngine: VoiceEngineType;
@@ -91,6 +101,12 @@ export type AppSettings = {
   omniInstruct: string;
   sttLocale: "id-ID" | "en-US";
   sttEngine: SttEngineType;
+  liveTtsStyle: LiveTtsStyle;
+  liveTtsEngine: LiveTtsEngine;
+  liveTtsRateWpm: number;
+  // Developer & Diagnostics (OFF by default for clean consumer UI)
+  developerAnnotations: boolean;
+  showDiagnostics: boolean;
   // Alive & Spatial
   aliveEnabled: boolean;
   moveMode: "notch" | "perch" | "pinned" | "roam";
@@ -350,6 +366,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoMoodColor: true,
   voiceHotkey: "opt_space",
   chatHotkey: "opt_tab",
+  brainSource: "cloud",
   provider: "antigravity-cli",
   apiKey: "",
   openaiTtsKey: "",
@@ -365,6 +382,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   agentAllowExternalAi: true,
   agentConfirmRisky: true,
   notionMemoryUrl: "",
+  notionApiKey: "",
+  notionDefaultPageId: "",
+  notionPreferMcp: false,
+  whatsappContacts: {},
+  defaultCalendarName: "",
   autoSpeak: true,
   agentVoiceCues: false,
   voiceEngine: "piper",
@@ -377,6 +399,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   omniInstruct: "female, young adult, moderate pitch",
   sttLocale: "id-ID",
   sttEngine: "apple",
+  liveTtsStyle: "concise",
+  liveTtsEngine: "match",
+  liveTtsRateWpm: 195,
+  developerAnnotations: false,
+  showDiagnostics: false,
   aliveEnabled: true,
   moveMode: "notch",
   moveAnimation: "glide",
@@ -398,9 +425,63 @@ const STORAGE_KEY = "visipet_v3_settings";
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const merged: AppSettings = { ...DEFAULT_SETTINGS, ...parsed };
+      // Smooth migration for unified brainSource from legacy local panel flag
+      if (parsed.brainSource !== "cloud" && parsed.brainSource !== "on-device") {
+        let legacyLocal = parsed.provider === "local";
+        try {
+          const panelRaw = localStorage.getItem("visipet_panel_v1");
+          if (panelRaw) {
+            const pObj = JSON.parse(panelRaw);
+            if (pObj?.local === true) legacyLocal = true;
+          }
+        } catch {
+          // ignore
+        }
+        merged.brainSource = legacyLocal ? "on-device" : "cloud";
+      }
+      if (!merged.notionDefaultPageId && merged.notionMemoryUrl) {
+        merged.notionDefaultPageId = merged.notionMemoryUrl;
+      }
+      if (!merged.whatsappContacts || typeof merged.whatsappContacts !== "object" || Array.isArray(merged.whatsappContacts)) {
+        merged.whatsappContacts = {};
+      }
+      if (!["concise", "full", "silent"].includes(merged.liveTtsStyle)) {
+        merged.liveTtsStyle = "concise";
+      }
+      if (!["match", "apple", "piper", "pocket"].includes(merged.liveTtsEngine)) {
+        merged.liveTtsEngine = "match";
+      }
+      if (!Number.isFinite(merged.liveTtsRateWpm)) {
+        merged.liveTtsRateWpm = 195;
+      }
+      merged.developerAnnotations = parsed.developerAnnotations === true;
+      merged.showDiagnostics = parsed.showDiagnostics === true;
+      return merged;
+    }
   } catch { /* Fall back to defaults without overwriting saved choices. */ }
   return DEFAULT_SETTINGS;
+}
+
+export function summarizeForLiveTts(text: string): string {
+  const clean = text
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/\[\[map:[^\]]+\]\]/gi, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_`#~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (clean.length <= 135) return clean;
+  const firstSentence = clean.match(/^[^.!?]+[.!?]/);
+  if (firstSentence && firstSentence[0].length >= 16 && firstSentence[0].length <= 150) {
+    return firstSentence[0].trim();
+  }
+  return `${clean.slice(0, 128).replace(/\s+\S*$/, "")}.`;
 }
 
 export function saveSettings(s: AppSettings) {
@@ -511,6 +592,9 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
         'open_app(name)',
         'move_window(preset:"here|main-display|second-display|next-display|left-display|right-display|left|right|center|full|top|bottom|<monitor-name>", app?)',
         'open_workflow(target:"notion|notion_memory|gmail|whatsapp|calendar|github", url?)',
+        'notion_write(content, title?, url?)',
+        'whatsapp_send(contact, message?)',
+        'whatsapp_open(contact)',
         'calendar_list(days?:"3")',
         'calendar_create(title, start:"YYYY-MM-DD HH:mm|tomorrow 09:00|in 30m", end?, duration_min?:"60", calendar?, location?, notes?)',
         'calendar_delete(query)',
@@ -527,7 +611,7 @@ function buildBasePersona(settings: AppSettings, role: ResolvedRole): string {
         'web_search(query)',
         'move_tab(direction:"new_window|next_window|left|right")',
         'switch_tab(query)',
-        'browser_control(action:"play_pause|new_tab|next_tab|prev_tab|reload|get_tab|close_tab")',
+        'browser_control(action:"get_tab|copy_link|read_page|clip_to_notion|new_tab|next_tab|prev_tab|reload|close_tab|play_pause", browser?:"Safari|Google Chrome", query?)',
         'media_control(action:"play|pause|play_pause|play_query|now_playing|next|prev|vol_up|vol_down|mute", app?:"Spotify|Music", query?)',
       );
     }
