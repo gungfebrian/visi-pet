@@ -91,6 +91,186 @@ enum VoiceCommandRouter {
         let lower = trimmed.lowercased()
         guard !lower.isEmpty else { return nil }
 
+        // Strip optional polite wake prefixes once for all fast-path matchers (<1ms)
+        let cmdTrim = trimmed
+            .replacingOccurrences(of: #"^(?:hey\s+visi|visi|tolong|coba|please|can\s+you|bisa\s+tolong|bisa)\s*,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmdLow = cmdTrim.lowercased()
+
+        // 0-CONN. 1-Command Connectors Fast-Path (<15ms: Notion, Calendar, WhatsApp, Safari)
+
+        // 0-CONN-A. Safari Web Clipper -> Notion
+        if cmdLow == "simpan tab ini ke notion" || cmdLow == "simpan safari ke notion" || cmdLow == "catat safari ke notion" || cmdLow == "clip to notion" || cmdLow == "clip safari to notion" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyimpan tab Safari aktif ke Notion, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "up-nod"],
+                agentAction: AgentActionRequest(
+                    type: "browser_control",
+                    args: ["browser": "Safari", "action": "clip_to_notion"],
+                    reason: "Clip active Safari tab to Notion"
+                )
+            )
+        }
+
+        // 0-CONN-B. Notion Direct Note Write (supports space, colon, comma, or dash after keyword!)
+        if let rx = try? NSRegularExpression(pattern: #"^(?:catat\s+(?:di\s+|ke\s+)?notion|tulis\s+(?:di\s+)?notion|writing\s+(?:in\s+|to\s+)?notion|write\s+(?:in\s+|to\s+)?notion|simpan\s+(?:di\s+|ke\s+)?notion|note\s+to\s+notion)[\s:,-]+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rBody = Range(m.range(at: 1), in: cmdTrim) {
+            let body = String(cmdTrim[rBody]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty {
+                var title = ""
+                var content = body
+                if let colonIdx = body.firstIndex(of: ":") {
+                    let left = String(body[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let right = String(body[body.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !left.isEmpty && !right.isEmpty && left.count <= 64 && !left.lowercased().hasPrefix("http") {
+                        title = left
+                        content = right
+                    }
+                }
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: title.isEmpty ? "Menyimpan catatan ke Notion, Gung." : "Menyimpan '\(title)' ke Notion, Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "notion_write",
+                        args: ["content": content, "title": title],
+                        reason: "Write note to Notion"
+                    )
+                )
+            }
+        }
+
+        // 0-CONN-C. Natural Indonesian + English Calendar Create & Delete
+        if let rx = try? NSRegularExpression(pattern: #"^(?:catat\s+(?:di\s+)?(?:kalender|jadwal)|bikin\s+(?:kalender|jadwal)|tambah\s+(?:kalender|jadwal)|jadwalkan|schedule)[\s:,-]+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rPhrase = Range(m.range(at: 1), in: cmdTrim) {
+            let phrase = String(cmdTrim[rPhrase]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = CalendarEngine.parseNaturalEventPhrase(phrase) {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Menambahkan jadwal '\(parsed.title)' (\(parsed.startSpec)), Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "calendar_create",
+                        args: [
+                            "title": parsed.title,
+                            "start": parsed.startSpec,
+                            "duration_min": "\(parsed.durationMin)"
+                        ],
+                        reason: "Create calendar event"
+                    )
+                )
+            }
+        }
+        let calDeletePrefixes = [
+            "hapus jadwal ",
+            "batalkan jadwal "
+        ]
+        if let matchedPrefix = calDeletePrefixes.first(where: { cmdLow.hasPrefix($0) }) {
+            let query = String(cmdTrim.dropFirst(matchedPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Menghapus jadwal '\(query)', Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "calendar_delete",
+                        args: ["query": query],
+                        reason: "Delete calendar event"
+                    )
+                )
+            }
+        }
+
+        // 0-CONN-D. WhatsApp Send Draft & Open Chat
+        let waSendPrefixes = [
+            "kirim whatsapp ke ",
+            "kirim wa ke ",
+            "chat whatsapp ke ",
+            "chat whatsapp ",
+            "chat wa ke ",
+            "chat wa "
+        ]
+        if let matchedPrefix = waSendPrefixes.first(where: { cmdLow.hasPrefix($0) }) {
+            let rest = String(cmdTrim.dropFirst(matchedPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = parseWhatsAppTargetAndMessage(rest) {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: parsed.message.isEmpty
+                        ? "Membuka WhatsApp untuk \(parsed.contact), Gung."
+                        : "Menyiapkan draft WhatsApp ke \(parsed.contact), Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(
+                        type: parsed.message.isEmpty ? "whatsapp_open" : "whatsapp_send",
+                        args: ["contact": parsed.contact, "message": parsed.message],
+                        reason: "WhatsApp draft"
+                    )
+                )
+            }
+        }
+        if cmdLow.hasPrefix("buka wa ") || cmdLow.hasPrefix("buka whatsapp ") {
+            let contact = cmdTrim
+                .replacingOccurrences(of: #"^buka\s+(?:whatsapp|wa)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !contact.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Membuka chat WhatsApp \(contact), Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "whatsapp_open",
+                        args: ["contact": contact],
+                        reason: "Open WhatsApp chat"
+                    )
+                )
+            }
+        }
+
+        // 0-CONN-E. Safari Direct Controls (Copy Link, Open in Safari, Read Page)
+        if cmdLow == "ambil link safari" || cmdLow == "copy link safari" || cmdLow == "salin url safari" || cmdLow == "salin link safari" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyalin link tab Safari aktif, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(
+                    type: "browser_control",
+                    args: ["browser": "Safari", "action": "copy_link"],
+                    reason: "Copy Safari active link"
+                )
+            )
+        }
+        if cmdLow == "baca safari" || cmdLow == "rangkum safari" || cmdLow == "baca tab safari" || cmdLow == "baca halaman safari" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Membaca halaman Safari aktif, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(
+                    type: "browser_control",
+                    args: ["browser": "Safari", "action": "read_page"],
+                    reason: "Read active Safari page"
+                )
+            )
+        }
+        if let rx = try? NSRegularExpression(pattern: #"^(?:buka|open)\s+(.+?)\s+(?:di|in|on)\s+safari$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let r = Range(m.range(at: 1), in: cmdTrim) {
+            let query = String(cmdTrim[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Membuka \(query) di Safari, Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "browser_control",
+                        args: ["browser": "Safari", "action": "open", "query": query],
+                        reason: "Open query in Safari"
+                    )
+                )
+            }
+        }
+
         // 0A. Instant YouTube Search / Play (Owner-gated through AgentControlEngine!)
         if lower.hasPrefix("youtube ") || lower.hasPrefix("cari youtube ") || lower.hasPrefix("buka youtube ") || lower.hasPrefix("open youtube ") || lower.hasPrefix("play youtube ") || lower == "youtube" || lower == "buka youtube" || lower == "open youtube" {
             let q = trimmed
@@ -106,10 +286,6 @@ enum VoiceCommandRouter {
 
         // 0B. Instant Window & Multi-Display Move / Tile
         // Handles polite prefixes ("tolong pindahin spotify ke sini", "please move spotify to main screen", "move spotify to mi monitor", etc.)
-        let cmdTrim = trimmed
-            .replacingOccurrences(of: #"^(?:hey\s+visi|visi|tolong|coba|please|can\s+you|bisa\s+tolong|bisa)\s*,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let cmdLow = cmdTrim.lowercased()
         let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ")
         let mentionsDisplay = cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") || cmdLow.contains("mi monitor") || cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary screen") || cmdLow.contains("primary display") || cmdLow.contains("display 1") || cmdLow.contains("display 2") || cmdLow.contains("monitor 1") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 1") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("next display") || cmdLow.contains("other display") || cmdLow.contains("layar sebelah") || cmdLow.contains("monitor sebelah") || cmdLow.contains("display sebelah") || cmdLow.contains("layar kiri") || cmdLow.contains("layar kanan")
         let isPetSelfMove = cmdLow.hasPrefix("move to ") || cmdLow.hasPrefix("pindah ke ") || cmdLow.hasPrefix("geser ke ") || cmdLow.hasPrefix("teleport")
@@ -752,6 +928,48 @@ enum VoiceCommandRouter {
             return "\(clean) Udah cukup larut nih, Gung."
         }
         return clean
+    }
+
+    private static func parseWhatsAppTargetAndMessage(_ rest: String) -> (contact: String, message: String)? {
+        let trimmed = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Explicit colon delimiter: "Budi: Halo apa kabar"
+        if let colon = trimmed.firstIndex(of: ":") {
+            let contact = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !contact.isEmpty {
+                return (contact: contact, message: msg)
+            }
+        }
+
+        // 2. Explicit comma delimiter: "Budi, aku otw"
+        if let comma = trimmed.firstIndex(of: ",") {
+            let contact = String(trimmed[..<comma]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = String(trimmed[trimmed.index(after: comma)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !contact.isEmpty {
+                return (contact: contact, message: msg)
+            }
+        }
+
+        // 3. Natural Indonesian bridge word: "Budi bilang aku telat" / "Budi pesan sudah sampai"
+        if let rx = try? NSRegularExpression(pattern: #"^(.+?)\s+(?:bilang|pesan|isi|katakan|tanya)\s+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let rC = Range(m.range(at: 1), in: trimmed),
+           let rM = Range(m.range(at: 2), in: trimmed) {
+            let contact = String(trimmed[rC]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = String(trimmed[rM]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !contact.isEmpty {
+                return (contact: contact, message: msg)
+            }
+        }
+
+        // 4. First token as contact, remainder as message: "budi halo apa kabar"
+        let parts = trimmed.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+        guard let first = parts.first else { return nil }
+        let contact = String(first)
+        let msg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return (contact: contact, message: msg)
     }
 
     private static func extractFirstInt(in text: String) -> Int? {

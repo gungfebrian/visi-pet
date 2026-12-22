@@ -20,12 +20,17 @@ struct AgentPolicy {
     var allowExternalAiDelegation: Bool = true
     var requireConfirmRisky: Bool = true
     var notionMemoryUrl: String = ""
+    var notionApiKey: String = ""
+    var notionDefaultPageId: String = ""
+    var notionPreferMcp: Bool = false
+    var whatsappContacts: [String: String] = [:]
 }
 
 struct AgentActionRequest {
     // Typed allowlist:
-    //   open_app | move_window | youtube_search | open_url | browser_control | media_control
+    //   open_app | move_window | youtube_search | open_url | browser_control | safari_control | media_control
     //   move_tab | switch_tab | open_workflow | delegate_ai | web_search | pet_move | antigravity_mcp
+    //   notion_write | whatsapp_send | whatsapp_open | calendar_list | calendar_create | calendar_delete
     let type: String
     let args: [String: String]
     let reason: String
@@ -147,6 +152,36 @@ final class AgentControlEngine {
         if let u = dict["notionMemoryUrl"] as? String {
             policy.notionMemoryUrl = u.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if let k = dict["notionApiKey"] as? String {
+            policy.notionApiKey = k.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let pid = dict["notionDefaultPageId"] as? String {
+            policy.notionDefaultPageId = pid.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let v = dict["notionPreferMcp"] as? Bool {
+            policy.notionPreferMcp = v
+        }
+        if let rawContacts = dict["whatsappContacts"] as? [String: String] {
+            var cleaned: [String: String] = [:]
+            for (k, v) in rawContacts {
+                let alias = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let phone = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !alias.isEmpty && !phone.isEmpty {
+                    cleaned[alias] = phone
+                }
+            }
+            policy.whatsappContacts = cleaned
+        } else if let rawAnyContacts = dict["whatsappContacts"] as? [String: Any] {
+            var cleaned: [String: String] = [:]
+            for (k, v) in rawAnyContacts {
+                let alias = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let phone = (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !alias.isEmpty && !phone.isEmpty {
+                    cleaned[alias] = phone
+                }
+            }
+            policy.whatsappContacts = cleaned
+        }
     }
 
     func policyDict() -> [String: Any] {
@@ -162,6 +197,10 @@ final class AgentControlEngine {
             "allowExternalAiDelegation": p.allowExternalAiDelegation,
             "requireConfirmRisky": p.requireConfirmRisky,
             "notionMemoryUrl": p.notionMemoryUrl,
+            "notionApiKey": p.notionApiKey,
+            "notionDefaultPageId": p.notionDefaultPageId,
+            "notionPreferMcp": p.notionPreferMcp,
+            "whatsappContacts": p.whatsappContacts,
             "accessibilityGranted": AXIsProcessTrusted()
         ]
     }
@@ -213,7 +252,7 @@ final class AgentControlEngine {
 
         // Category permission checks (Full Access unlocks ALL capabilities cleanly whenever Gung commands it!)
         switch req.type {
-        case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript":
+        case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
@@ -223,11 +262,21 @@ final class AgentControlEngine {
                 ))
                 return
             }
-        case "youtube_search", "open_url", "browser_control", "media_control", "move_tab", "switch_tab", "web_search":
+        case "youtube_search", "open_url", "browser_control", "safari_control", "media_control", "move_tab", "switch_tab", "web_search":
             guard isFullAccess || p.allowBrowserAndMedia else {
                 completion(AgentActionOutcome(
                     ok: false,
                     message: "Izin Browser & Media Control sedang OFF di Agent Settings.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "policy", petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+        case "notion_write":
+            guard isFullAccess || p.allowAntigravityMcp || p.allowAppsAndWindows else {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Izin Connectors / Notion sedang OFF di Agent Settings.",
                     pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                     permission: "policy", petMoveSpot: nil, petMoveStyle: nil
                 ))
@@ -382,9 +431,40 @@ final class AgentControlEngine {
                 let res = Self.openSafeUrl(url)
                 completion(res)
 
-            case "browser_control":
+            case "browser_control", "safari_control":
                 let act = (req.args["action"] ?? "get_tab").lowercased()
-                let res = Self.controlBrowser(action: act)
+                let browserArg = req.type == "safari_control" ? (req.args["browser"] ?? "Safari") : req.args["browser"]
+                let queryArg = req.args["query"] ?? req.args["url"]
+                if act == "clip_to_notion" {
+                    self.lock.lock()
+                    let p = self.policy
+                    self.lock.unlock()
+                    Self.clipBrowserTabToNotion(browserHint: browserArg, policy: p, completion: completion)
+                } else {
+                    let res = Self.controlBrowser(action: act, browserHint: browserArg, query: queryArg)
+                    completion(res)
+                }
+
+            case "notion_write":
+                let content = (req.args["content"] ?? req.args["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (req.args["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let url = (req.args["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let mode = (req.args["mode"] ?? "append").lowercased()
+                self.lock.lock()
+                let p = self.policy
+                self.lock.unlock()
+                Self.writeToNotion(title: title, content: content, url: url, mode: mode, policy: p, completion: completion)
+
+            case "whatsapp_send", "whatsapp_open":
+                let contact = (req.args["contact"] ?? req.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let phone = (req.args["phone"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let message = req.type == "whatsapp_open"
+                    ? ""
+                    : (req.args["message"] ?? req.args["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                self.lock.lock()
+                let p = self.policy
+                self.lock.unlock()
+                let res = Self.handleWhatsApp(contact: contact, phone: phone, message: message, policy: p)
                 completion(res)
 
             case "move_tab":
@@ -519,7 +599,7 @@ final class AgentControlEngine {
                 CliBridge.runAntigravityAgentTask(task: task, model: model) { ok, out, err in
                     completion(AgentActionOutcome(
                         ok: ok,
-                        message: ok ? (out.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(out.prefix(480))) : (err ?? "Antigravity MCP gagal."),
+                        message: ok ? (out.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(out.prefix(1600))) : (err ?? "Antigravity MCP gagal."),
                         pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                         permission: nil, petMoveSpot: nil, petMoveStyle: nil
                     ))
@@ -927,30 +1007,232 @@ final class AgentControlEngine {
         return (ok, outStr, errStr)
     }
 
-    static func activeBrowserTabSummary() -> String? {
-        let browser = detectActiveBrowser()
-        let running = NSWorkspace.shared.runningApplications.contains { $0.localizedName == browser }
-        guard running else { return nil }
-        let src: String
-        if browser == "Safari" {
-            src = "tell application \"Safari\" to if (count of windows) > 0 then return (name of current tab of front window) & \" | \" & (URL of current tab of front window)"
-        } else {
-            src = "tell application \"\(browser)\" to if (count of windows) > 0 then return (title of active tab of front window) & \" | \" & (URL of active tab of front window)"
-        }
-        let res = runAppleScript(src)
-        return res.ok && !res.out.isEmpty ? res.out : nil
+    private static func resolveBrowserName(_ hint: String?) -> String {
+        let raw = (hint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if raw == "safari" { return "Safari" }
+        if raw.contains("chrome") { return "Google Chrome" }
+        if raw.contains("brave") { return "Brave Browser" }
+        return detectActiveBrowser()
     }
 
-    private static func controlBrowser(action: String) -> AgentActionOutcome {
+    private static func readBrowserTabInfo(browser: String) -> (title: String, url: String)? {
+        let running = NSWorkspace.shared.runningApplications.contains { $0.localizedName == browser }
+        guard running else { return nil }
+        let sep = "|||VISIPET_SEP|||"
+        let src: String
+        if browser == "Safari" {
+            src = """
+            tell application "Safari"
+                if (count of windows) > 0 then
+                    set tName to ""
+                    try
+                        set tName to name of current tab of front window
+                    end try
+                    set tUrl to ""
+                    try
+                        set tUrl to URL of current tab of front window
+                    end try
+                    return tName & "\(sep)" & tUrl
+                end if
+            end tell
+            """
+        } else {
+            src = """
+            tell application "\(browser)"
+                if (count of windows) > 0 then
+                    set tName to ""
+                    try
+                        set tName to title of active tab of front window
+                    end try
+                    set tUrl to ""
+                    try
+                        set tUrl to URL of active tab of front window
+                    end try
+                    return tName & "\(sep)" & tUrl
+                end if
+            end tell
+            """
+        }
+        let res = runAppleScript(src)
+        guard res.ok && !res.out.isEmpty else { return nil }
+        let parts = res.out.components(separatedBy: sep)
+        guard parts.count >= 2 else { return nil }
+        let title = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty || !url.isEmpty else { return nil }
+        return (title: title.isEmpty ? url : title, url: url)
+    }
+
+    private static func readBrowserTabText(browser: String, maxChars: Int = 4500) -> String? {
+        let js = "(document.body && document.body.innerText ? document.body.innerText.replace(/\\s+\\n/g, '\\n').trim().slice(0, \(maxChars)) : '')"
+        let src: String
+        if browser == "Safari" {
+            src = "tell application \"Safari\" to if (count of windows) > 0 then return do JavaScript \"\(js)\" in current tab of front window"
+        } else {
+            src = "tell application \"\(browser)\" to if (count of windows) > 0 then return execute active tab of front window javascript \"\(js)\""
+        }
+        let res = runAppleScript(src)
+        let cleaned = res.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return res.ok && !cleaned.isEmpty ? String(cleaned.prefix(maxChars)) : nil
+    }
+
+    private static func resolveBrowserOpenTarget(_ raw: String) -> (urlString: String, displayLabel: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let low = trimmed.lowercased()
+
+        let knownSites: [String: String] = [
+            "youtube": "https://www.youtube.com",
+            "gmail": "https://mail.google.com",
+            "notion": "https://www.notion.so",
+            "github": "https://github.com",
+            "calendar": "https://calendar.google.com",
+            "google": "https://www.google.com",
+            "chatgpt": "https://chatgpt.com",
+            "gemini": "https://gemini.google.com/app",
+            "whatsapp": "https://web.whatsapp.com"
+        ]
+        if let mapped = knownSites[low] {
+            return (mapped, trimmed)
+        }
+
+        if low.hasPrefix("http://") || low.hasPrefix("https://") {
+            return (trimmed, URL(string: trimmed)?.host ?? trimmed)
+        }
+
+        if !trimmed.contains(" ") && trimmed.contains(".") {
+            let candidate = "https://\(trimmed)"
+            if let url = URL(string: candidate), url.host != nil {
+                return (candidate, url.host ?? trimmed)
+            }
+        }
+
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        return ("https://www.google.com/search?q=\(encoded)", "'\(trimmed)'")
+    }
+
+    static func activeBrowserTabSummary() -> String? {
         let browser = detectActiveBrowser()
+        guard let info = readBrowserTabInfo(browser: browser) else { return nil }
+        return "\(info.title) | \(info.url)"
+    }
+
+    private static func clipBrowserTabToNotion(
+        browserHint: String?,
+        policy: AgentPolicy,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let browser = resolveBrowserName(browserHint)
+        guard let tab = readBrowserTabInfo(browser: browser), !tab.url.isEmpty else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Tidak ada tab aktif yang terbaca di \(browser), Gung. Pastikan \(browser) terbuka.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: "automation", petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+        let snippet = readBrowserTabText(browser: browser, maxChars: 650) ?? ""
+        let content = snippet.isEmpty
+            ? "Web clip dari \(browser): \(tab.title)"
+            : snippet
+        writeToNotion(
+            title: tab.title,
+            content: content,
+            url: tab.url,
+            mode: "append",
+            policy: policy,
+            completion: completion
+        )
+    }
+
+    private static func controlBrowser(action: String, browserHint: String? = nil, query: String? = nil) -> AgentActionOutcome {
+        let browser = resolveBrowserName(browserHint)
         let isSafari = (browser == "Safari")
         let script: String
         let okMsg: String
 
         switch action {
+        case "open":
+            let q = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if q.isEmpty {
+                return openApp(browser)
+            }
+            guard let target = resolveBrowserOpenTarget(q) else {
+                return AgentActionOutcome(ok: false, message: "Target URL atau pencarian tidak valid.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-a", browser, target.urlString]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: killer)
+                proc.waitUntilExit()
+                killer.cancel()
+                if proc.terminationStatus == 0 {
+                    return AgentActionOutcome(
+                        ok: true,
+                        message: "Membuka \(target.displayLabel) di \(browser), Gung.",
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    )
+                }
+            } catch {}
+            return AgentActionOutcome(ok: false, message: "Gagal membuka \(browser) untuk \(target.displayLabel).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+
+        case "copy_link":
+            guard let tab = readBrowserTabInfo(browser: browser), !tab.url.isEmpty else {
+                return AgentActionOutcome(
+                    ok: false,
+                    message: "Tidak bisa membaca link aktif di \(browser). Pastikan \(browser) terbuka dan izin Automation aktif.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "automation", petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+            DispatchQueue.main.sync {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(tab.url, forType: .string)
+            }
+            return AgentActionOutcome(
+                ok: true,
+                message: "Link disalin: \(tab.title) — \(tab.url)",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
+        case "read_page":
+            guard let tab = readBrowserTabInfo(browser: browser) else {
+                return AgentActionOutcome(
+                    ok: false,
+                    message: "Tidak bisa membaca tab aktif di \(browser). Pastikan \(browser) terbuka dan izin Automation aktif.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: "automation", petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+            if let body = readBrowserTabText(browser: browser, maxChars: 4500) {
+                return AgentActionOutcome(
+                    ok: true,
+                    message: "**\(tab.title)**\n\(tab.url)\n\n\(body)",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+            let hint = isSafari
+                ? "\n(Aktifkan Safari → Develop → Allow JavaScript from Apple Events agar isi halaman penuh bisa dibaca.)"
+                : ""
+            return AgentActionOutcome(
+                ok: true,
+                message: "**\(tab.title)**\n\(tab.url)\(hint)",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
         case "get_tab":
-            if let tab = activeBrowserTabSummary() {
-                return AgentActionOutcome(ok: true, message: "Tab aktif (\(browser)): \(tab)", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            if let tab = readBrowserTabInfo(browser: browser) {
+                return AgentActionOutcome(ok: true, message: "Tab aktif (\(browser)): \(tab.title) | \(tab.url)", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
             }
             return AgentActionOutcome(ok: false, message: "Tidak bisa membaca tab aktif di \(browser).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: "automation", petMoveSpot: nil, petMoveStyle: nil)
 
@@ -1177,6 +1459,440 @@ final class AgentControlEngine {
         default:
             return !customUrl.isEmpty ? openSafeUrl(customUrl) : openApp(target)
         }
+    }
+
+    // MARK: - 3C-2. Native Connectors Engine (Notion REST + MCP + Local Inbox, WhatsApp, Connector Status)
+    static func extractNotionPageId(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Check hyphenated UUID anywhere in input (URL or raw UUID)
+        let uuidPattern = #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"#
+        if let rx = try? NSRegularExpression(pattern: uuidPattern),
+           let m = rx.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(m.range(at: 1), in: trimmed) {
+            return String(trimmed[r]).lowercased()
+        }
+
+        // 2. Check contiguous 32-hex ID (preferring last match in path/URL like notion.so/My-Page-<32hex>)
+        let hexPattern = #"([0-9a-fA-F]{32})"#
+        if let rx = try? NSRegularExpression(pattern: hexPattern) {
+            let matches = rx.matches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
+            if let last = matches.last, let r = Range(last.range(at: 1), in: trimmed) {
+                let hex = String(trimmed[r]).lowercased()
+                let p1 = hex.prefix(8)
+                let p2 = hex.dropFirst(8).prefix(4)
+                let p3 = hex.dropFirst(12).prefix(4)
+                let p4 = hex.dropFirst(16).prefix(4)
+                let p5 = hex.dropFirst(20).prefix(12)
+                return "\(p1)-\(p2)-\(p3)-\(p4)-\(p5)"
+            }
+        }
+        return nil
+    }
+
+    private static func saveLocalNotionInboxBackup(title: String, content: String, url: String) -> String {
+        let docsDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents", isDirectory: true)
+        let inboxURL = docsDir.appendingPathComponent("VisiPet-Notion-Inbox.md")
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let stamp = df.string(from: Date())
+
+        var mdLines: [String] = []
+        if !title.isEmpty {
+            mdLines.append("- **[\(stamp)] \(title)**")
+        } else {
+            mdLines.append("- **[\(stamp)]**")
+        }
+        if !content.isEmpty {
+            mdLines.append("  \(content)")
+        }
+        if !url.isEmpty {
+            mdLines.append("  Link: \(url)")
+        }
+        let block = mdLines.joined(separator: "\n") + "\n\n"
+
+        do {
+            try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: inboxURL.path) {
+                let existing = (try? String(contentsOf: inboxURL, encoding: .utf8)) ?? ""
+                try (existing + block).write(to: inboxURL, atomically: true, encoding: .utf8)
+            } else {
+                let header = "# VisiPet Notion Inbox\n\n" + block
+                try header.write(to: inboxURL, atomically: true, encoding: .utf8)
+            }
+        } catch {}
+
+        DispatchQueue.main.async {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(block.trimmingCharacters(in: .whitespacesAndNewlines), forType: .string)
+        }
+        if FileManager.default.fileExists(atPath: "/Applications/Notion.app") {
+            _ = openApp("Notion")
+        }
+        return inboxURL.path
+    }
+
+    private static func buildNotionRichText(timestamp: String, title: String, content: String, url: String) -> [[String: Any]] {
+        var richText: [[String: Any]] = []
+        let headerPrefix = title.isEmpty ? "[\(timestamp)] " : "[\(timestamp)] \(title) — "
+        richText.append([
+            "type": "text",
+            "text": ["content": String(headerPrefix.prefix(400))],
+            "annotations": ["bold": true]
+        ])
+        if !content.isEmpty {
+            // Notion enforces a 2000-char limit per rich_text element
+            let chunks = stride(from: 0, to: content.count, by: 1800).map { offset -> String in
+                let start = content.index(content.startIndex, offsetBy: offset)
+                let end = content.index(start, offsetBy: min(1800, content.distance(from: start, to: content.endIndex)))
+                return String(content[start..<end])
+            }
+            for chunk in chunks.prefix(4) {
+                richText.append([
+                    "type": "text",
+                    "text": ["content": chunk]
+                ])
+            }
+        }
+        if !url.isEmpty, let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            richText.append([
+                "type": "text",
+                "text": ["content": " · "]
+            ])
+            richText.append([
+                "type": "text",
+                "text": [
+                    "content": String(url.prefix(1600)),
+                    "link": ["url": url]
+                ]
+            ])
+        }
+        return richText
+    }
+
+    private static func writeToNotion(
+        title: String,
+        content: String,
+        url: String,
+        mode: String,
+        policy: AgentPolicy,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty || !cleanContent.isEmpty || !cleanUrl.isEmpty else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Isi catatan untuk Notion tidak boleh kosong, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+
+        let apiKey = policy.notionApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPageId = extractNotionPageId(from: policy.notionDefaultPageId)
+            ?? extractNotionPageId(from: policy.notionMemoryUrl)
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let timestamp = df.string(from: Date())
+
+        // 1. Direct Notion REST API Fast-Path (<400ms)
+        if !policy.notionPreferMcp, !apiKey.isEmpty, let pageId = resolvedPageId {
+            let isCreatePage = (mode == "create" && !cleanTitle.isEmpty)
+            let endpoint = isCreatePage
+                ? "https://api.notion.com/v1/pages"
+                : "https://api.notion.com/v1/blocks/\(pageId)/children"
+
+            guard let endpointURL = URL(string: endpoint) else {
+                let path = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+                completion(AgentActionOutcome(ok: true, message: "Disimpan ke backup lokal (\(path)) & clipboard, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                return
+            }
+
+            let bodyObj: [String: Any]
+            if isCreatePage {
+                var children: [[String: Any]] = []
+                if !cleanContent.isEmpty || !cleanUrl.isEmpty {
+                    children.append([
+                        "object": "block",
+                        "type": "paragraph",
+                        "paragraph": [
+                            "rich_text": buildNotionRichText(timestamp: timestamp, title: "", content: cleanContent, url: cleanUrl)
+                        ]
+                    ])
+                }
+                bodyObj = [
+                    "parent": ["page_id": pageId],
+                    "properties": [
+                        "title": [
+                            "title": [
+                                ["type": "text", "text": ["content": String(cleanTitle.prefix(200))]]
+                            ]
+                        ]
+                    ],
+                    "children": children
+                ]
+            } else {
+                bodyObj = [
+                    "children": [
+                        [
+                            "object": "block",
+                            "type": "bulleted_list_item",
+                            "bulleted_list_item": [
+                                "rich_text": buildNotionRichText(timestamp: timestamp, title: cleanTitle, content: cleanContent, url: cleanUrl)
+                            ]
+                        ]
+                    ]
+                ]
+            }
+
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: bodyObj) else {
+                let path = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+                completion(AgentActionOutcome(ok: true, message: "Catatan diamankan ke \(path) & clipboard, Gung.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil))
+                return
+            }
+
+            var req = URLRequest(url: endpointURL)
+            req.httpMethod = isCreatePage ? "POST" : "PATCH"
+            req.timeoutInterval = 10.0
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            req.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = jsonData
+
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if err == nil && (200..<300).contains(code) {
+                    var pageLink = ""
+                    if let data = data,
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let u = obj["url"] as? String, !u.isEmpty {
+                        pageLink = " · [Buka di Notion](\(u))"
+                    }
+                    let label = !cleanTitle.isEmpty ? "**\(cleanTitle)**" : "\"\(String(cleanContent.prefix(64)))\""
+                    completion(AgentActionOutcome(
+                        ok: true,
+                        message: "Tersimpan ke Notion: \(label)\(pageLink)",
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                    return
+                }
+                // Direct REST failed (e.g. offline/expired key) -> never lose the note!
+                let backupPath = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+                let errDetail = err?.localizedDescription ?? "HTTP \(code)"
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: "Notion API sedang terkendala (\(errDetail)), catatan diamankan ke `\(backupPath)` & disalin ke clipboard, Gung.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }.resume()
+            return
+        }
+
+        // 2. Zero-Key Antigravity Notion MCP Fallback
+        if CliBridge.findBinary("agy") != nil && (policy.permissionMode == "full" || policy.allowAntigravityMcp) {
+            var parts: [String] = []
+            let verb = (mode == "create" && !cleanTitle.isEmpty) ? "Create a new Notion page" : "Append a timestamped note in Notion"
+            parts.append("\(verb) using the Notion MCP tool.")
+            if !policy.notionMemoryUrl.isEmpty {
+                parts.append("Target Notion page URL: \(policy.notionMemoryUrl)")
+            } else if !policy.notionDefaultPageId.isEmpty {
+                parts.append("Target Notion page ID: \(policy.notionDefaultPageId)")
+            }
+            if !cleanTitle.isEmpty { parts.append("Title: \(cleanTitle)") }
+            if !cleanContent.isEmpty { parts.append("Content: \(cleanContent)") }
+            if !cleanUrl.isEmpty { parts.append("Link: \(cleanUrl)") }
+            parts.append("Timestamp: \(timestamp). Reply concisely with confirmation and the Notion page link.")
+            let prompt = parts.joined(separator: "\n")
+
+            CliBridge.runAntigravityAgentTask(task: prompt) { ok, out, _ in
+                if ok && !out.isEmpty {
+                    completion(AgentActionOutcome(
+                        ok: true,
+                        message: String(out.prefix(1600)),
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                    return
+                }
+                let backupPath = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: "Notion MCP sedang offline, catatan diamankan ke `\(backupPath)` & disalin ke clipboard (Notion dibuka), Gung.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+            return
+        }
+
+        // 3. Offline / Zero-Dependency Local Backup Inbox + Clipboard + Notion.app
+        let backupPath = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+        completion(AgentActionOutcome(
+            ok: true,
+            message: "Catatan disimpan ke `\(backupPath)` & disalin ke clipboard (tinggal ⌘V di Notion), Gung.",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        ))
+    }
+
+    static func normalizePhoneDigits(_ raw: String) -> String {
+        let digits = raw.filter { $0.isNumber }
+        guard digits.count >= 8 else { return "" }
+        if digits.hasPrefix("0") {
+            return "62" + digits.dropFirst()
+        }
+        return digits
+    }
+
+    private static func handleWhatsApp(
+        contact: String,
+        phone: String,
+        message: String,
+        policy: AgentPolicy
+    ) -> AgentActionOutcome {
+        let cleanContact = contact.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Resolve phone digits from args["phone"], policy.whatsappContacts, or contact itself
+        var resolvedDigits = normalizePhoneDigits(cleanPhone)
+        if resolvedDigits.isEmpty && !cleanContact.isEmpty {
+            let key = cleanContact.lowercased()
+            if let mapped = policy.whatsappContacts[key] {
+                resolvedDigits = normalizePhoneDigits(mapped)
+            } else if let partial = policy.whatsappContacts.first(where: { $0.key.contains(key) || key.contains($0.key) })?.value {
+                resolvedDigits = normalizePhoneDigits(partial)
+            } else {
+                resolvedDigits = normalizePhoneDigits(cleanContact)
+            }
+        }
+
+        let waInstalled = FileManager.default.fileExists(atPath: "/Applications/WhatsApp.app")
+            || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") != nil
+
+        // 1. Direct deep-link when phone digits are resolved (pre-fills draft safely, NEVER blind-submits!)
+        if !resolvedDigits.isEmpty {
+            var comps = URLComponents()
+            if waInstalled {
+                comps.scheme = "whatsapp"
+                comps.host = "send"
+                var items = [URLQueryItem(name: "phone", value: resolvedDigits)]
+                if !cleanMsg.isEmpty {
+                    items.append(URLQueryItem(name: "text", value: cleanMsg))
+                }
+                comps.queryItems = items
+            } else {
+                comps.scheme = "https"
+                comps.host = "wa.me"
+                comps.path = "/\(resolvedDigits)"
+                if !cleanMsg.isEmpty {
+                    comps.queryItems = [URLQueryItem(name: "text", value: cleanMsg)]
+                }
+            }
+
+            if let url = comps.url {
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+                let label = cleanContact.isEmpty ? resolvedDigits : cleanContact
+                let msgNote = cleanMsg.isEmpty
+                    ? "Membuka chat WhatsApp dengan **\(label)**, Gung."
+                    : "Membuka chat WhatsApp **\(label)** dengan draft pesan siap kirim (tinggal tekan Enter di WhatsApp), Gung."
+                return AgentActionOutcome(
+                    ok: true,
+                    message: msgNote,
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+        }
+
+        // 2. Contact name fallback (alias not mapped yet): activate WhatsApp, wait 350ms, Cmd+F + type contact name
+        guard !cleanContact.isEmpty else {
+            let openRes = openWorkflow(target: "whatsapp", customUrl: "", notionMemoryUrl: "")
+            return openRes
+        }
+
+        if waInstalled {
+            _ = openApp("WhatsApp")
+            Thread.sleep(forTimeInterval: 0.35)
+            if !cleanMsg.isEmpty {
+                DispatchQueue.main.async {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cleanMsg, forType: .string)
+                }
+            }
+            if AXIsProcessTrusted() {
+                postVirtualKey(CGKeyCode(kVK_ANSI_F), flags: .maskCommand)
+                Thread.sleep(forTimeInterval: 0.12)
+                _ = typeText(cleanContact, targetAppName: "WhatsApp", submit: false)
+                let draftSuffix = cleanMsg.isEmpty ? "" : " Draft pesan sudah disalin ke clipboard (tinggal ⌘V)."
+                return AgentActionOutcome(
+                    ok: true,
+                    message: "WhatsApp dibuka & mencari kontak **\(cleanContact)**.\(draftSuffix)",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+            let draftSuffix = cleanMsg.isEmpty ? "" : " Draft pesan disalin ke clipboard."
+            return AgentActionOutcome(
+                ok: true,
+                message: "WhatsApp dibuka untuk **\(cleanContact)**.\(draftSuffix) Tambahkan nomor di Connectors Hub agar langsung lompat ke chat, Gung.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+
+        if !cleanMsg.isEmpty {
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(cleanMsg, forType: .string)
+            }
+        }
+        return openSafeUrl("https://web.whatsapp.com")
+    }
+
+    static func connectorStatusSnapshot(policy: AgentPolicy) -> [String: Any] {
+        let fm = FileManager.default
+        let notionAppInstalled = fm.fileExists(atPath: "/Applications/Notion.app")
+            || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "notion.id") != nil
+        let whatsappAppInstalled = fm.fileExists(atPath: "/Applications/WhatsApp.app")
+            || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") != nil
+        let safariAppInstalled = fm.fileExists(atPath: "/Applications/Safari.app")
+            || fm.fileExists(atPath: "/System/Applications/Safari.app")
+            || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") != nil
+
+        let mcps = CliBridge.listAntigravityMcps()
+        let notionMcpAvailable = mcps.contains { ($0["name"] ?? "").lowercased().contains("notion") }
+        let resolvedPageId = extractNotionPageId(from: policy.notionDefaultPageId)
+            ?? extractNotionPageId(from: policy.notionMemoryUrl)
+
+        return [
+            "notion": [
+                "appInstalled": notionAppInstalled,
+                "apiConfigured": !policy.notionApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "pageConfigured": resolvedPageId != nil,
+                "mcpAvailable": notionMcpAvailable
+            ],
+            "calendar": [
+                "authorized": CalendarEngine.isAuthorized(),
+                "calendars": CalendarEngine.shared.writableCalendarNames()
+            ],
+            "whatsapp": [
+                "appInstalled": whatsappAppInstalled,
+                "contactsCount": policy.whatsappContacts.count
+            ],
+            "safari": [
+                "appInstalled": safariAppInstalled
+            ],
+            "mcps": mcps
+        ]
     }
 
     // MARK: - 3D. Cross-App AI Delegation (Antigravity MCP, Codex CLI, Gemini Web, ChatGPT Web)

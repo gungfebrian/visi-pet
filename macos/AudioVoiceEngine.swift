@@ -101,13 +101,15 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// True strictly when audio output is actively emitting sound (AVAudioPlayerNode / AVAudioPlayer),
+    /// NOT during silent pre-playback neural TTS synthesis.
+    var isAudiblyPlaying: Bool {
+        isSpeakingFlag
+    }
+
     private func isSpeakingOrInPostTtsTail() -> Bool {
-        os_unfair_lock_lock(&stateLock)
-        let speaking = _isSpeakingFlag || _activeSpeakToken != nil
-        let ended = _ttsEndedAt
-        os_unfair_lock_unlock(&stateLock)
-        if speaking { return true }
-        return Date().timeIntervalSince(ended) < 0.22
+        if isAudiblyPlaying { return true }
+        return Date().timeIntervalSince(ttsEndedAt) < 0.22
     }
 
     private var rmsLock = os_unfair_lock_s()
@@ -210,10 +212,19 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    func powerDownForVoiceOff() {
+    func powerDownForVoiceOff(keepSkydiveMic: Bool = true) {
+        let shouldKeepSkydive = isSkydiveContinuous && keepSkydiveMic
         let work = { [weak self] in
             guard let self = self else { return }
-            self.teardownSkydiveContinuous(emitAutoSleep: false)
+            if !self.isSkydiveContinuous || !keepSkydiveMic {
+                if self.isSkydiveContinuous {
+                    self.teardownSkydiveContinuous(emitAutoSleep: false)
+                } else if self.isListeningActive || self.micEngine != nil || self.recognitionTask != nil {
+                    self.cancelListening()
+                } else {
+                    self.teardownMicEngine()
+                }
+            }
             self.idleEngineTimer?.invalidate()
             self.idleEngineTimer = nil
             self.stopSpeaking()
@@ -224,7 +235,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         } else {
             DispatchQueue.main.async(execute: work)
         }
-        shutdownLocalWorker()
+        unloadLocalTtsModels()
+        if !shouldKeepSkydive {
+            shutdownLocalWorker()
+        }
     }
 
     private func resetPlayEngineGraph() {
@@ -372,12 +386,25 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// Registers a Timer on RunLoop.main under `.common` mode so macOS menu tracking never freezes timers.
+    private static func makeCommonTimer(
+        interval: TimeInterval,
+        repeats: Bool,
+        tolerance: TimeInterval = 0,
+        block: @escaping (Timer) -> Void
+    ) -> Timer {
+        let t = Timer(timeInterval: interval, repeats: repeats, block: block)
+        if tolerance > 0 { t.tolerance = tolerance }
+        RunLoop.main.add(t, forMode: .common)
+        return t
+    }
+
     private func startRmsPump() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.rmsTimer?.invalidate()
             self.lastSentRms = -1
-            self.rmsTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 25.0, repeats: true) { [weak self] _ in
+            self.rmsTimer = Self.makeCommonTimer(interval: 1.0 / 25.0, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
                 os_unfair_lock_lock(&self.rmsLock)
                 let val = self.latestRms
@@ -419,7 +446,6 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         }
         let wasSpeaking = isSpeakingFlag
         if wasSpeaking {
-            isSpeakingFlag = false
             if isSkydiveContinuous {
                 if isBargeIn {
                     ttsEndedAt = .distantPast
@@ -427,11 +453,12 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                     ttsEndedAt = Date()
                 }
             }
+            isSpeakingFlag = false
             stopRmsPump()
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.onSpeechState?(false)
-                if !isBargeIn && !startingNextSpeak && self.isSkydiveContinuous && !self.isCurrentlySpeaking {
+                if !isBargeIn && !startingNextSpeak && self.isSkydiveContinuous && !self.isAudiblyPlaying {
                     self.handleSkydiveTtsEndedNaturally(preserveEndTimestamp: true)
                 }
             }
@@ -856,17 +883,20 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             activeTempFile = nil
         }
         if isSpeakingFlag {
+            if isSkydiveContinuous {
+                ttsEndedAt = Date()
+            }
             isSpeakingFlag = false
             stopRmsPump()
             onSpeechState?(false)
             if isSkydiveContinuous {
-                handleSkydiveTtsEndedNaturally(preserveEndTimestamp: false)
+                handleSkydiveTtsEndedNaturally(preserveEndTimestamp: true)
             }
         }
         onVoiceStatus?("idle", nil)
         // Zero-Waste Audio: tear down CoreAudio output IOProc & bus-0 tap 2.5s after silence -> 0 Hz idle CPU!
         idleEngineTimer?.invalidate()
-        idleEngineTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+        idleEngineTimer = Self.makeCommonTimer(interval: 2.5, repeats: false) { [weak self] _ in
             guard let self = self, !self.isSpeakingFlag, self.activeSpeakToken == nil else { return }
             self.resetPlayEngineGraph()
         }
@@ -1601,7 +1631,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     private func scheduleSttSilenceTimer(seconds: TimeInterval = 3.2) {
         sttSilenceTimer?.invalidate()
-        sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+        sttSilenceTimer = Self.makeCommonTimer(interval: seconds, repeats: false) { [weak self] _ in
             guard let self = self, self.isListening, !self.sttSubmitted else { return }
             let sinceWord = Date().timeIntervalSince(self.lastWordReceivedAt)
             let sinceVoice = Date().timeIntervalSince(self.lastVoiceActivityAt)
@@ -1996,7 +2026,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             recordingDeadline = nil
             return
         }
-        recordingDeadline = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
+        recordingDeadline = Self.makeCommonTimer(interval: 45, repeats: false) { [weak self] _ in
             self?.stopListening()
         }
     }
@@ -2071,7 +2101,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             os_unfair_lock_unlock(&sttRequestLock)
             activeReq?.endAudio()
             sttFlushTimer?.invalidate()
-            sttFlushTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+            sttFlushTimer = Self.makeCommonTimer(interval: 0.22, repeats: false) { [weak self] _ in
                 self?.commitFinalizedTranscript(cancelled: false)
             }
             return
@@ -2228,6 +2258,33 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         startSkydiveListeningSession()
     }
 
+    /// Seamlessly restarts continuous recognition if active & unmuted when user switches locale or STT engine in Studio.
+    func updateSkydiveLocaleIfNeeded(locale: String, sttEngine: String) {
+        let work = { [weak self] in
+            guard let self = self, self.isSkydiveContinuous else { return }
+            let targetLocale = locale.isEmpty ? "id-ID" : locale
+            let targetEngine = sttEngine.isEmpty ? "apple" : sttEngine
+            guard self.skydiveLocale != targetLocale || self.skydivePreferredEngine != targetEngine else { return }
+            self.skydiveLocale = targetLocale
+            self.skydivePreferredEngine = targetEngine
+            guard !self.isSkydiveMicMuted else { return }
+            self.resetSkydiveAutoSleepTimer()
+            self.skydiveSessionGeneration &+= 1
+            self.stopActiveRecognitionResources()
+            self.teardownMicEngine()
+            self.isStartingListen = false
+            self.isListening = false
+            self.isFinalizingListen = false
+            self.resetSkydiveUtteranceState()
+            self.startSkydiveListeningSession()
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     func setSkydiveMicMuted(_ muted: Bool) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
@@ -2361,7 +2418,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             micEngine = nil
             if retryCount < 2 {
                 skydiveMicRecoveryTimer?.invalidate()
-                skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+                skydiveMicRecoveryTimer = Self.makeCommonTimer(interval: 0.5, repeats: false) { [weak self] _ in
                     self?.beginSkydiveRecognition(locale: locale, useApple: useApple, generation: generation, retryCount: retryCount + 1)
                 }
                 return
@@ -2402,7 +2459,9 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         let inRate = inputFormat.sampleRate
         let step = max(1.0, inRate / 16000.0)
         var decimatePhase = 0.0
-        var lastPush = Date.distantPast
+        var lastPush: CFAbsoluteTime = 0
+        var lastActiveAudioAt: CFAbsoluteTime = 0
+        var lastIdleHeartbeat: CFAbsoluteTime = 0
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self = self else { return }
@@ -2443,14 +2502,26 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             os_unfair_lock_unlock(&self.skydiveRingLock)
             decimatePhase = max(0.0, pos - Double(n))
 
-            let now = Date()
-            if now.timeIntervalSince(lastPush) < 0.06 { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastPush) < 0.06 { return }
             lastPush = now
 
             var rms: Float = 0
             vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
             let db = 20.0 * log10f(max(rms, 1e-5))
             let level = max(0.0, min(1.0, (db + 55.0) / 45.0))
+
+            // Zero-idle-wakeup gate: 60ms cadence only when level > 0.25 or within 1.5s of speech,
+            // otherwise throttled to a 300ms heartbeat during dead silence (-80% idle main-thread dispatches!).
+            let isLoud = level > 0.25
+            if isLoud {
+                lastActiveAudioAt = now
+            }
+            let recentlyActive = (now - lastActiveAudioAt) < 1.5
+            let needsHeartbeat = (now - lastIdleHeartbeat) >= 0.30
+            guard isLoud || recentlyActive || needsHeartbeat else { return }
+            lastIdleHeartbeat = now
+
             DispatchQueue.main.async {
                 self.handleSkydiveMicTick(level: level, generation: generation)
             }
@@ -2465,7 +2536,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             stopActiveRecognitionResources()
             if retryCount < 2 {
                 skydiveMicRecoveryTimer?.invalidate()
-                skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+                skydiveMicRecoveryTimer = Self.makeCommonTimer(interval: 0.5, repeats: false) { [weak self] _ in
                     self?.beginSkydiveRecognition(locale: locale, useApple: useApple, generation: generation, retryCount: retryCount + 1)
                 }
                 return
@@ -2486,7 +2557,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                   self.isSkydiveContinuous,
                   !self.isSkydiveMicMuted else { return }
             self.skydiveMicRecoveryTimer?.invalidate()
-            self.skydiveMicRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            self.skydiveMicRecoveryTimer = Self.makeCommonTimer(interval: 0.35, repeats: false) { [weak self] _ in
                 guard let self = self,
                       self.isSkydiveContinuous,
                       !self.isSkydiveMicMuted else { return }
@@ -2523,7 +2594,8 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
               skydiveSessionGeneration == generation else { return }
 
         // 1. AirPods-safe software echo gating & intentional human Barge-In (~180ms sustained loud speech >= 0.62)
-        if isCurrentlySpeaking {
+        // Uses isAudiblyPlaying (NOT activeSpeakToken) so silent pre-playback neural TTS synthesis never blocks speech!
+        if isAudiblyPlaying {
             if level >= 0.62 {
                 bargeInLoudTicks += 1
                 if bargeInLoudTicks >= 3 {
@@ -2587,7 +2659,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func handleSkydiveTtsEndedNaturally(preserveEndTimestamp: Bool) {
-        guard isSkydiveContinuous, !isCurrentlySpeaking else { return }
+        guard isSkydiveContinuous, !isAudiblyPlaying else { return }
         if !preserveEndTimestamp {
             ttsEndedAt = Date()
         }
@@ -2613,7 +2685,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             pendingSkydivePartial = trimmed
             if skydivePartialThrottleTimer == nil {
                 let remaining = max(0.02, 0.16 - elapsed)
-                skydivePartialThrottleTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { [weak self] _ in
+                skydivePartialThrottleTimer = Self.makeCommonTimer(interval: remaining, repeats: false) { [weak self] _ in
                     guard let self = self else { return }
                     self.skydivePartialThrottleTimer = nil
                     guard self.isSkydiveContinuous,
@@ -2637,7 +2709,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     private func scheduleSkydiveEotTimer(seconds: TimeInterval) {
         sttSilenceTimer?.invalidate()
-        sttSilenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+        sttSilenceTimer = Self.makeCommonTimer(interval: seconds, repeats: false) { [weak self] _ in
             guard let self = self,
                   self.isSkydiveContinuous,
                   self.isListening,
@@ -2673,7 +2745,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
         skydiveVadFallbackTimer?.invalidate()
         // Wait 0.80s when Apple ASR is actively attached (giving Apple first priority), or 0.65s in direct MLX fallback mode
         let wait: TimeInterval = (speechRecognizer != nil && skydiveConsecutiveAppleErrors == 0) ? 0.80 : 0.65
-        skydiveVadFallbackTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+        skydiveVadFallbackTimer = Self.makeCommonTimer(interval: wait, repeats: false) { [weak self] _ in
             self?.triggerSkydiveVadMlxFallbackIfEligible(forceImmediate: false)
         }
     }
@@ -2875,7 +2947,7 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
     private func scheduleSkydiveAppleRetry(delay: TimeInterval) {
         skydiveAppleRetryTimer?.invalidate()
         guard isSkydiveContinuous, isListening, !isSkydiveMicMuted, speechRecognizer != nil else { return }
-        skydiveAppleRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+        skydiveAppleRetryTimer = Self.makeCommonTimer(interval: delay, repeats: false) { [weak self] _ in
             guard let self = self,
                   self.isSkydiveContinuous,
                   self.isListening,
@@ -2887,14 +2959,14 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
 
     private func startSkydiveHousekeepingTimer() {
         skydiveHousekeepingTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+        skydiveHousekeepingTimer = Self.makeCommonTimer(interval: 5.0, repeats: true, tolerance: 1.0) { [weak self] _ in
             guard let self = self,
                   self.isSkydiveContinuous,
                   self.isListening,
                   !self.isSkydiveMicMuted,
                   self.speechRecognizer != nil,
                   self.recognitionTask != nil,
-                  !self.isCurrentlySpeaking else { return }
+                  !self.isAudiblyPlaying else { return }
             let taskAge = Date().timeIntervalSince(self.recognitionTaskStartedAt)
             let idleMic = Date().timeIntervalSince(self.lastMicSpeechAt)
             // Proactively rotate before Apple's ~55s per-task limit whenever idle between utterances
@@ -2906,8 +2978,6 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
                 self.rotateRecognitionTaskWhileListening()
             }
         }
-        timer.tolerance = 1.0
-        skydiveHousekeepingTimer = timer
     }
 
     private func resetSkydiveAutoSleepTimer() {
@@ -2916,12 +2986,10 @@ final class AudioVoiceEngine: NSObject, AVAudioPlayerDelegate {
             skydiveAutoSleepTimer = nil
             return
         }
-        let timer = Timer.scheduledTimer(withTimeInterval: 600.0, repeats: false) { [weak self] _ in
+        skydiveAutoSleepTimer = Self.makeCommonTimer(interval: 600.0, repeats: false, tolerance: 5.0) { [weak self] _ in
             guard let self = self, self.isSkydiveContinuous else { return }
             self.teardownSkydiveContinuous(emitAutoSleep: true)
         }
-        timer.tolerance = 5.0
-        skydiveAutoSleepTimer = timer
     }
 
     private func resetSkydiveUtteranceState() {

@@ -49,6 +49,16 @@ struct PilotTests {
         precondition(AudioVoiceEngine.computeSkydiveEotDelay(for: "stop") <= 0.45)
         precondition(AudioVoiceEngine.computeSkydiveEotDelay(for: "buka safari lalu") >= 1.0)
         precondition(abs(AudioVoiceEngine.computeSkydiveEotDelay(for: "buka youtube di safari") - 0.65) < 0.05)
+        // v7.0 Production Verification: Zero-[1..N] consumer default, Live TTS summarizer, Indonesian Calendar & Connector fast-paths
+        precondition(SkydiveOverlay.shared.developerAnnotations == false)
+        let spoken = LocalPilot.summarizeForSpeech("Buka Safari.\nSafari · Klik Search.\nhttps://www.youtube.com")
+        precondition(!spoken.isEmpty && !spoken.contains("\n") && !spoken.contains("https://"))
+        let ev = CalendarEngine.parseNaturalEventPhrase("besok jam 9 pagi meeting dosen TA")
+        precondition(ev != nil && ev?.startSpec == "tomorrow 09:00" && (ev?.title.lowercased().contains("meeting") == true))
+        precondition(VoiceCommandRouter.tryHandle("catat di Notion: review bab 4")?.agentAction?.type == "notion_write")
+        precondition(VoiceCommandRouter.tryHandle("simpan Safari ke Notion")?.agentAction?.type == "browser_control")
+        precondition(VoiceCommandRouter.tryHandle("catat kalender besok jam 2 siang bimbingan")?.agentAction?.type == "calendar_create")
+        precondition(VoiceCommandRouter.tryHandle("kirim WA ke Budi: aku sudah di depan")?.agentAction?.type == "whatsapp_send")
         // Resource tier defaults & destructive action guard
         precondition(PilotTier(rawOrDefault: "eco") == .eco && !PilotTier.eco.ocrClickFallback && !PilotTier.eco.allowFullAuto)
         precondition(PilotTier(rawOrDefault: "turbo") == .turbo && PilotTier.turbo.preferMlx && PilotTier.turbo.mouseJoltAbort)

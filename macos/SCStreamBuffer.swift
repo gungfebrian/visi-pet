@@ -5,20 +5,22 @@ import CoreVideo
 import Foundation
 import ScreenCaptureKit
 
-/// On-demand, zero-leak ScreenCaptureKit perceptual frame buffer for VisiPet Skydive v6.0.
+/// On-demand, zero-leak ScreenCaptureKit perceptual frame buffer for VisiPet Skydive v7.0.
 ///
 /// Lifecycle & Privacy Guarantees:
-/// - Completely inactive (0% CPU, no purple macOS Screen Recording indicator) until `startWatching()` is called.
-/// - Fully stopped and deallocated on `stopWatching()`.
+/// - Completely inactive (0% CPU, 0 MB retained, no purple macOS Screen Recording indicator) until `startWatching()` is called.
+/// - Fully stopped and all cached frames/content released immediately on `stopWatching()`.
 /// - Strictly checks `CGPreflightScreenCaptureAccess()` — never triggers passive TCC permission prompts.
 /// - Never retains `CMSampleBuffer` or `CVPixelBuffer` past `stream(_:didOutputSampleBuffer:of:)` return.
 /// - Dynamic FPS scaling via `updateConfiguration`: 2 FPS while watching, 15 FPS while executing action chunks.
+/// - Short-TTL (1.5s) `SCShareableContent` cache + optional fast live-stream crop eliminates 120ms cold lookups on rapid OCR.
 final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     static let shared = SCStreamBuffer()
 
     private static let lumaWidth = 160
     private static let lumaHeight = 90
     private static let lumaPixelCount = lumaWidth * lumaHeight // 14,400 bytes
+    private static let contentCacheTTL: TimeInterval = 1.5
 
     private let stateLock = NSLock()
     private let sampleQueue = DispatchQueue(label: "visipet.scstream.sample", qos: .userInitiated)
@@ -38,14 +40,20 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var _lastFrameTimestamp: TimeInterval = 0
     private var _frameCounter: UInt64 = 0
 
-    // One-shot fallback snapshot request (copied synchronously into owned CGImage before pixel buffer unlock)
+    // Short-TTL (1.5s) SCShareableContent cache (auto-evicted on timer and immediately cleared on stopWatching)
+    private var cachedShareableContent: SCShareableContent?
+    private var cachedShareableContentAt: TimeInterval = 0
+    private var contentCacheGeneration: UInt64 = 0
+    private var contentCacheExpireWork: DispatchWorkItem?
+
+    // One-shot fallback / fast-crop snapshot request (copied synchronously into owned CGImage before pixel buffer unlock)
     private var pendingSnapshot: CheckedContinuation<CGImage?, Never>?
     private var pendingSnapshotToken: UUID?
     private var pendingSnapshotCropRect: CGRect?
 
-    // Accessed exclusively on `sampleQueue` (zero per-frame heap allocations)
-    private var prevLuma = [UInt8](repeating: 0, count: lumaPixelCount)
-    private var currLuma = [UInt8](repeating: 0, count: lumaPixelCount)
+    // Accessed exclusively on `sampleQueue` (allocated lazily while running, freed on stopWatching)
+    private var prevLuma: [UInt8] = []
+    private var currLuma: [UInt8] = []
     private var hasPrevLuma = false
 
     private override init() {
@@ -102,15 +110,17 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         stateLock.unlock()
     }
 
-    /// Completely stops and releases the SCStream so CPU drops to 0% and the macOS purple indicator turns off.
+    /// Completely stops and releases the SCStream and all cached frames/content immediately (0 MB retained when OFF).
     func stopWatching() {
         stateLock.lock()
         wantWatching = false
         generation &+= 1
+        contentCacheGeneration &+= 1
         _isRunning = false
         _executionRateActive = false
         _latestDiff = 0.0
         _lastFrameTimestamp = 0
+        streamDisplayFrame = .zero
         let activeStream = stream
         stream = nil
         let task = lifecycleTask
@@ -119,13 +129,21 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         pendingSnapshot = nil
         pendingSnapshotToken = nil
         pendingSnapshotCropRect = nil
+        cachedShareableContent = nil
+        cachedShareableContentAt = 0
+        let expireWork = contentCacheExpireWork
+        contentCacheExpireWork = nil
         stateLock.unlock()
 
+        expireWork?.cancel()
         task?.cancel()
         snapshotWaiter?.resume(returning: nil)
 
         sampleQueue.async { [weak self] in
-            self?.hasPrevLuma = false
+            guard let self else { return }
+            self.hasPrevLuma = false
+            self.prevLuma.removeAll(keepingCapacity: false)
+            self.currLuma.removeAll(keepingCapacity: false)
         }
 
         if let activeStream {
@@ -134,6 +152,18 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 try? activeStream.removeStreamOutput(self, type: .screen)
             }
         }
+    }
+
+    /// Immediately clears any cached `SCShareableContent` metadata.
+    func clearCachedContent() {
+        stateLock.lock()
+        contentCacheGeneration &+= 1
+        cachedShareableContent = nil
+        cachedShareableContentAt = 0
+        let expireWork = contentCacheExpireWork
+        contentCacheExpireWork = nil
+        stateLock.unlock()
+        expireWork?.cancel()
     }
 
     /// Dynamically scales stream frame rate: 15 FPS while executing an action chunk, 2 FPS while watching.
@@ -168,11 +198,61 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         return config
     }
 
+    private func storeShareableContentCache(_ content: SCShareableContent, expectedGen: UInt64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        stateLock.lock()
+        guard contentCacheGeneration == expectedGen else {
+            stateLock.unlock()
+            return
+        }
+        cachedShareableContent = content
+        cachedShareableContentAt = now
+        let oldWork = contentCacheExpireWork
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            if self.contentCacheGeneration == expectedGen {
+                self.cachedShareableContent = nil
+                self.cachedShareableContentAt = 0
+                self.contentCacheExpireWork = nil
+            }
+            self.stateLock.unlock()
+        }
+        contentCacheExpireWork = work
+        stateLock.unlock()
+
+        oldWork?.cancel()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.contentCacheTTL, execute: work)
+    }
+
+    private func getShareableContentCached(forceRefresh: Bool = false) async throws -> (content: SCShareableContent, fromCache: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (cached, cacheGen): (SCShareableContent?, UInt64) = stateLock.withLock {
+            if !forceRefresh,
+               let c = cachedShareableContent,
+               (now - cachedShareableContentAt) <= Self.contentCacheTTL {
+                return (c, contentCacheGeneration)
+            }
+            return (nil, contentCacheGeneration)
+        }
+        if let cached {
+            return (cached, true)
+        }
+
+        let fresh = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        storeShareableContentCache(fresh, expectedGen: cacheGen)
+        return (fresh, false)
+    }
+
     private func startStreamAsync(gen: UInt64, executionActive: Bool) async {
         guard await MainActor.run(body: { NSApp != nil }), CGPreflightScreenCaptureAccess() else { return }
         do {
+            let cacheGen = stateLock.withLock { contentCacheGeneration }
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard isGenerationCurrent(gen) else { return }
+
+            // Seed short-TTL window metadata cache immediately so first OCR avoids a redundant 120ms IPC call.
+            storeShareableContentCache(content, expectedGen: cacheGen)
 
             let mainDisplayID = CGMainDisplayID()
             guard let display = content.displays.first(where: { $0.displayID == mainDisplayID }) ?? content.displays.first else {
@@ -180,7 +260,7 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 return
             }
 
-            // Exclude VisiPet's own overlay panels so HUD ripples/badges never cause false pixel diffs!
+            // Exclude VisiPet's own overlay panels (in addition to `sharingType = .none`) so HUD never causes diffs.
             let myPid = ProcessInfo.processInfo.processIdentifier
             let excludedWindows = content.windows.filter { $0.owningApplication?.processID == myPid }
             let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
@@ -197,7 +277,8 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
 
             sampleQueue.async { [weak self] in
-                self?.hasPrevLuma = false
+                guard let self else { return }
+                self.hasPrevLuma = false
             }
 
             try await newStream.startCapture()
@@ -268,6 +349,14 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let pixels = baseAddress.assumingMemoryBound(to: UInt8.self)
         let outW = Self.lumaWidth
         let outH = Self.lumaHeight
+
+        if prevLuma.count != Self.lumaPixelCount {
+            prevLuma = [UInt8](repeating: 0, count: Self.lumaPixelCount)
+            hasPrevLuma = false
+        }
+        if currLuma.count != Self.lumaPixelCount {
+            currLuma = [UInt8](repeating: 0, count: Self.lumaPixelCount)
+        }
 
         // Fast <0.1ms integer BGRA -> 160x90 luma stride sample
         currLuma.withUnsafeMutableBufferPointer { dst in
@@ -415,46 +504,75 @@ final class SCStreamBuffer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     // MARK: - Clean Window Snapshot Capture
 
+    private static func matchWindow(in content: SCShareableContent, pid: pid_t, frame: CGRect) -> SCWindow? {
+        let pidMatches = content.windows.filter {
+            $0.owningApplication?.processID == pid && $0.windowLayer >= 0
+        }
+        if let exact = pidMatches.first(where: { $0.frame == frame }) {
+            return exact
+        }
+        // Tolerate +/- 4pt rounding or titlebar/sheet adjustments via best intersection overlap
+        return pidMatches.max { a, b in
+            let ia = a.frame.intersection(frame)
+            let ib = b.frame.intersection(frame)
+            let areaA = ia.isNull ? 0 : (ia.width * ia.height)
+            let areaB = ib.isNull ? 0 : (ib.width * ib.height)
+            return areaA < areaB
+        }.flatMap { best in
+            let inter = best.frame.intersection(frame)
+            return (!inter.isNull && inter.width > 40 && inter.height > 40) ? best : nil
+        }
+    }
+
+    private static func captureSingleWindow(_ target: SCWindow) async throws -> CGImage {
+        let config = SCStreamConfiguration()
+        let maxDim = max(target.frame.width, target.frame.height, 1)
+        let scale = min(2.0, 1600.0 / maxDim)
+        config.width = max(1, Int((target.frame.width * scale).rounded()))
+        config.height = max(1, Int((target.frame.height * scale).rounded()))
+        config.showsCursor = false
+        let filter = SCContentFilter(desktopIndependentWindow: target)
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
     /// Captures a sharp, leak-free `CGImage` for the specified window (by PID & Quartz frame).
-    /// Prefers single-window `SCScreenshotManager.captureImage` (desktop-independent, crisp OCR text),
-    /// with a zero-leak one-shot stream-crop fallback if the window cannot be matched individually.
-    func captureWindowImage(frame: CGRect, pid: pid_t) async -> CGImage? {
+    /// Uses short-TTL (1.5s) cached `SCShareableContent` + desktop-independent `SCScreenshotManager.captureImage`
+    /// to avoid 120ms cold lookups on rapid OCR calls, with optional fast live-stream crop when running.
+    func captureWindowImage(frame: CGRect, pid: pid_t, preferFastStreamCrop: Bool = false) async -> CGImage? {
         guard CGPreflightScreenCaptureAccess(), frame.width > 1, frame.height > 1 else {
             return nil
         }
 
-        // Primary: crisp single-window capture via SCScreenshotManager (returns owned CGImage, zero IOSurface retention)
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            let pidMatches = content.windows.filter { $0.owningApplication?.processID == pid }
-
-            let chosen: SCWindow?
-            if let exact = pidMatches.first(where: { $0.frame == frame }) {
-                chosen = exact
-            } else {
-                // Tolerate +/- 4pt rounding or titlebar/sheet adjustments via best intersection overlap
-                chosen = pidMatches.max { a, b in
-                    let ia = a.frame.intersection(frame)
-                    let ib = b.frame.intersection(frame)
-                    let areaA = ia.isNull ? 0 : (ia.width * ia.height)
-                    let areaB = ib.isNull ? 0 : (ib.width * ib.height)
-                    return areaA < areaB
-                }.flatMap { best in
-                    let inter = best.frame.intersection(frame)
-                    return (!inter.isNull && inter.width > 40 && inter.height > 40) ? best : nil
-                }
+        // Optional ultra-fast live stream crop when actively running at execution FPS (0 SCShareableContent IPC)
+        if preferFastStreamCrop && isRunning && isExecutionRateActive {
+            let dispFrame = stateLock.withLock { streamDisplayFrame }
+            if !dispFrame.isEmpty && dispFrame.intersects(frame),
+               let cropped = await requestOneShotStreamCrop(quartzRect: frame, timeoutMs: 220) {
+                return cropped
             }
+        }
 
-            if let target = chosen {
-                let config = SCStreamConfiguration()
-                let maxDim = max(target.frame.width, target.frame.height, 1)
-                let scale = min(2.0, 1600.0 / maxDim)
-                config.width = max(1, Int((target.frame.width * scale).rounded()))
-                config.height = max(1, Int((target.frame.height * scale).rounded()))
-                config.showsCursor = false
-                let filter = SCContentFilter(desktopIndependentWindow: target)
-                let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                return img
+        // Primary: crisp single-window capture via cached SCShareableContent (1.5s TTL) + SCScreenshotManager
+        do {
+            let (content, fromCache) = try await getShareableContentCached(forceRefresh: false)
+            if let target = Self.matchWindow(in: content, pid: pid, frame: frame) {
+                do {
+                    return try await Self.captureSingleWindow(target)
+                } catch {
+                    // Cached window may have closed/recreated within TTL; retry once with fresh metadata.
+                    if fromCache {
+                        let (freshContent, _) = try await getShareableContentCached(forceRefresh: true)
+                        if let freshTarget = Self.matchWindow(in: freshContent, pid: pid, frame: frame) {
+                            return try await Self.captureSingleWindow(freshTarget)
+                        }
+                    }
+                }
+            } else if fromCache {
+                // Brand-new window opened within TTL; refresh cache once.
+                let (freshContent, _) = try await getShareableContentCached(forceRefresh: true)
+                if let freshTarget = Self.matchWindow(in: freshContent, pid: pid, frame: frame) {
+                    return try await Self.captureSingleWindow(freshTarget)
+                }
             }
         } catch {
             // Fall through to stream fallback if active

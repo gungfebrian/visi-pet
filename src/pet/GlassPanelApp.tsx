@@ -1,5 +1,33 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowLeftRight,
+  ArrowUp,
+  BookOpen,
+  Calendar,
+  Camera,
+  ChevronDown,
+  Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  ListTodo,
+  MessageCircle,
+  MessageSquarePlus,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  VolumeX,
+  X,
+  Zap,
+} from "lucide-react";
+import {
   ACTIVITY_NAMES,
   BODY_NAMES,
   FEELING_NAMES,
@@ -25,12 +53,16 @@ import {
   postHost,
   runBrainTurn,
   saveSettings,
+  summarizeForLiveTts,
   type AgentMode,
   type AppSettings,
+  type BrainSource,
   type ChatHotkeyPreset,
   type ChatMessage,
   type ExpressionCommand,
   type HarnessPermissionMode,
+  type LiveTtsEngine,
+  type LiveTtsStyle,
   type ModelOption,
   type PendingApproval,
   type PermissionKind,
@@ -58,8 +90,30 @@ import {
   type VoicePersona,
 } from "./personas";
 import { VoicePersonaDrawer } from "./VoicePersonaDrawer";
-
-import { loadChat, loadPanel, saveChat, savePanel, type Tab, type StudioSub, type PilotTier, type SkydiveMode } from "./persistence";
+import {
+  BrainSourceIcon,
+  ConnectorGlyph,
+  DynamicVoiceIcon,
+  LivePulseIcon,
+  ModeMotionIcon,
+  type ConnectorKind,
+} from "./AnimatedIcons";
+import {
+  loadChat,
+  loadPanel,
+  loadShortcuts,
+  matchCustomShortcut,
+  saveChat,
+  savePanel,
+  saveShortcuts,
+  type CustomShortcut,
+  type PilotTier,
+  type ShortcutMatch,
+  type ShortcutTarget,
+  type SkydiveMode,
+  type StudioSub,
+  type Tab,
+} from "./persistence";
 
 const SKYDIVE_MODES: {
   id: SkydiveMode;
@@ -70,27 +124,21 @@ const SKYDIVE_MODES: {
   {
     id: "drive",
     label: "Drive",
-    short: "Auto cursor & keyboard",
-    desc: "Auto cursor & keyboard — jalankan klik, ketik & navigasi penuh.",
+    short: "Full cursor control",
+    desc: "Automated clicks, typing, and navigation across macOS.",
   },
   {
     id: "guide",
     label: "Guide",
-    short: "Visual co-pilot",
-    desc: "Co-pilot visual coach — menunjuk tombol, lanjut saat kamu klik.",
+    short: "Visual pointer coach",
+    desc: "Highlights target buttons and advances as you click.",
   },
   {
     id: "ghost",
     label: "Ghost",
-    short: "Background AX",
-    desc: "Background AX tanpa curi mouse — kerja senyap di balik layar.",
+    short: "Silent background",
+    desc: "Executes Accessibility actions quietly without moving your cursor.",
   },
-];
-
-const SKYDIVE_EXAMPLES = [
-  "Buka YouTube di Safari",
-  "Tampilkan angka",
-  "Geser jendela ke kiri",
 ];
 
 const PILOT_TIERS: {
@@ -103,27 +151,44 @@ const PILOT_TIERS: {
   {
     id: "eco",
     label: "Eco",
-    short: "0 MB · Hemat",
+    short: "0 MB",
     ram: "~0 MB",
-    desc: "Apple 3B hemat daya, AX scan ringan (160 node), konfirmasi ketat.",
+    desc: "Apple 3B low-power profile, light AX scan, strict confirmation.",
   },
   {
     id: "balanced",
     label: "Balanced",
-    short: "Cepat · AX+OCR",
-    ram: "Rendah",
-    desc: "Apple prewarmed, wait event-driven, fallback klik Vision OCR cepat.",
+    short: "AX + OCR",
+    ram: "Low",
+    desc: "Prewarmed Apple intelligence with fast Vision OCR fallback.",
   },
   {
     id: "turbo",
     label: "Turbo",
-    short: "Skydive · MLX/Vision",
-    ram: "M5 24GB",
-    desc: "Prioritas MLX lokal + Vision OCR akurat, 10 langkah, stop saat mouse digeser.",
+    short: "MLX + Vision",
+    ram: "Unified RAM",
+    desc: "Prioritizes local MLX and high-accuracy Vision OCR up to 10 steps.",
   },
 ];
 
-const ACCORDION_KEY = "visipet_studio_accordions_v1";
+const SHORTCUT_TARGETS: { id: ShortcutTarget; label: string; placeholder: string }[] = [
+  { id: "notion_write", label: "Notion Note", placeholder: "Ide: {arg}" },
+  { id: "calendar_create", label: "Calendar Event", placeholder: "{arg}" },
+  { id: "whatsapp_send", label: "WhatsApp Message", placeholder: "Budi: {arg}" },
+  { id: "safari_clip_notion", label: "Clip Safari to Notion", placeholder: "{arg}" },
+  { id: "safari_open", label: "Open in Safari", placeholder: "https://..." },
+  { id: "antigravity_mcp", label: "Antigravity MCP", placeholder: "{arg}" },
+  { id: "open_url", label: "Open URL", placeholder: "https://..." },
+];
+
+const BUILTIN_VOICE_HINTS = [
+  { label: "Catat di Notion: …", target: "Notion" },
+  { label: "Jadwal hari ini", target: "Calendar" },
+  { label: "Kirim WA ke [Nama]: …", target: "WhatsApp" },
+  { label: "Simpan Safari ke Notion", target: "Safari" },
+];
+
+const ACCORDION_KEY = "visipet_studio_accordions_v2";
 
 function loadAccordionMap(): Record<string, boolean> {
   try {
@@ -165,19 +230,36 @@ type PetSnapshot = {
   petSize: number;
 };
 
+type McpEntry = { name: string; type: string; status: string };
+
 type SystemInfo = {
   clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
-  localVoices: { piper: boolean; omnivoice: boolean; pocket?: boolean; turbo?: boolean; qwen3Asr?: boolean; whisperTurbo?: boolean };
+  localVoices: {
+    piper: boolean;
+    omnivoice: boolean;
+    pocket?: boolean;
+    turbo?: boolean;
+    qwen3Asr?: boolean;
+    whisperTurbo?: boolean;
+  };
   hooksInstalled: boolean;
   launchAtLogin: boolean;
   liquidGlass: boolean;
   agyWarm?: boolean;
   agyAccount?: string;
   savedAccounts?: Record<string, string[]>;
-  mcps?: { name: string; type: string; status: string }[];
+  mcps?: McpEntry[];
+  antigravityMcps?: McpEntry[];
+  calendars?: string[];
   mlxInstalled?: boolean;
   mlxModels?: string[];
-  permissions?: { microphone: boolean; speech: boolean; screen: boolean; accessibility?: boolean; calendar?: boolean };
+  permissions?: {
+    microphone: boolean;
+    speech: boolean;
+    screen: boolean;
+    accessibility?: boolean;
+    calendar?: boolean;
+  };
   voices: { id: string; name: string; lang: string }[];
 };
 
@@ -297,7 +379,6 @@ function groupCodexModels(models: ModelOption[]): { family: string; items: Model
     list.push(m);
     map.set(fam, list);
   }
-  // Preserve live order from ~/.codex/models_cache.json (newest GPT-6.3-Astra first!)
   return Array.from(map.entries()).map(([family, items]) => ({ family, items: sortTiers(items) }));
 }
 
@@ -306,21 +387,21 @@ type GlassWindow = Window & {
 };
 
 const VOICE_HOTKEY_OPTIONS: { id: VoiceHotkeyPreset; label: string; hint: string }[] = [
-  { id: "opt_grave", label: "⌥`", hint: "Safest left-hand chord · zero Raycast/macOS conflict!" },
-  { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option · zero conflict anywhere!" },
-  { id: "ctrl_space", label: "⌃Space", hint: "Left-hand chord · zero Raycast conflict" },
-  { id: "opt_space", label: "⌥Space", hint: "One-hand thumb + index (check Raycast if used)" },
-  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Classic 3-key chord" },
-  { id: "fn_space", label: "Fn+Space", hint: "Needs Accessibility" },
+  { id: "opt_grave", label: "⌥`", hint: "Safest left-hand chord with zero macOS conflict" },
+  { id: "right_opt_double", label: "Right ⌥ ×2", hint: "Double-tap Right Option" },
+  { id: "ctrl_space", label: "⌃Space", hint: "Left-hand chord" },
+  { id: "opt_space", label: "⌥Space", hint: "One-hand thumb and index" },
+  { id: "ctrl_opt_space", label: "⌃⌥Space", hint: "Three-key chord" },
+  { id: "fn_space", label: "Fn+Space", hint: "Requires Accessibility permission" },
 ];
 
 const CHAT_HOTKEY_OPTIONS: { id: ChatHotkeyPreset; label: string; hint: string }[] = [
-  { id: "opt_tab", label: "⌥Tab", hint: "Left hand · zero conflict with ⌘Tab & Raycast!" },
-  { id: "opt_grave", label: "⌥`", hint: "Left hand · ultra fast & safe" },
+  { id: "opt_tab", label: "⌥Tab", hint: "Left hand with zero conflict" },
+  { id: "opt_grave", label: "⌥`", hint: "Fast left-hand chord" },
   { id: "ctrl_opt_v", label: "⌃⌥V", hint: "Classic Visi" },
-  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "3-key chord" },
+  { id: "ctrl_opt_tab", label: "⌃⌥Tab", hint: "Three-key chord" },
   { id: "opt_shift_space", label: "⌥⇧Space", hint: "Quick open" },
-  { id: "fn_tab", label: "Fn+Tab", hint: "Needs Accessibility" },
+  { id: "fn_tab", label: "Fn+Tab", hint: "Requires Accessibility permission" },
 ];
 
 const MAC_KEYCODE_MAP: Record<string, { code: number; label: string }> = {
@@ -366,7 +447,6 @@ function captureCustomHotkey(e: KeyboardEvent): { value?: string; error?: string
   const mapped = MAC_KEYCODE_MAP[e.code];
   if (!mapped) return { error: "Pilih huruf, angka, Space, Tab, `, atau F1-F12." };
   const isFKey = e.code.startsWith("F") && e.code.length <= 3;
-  // Carbon modifier bits: cmdKey=256, shiftKey=512, optionKey=2048, controlKey=4096
   let mods = 0;
   let sym = "";
   if (e.ctrlKey) { mods |= 4096; sym += "⌃"; }
@@ -394,18 +474,17 @@ const QUICK_ACCENTS: AccentName[] = [
   "lean-in",
 ];
 
-// Bespoke Liquid Glass Visi Emblem (replaces generic 4-point star) + Crisp 1.75px monochrome icons
-const Icon = {
-  VisiMark: () => (
-    <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
+function VisiMark() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 28 28" fill="none" aria-hidden="true">
       <defs>
-        <radialGradient id="visiOrb" cx="35%" cy="28%" r="72%">
+        <radialGradient id="visiOrbV7" cx="35%" cy="28%" r="72%">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0.98" />
           <stop offset="48%" stopColor="#d8e3f2" stopOpacity="0.88" />
           <stop offset="100%" stopColor="#6f7c92" stopOpacity="0.72" />
         </radialGradient>
       </defs>
-      <rect x="4" y="4" width="20" height="20" rx="9" fill="url(#visiOrb)" />
+      <rect x="4" y="4" width="20" height="20" rx="9" fill="url(#visiOrbV7)" />
       <rect x="4.5" y="4.5" width="19" height="19" rx="8.5" stroke="#ffffff" strokeOpacity="0.65" strokeWidth="1" />
       <ellipse cx="11.1" cy="13.8" rx="1.65" ry="2.6" fill="#0d0f14" />
       <ellipse cx="16.9" cy="13.8" rx="1.65" ry="2.6" fill="#0d0f14" />
@@ -413,135 +492,8 @@ const Icon = {
       <circle cx="16.4" cy="12.7" r="0.55" fill="#ffffff" />
       <path d="M9.5 7.6C11.4 6.6 15.2 6.6 17.5 7.8" stroke="#ffffff" strokeOpacity="0.75" strokeWidth="1.15" strokeLinecap="round" />
     </svg>
-  ),
-  Chat: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 12a8 8 0 0 1-8 8H5l2-3.5A8 8 0 1 1 21 12Z" />
-    </svg>
-  ),
-  Palette: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="9.5" cy="9.5" r="1" fill="currentColor" />
-      <circle cx="14.5" cy="9.5" r="1" fill="currentColor" />
-      <path d="M9 14.5c1 1.2 5 1.2 6 0" />
-    </svg>
-  ),
-  Pulse: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 12h4l3-7 4 14 3-7h4" />
-    </svg>
-  ),
-  Chart: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 19h16M7 15v-4M12 15V7M17 15v-6" />
-    </svg>
-  ),
-  Gear: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1Z" />
-    </svg>
-  ),
-  Close: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-      <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  ),
-  Camera: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="6" width="18" height="13" rx="3" />
-      <circle cx="12" cy="12.5" r="3" />
-    </svg>
-  ),
-  Mic: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="9" y="3" width="6" height="11" rx="3" />
-      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-    </svg>
-  ),
-  ArrowUp: () => (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 19V5M6 11l6-6 6 6" />
-    </svg>
-  ),
-  VolumeOn: () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M11 5L6 9H3v6h3l5 4V5z" />
-      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-      <path d="M19 5a9.5 9.5 0 0 1 0 14" />
-    </svg>
-  ),
-  VolumeOff: () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" />
-    </svg>
-  ),
-  Stop: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-      <rect x="6" y="6" width="12" height="12" rx="3" />
-    </svg>
-  ),
-  Refresh: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5" />
-    </svg>
-  ),
-  Timer: () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M10 2h4" />
-      <path d="M12 14l3-3" />
-      <circle cx="12" cy="14" r="7.5" />
-    </svg>
-  ),
-  External: () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14 4h6v6" />
-      <path d="M10 14L20 4" />
-      <path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" />
-    </svg>
-  ),
-  Swap: () => (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M7 16l-4-4 4-4M3 12h18M17 8l4 4-4 4" />
-    </svg>
-  ),
-  ChevronDown: () => (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 9l6 6 6-6" />
-    </svg>
-  ),
-  Pause: () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
-      <rect x="6" y="5" width="4" height="14" rx="1.2" />
-      <rect x="14" y="5" width="4" height="14" rx="1.2" />
-    </svg>
-  ),
-  Play: () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M7 5.5v13l11-6.5-11-6.5z" />
-    </svg>
-  ),
-  Tasks: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 6h11M9 12h11M9 18h11" />
-      <path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
-    </svg>
-  ),
-  NewChat: () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  ),
-  Parachute: () => (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 11a8 8 0 0 1 16 0Z" />
-      <path d="M4 11l8 7 8-7" />
-      <path d="M12 3v15" />
-      <circle cx="12" cy="19.5" r="1.5" fill="currentColor" stroke="none" />
-    </svg>
-  ),
-};
+  );
+}
 
 const PROVIDER_LINKS: Record<Provider, { label: string; url: string; switchKey?: string }> = {
   "antigravity-cli": { label: "Antigravity Portal", url: "https://antigravity.google", switchKey: "antigravity" },
@@ -593,24 +545,55 @@ function formatTokens(n?: number): string {
   return String(n);
 }
 
+function compactBrainLabel(
+  settings: AppSettings,
+  agyModels: ModelOption[],
+  codexModels: ModelOption[],
+): string {
+  if (settings.brainSource === "on-device") return "On-Device";
+  const badge = formatShortModelBadge(settings.provider, settings.model, agyModels, codexModels);
+  const first = badge.split("·")[0]?.trim();
+  return first || badge;
+}
+
 export function GlassPanelApp() {
   const [panel] = useState(loadPanel);
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [tab, setTab] = useState<Tab>(panel.tab);
-  const [localMode, setLocalMode] = useState(panel.local);
+  const [studioSub, setStudioSub] = useState<StudioSub>(
+    panel.studioSub === "system" ? "visi" : panel.studioSub,
+  );
   const [pilotTier, setPilotTier] = useState<PilotTier>(panel.pilotTier);
   const [pilotHud, setPilotHud] = useState<boolean>(panel.pilotHud);
   const [skydiveActive, setSkydiveActive] = useState(false);
   const [skydiveMode, setSkydiveMode] = useState<SkydiveMode>(panel.skydiveMode);
   const [skydiveMuted, setSkydiveMuted] = useState(false);
   const [skydiveLiveText, setSkydiveLiveText] = useState("");
-  const localModeRef = useRef(localMode);
-  localModeRef.current = localMode;
-  const [studioSub, setStudioSub] = useState<StudioSub>(panel.studioSub);
   const [accordions, setAccordions] = useState<Record<string, boolean>>(() => loadAccordionMap());
   const [renamingName, setRenamingName] = useState(false);
   const [newAccountInput, setNewAccountInput] = useState("");
   const [glassVisible, setGlassVisible] = useState(false);
   const [activeRole, setActiveRole] = useState<ResolvedRole>("companion");
+
+  // Connectors & Custom Shortcuts State
+  const [customShortcuts, setCustomShortcuts] = useState<CustomShortcut[]>(() => loadShortcuts());
+  const customShortcutsRef = useRef(customShortcuts);
+  customShortcutsRef.current = customShortcuts;
+  const [expandedConn, setExpandedConn] = useState<ConnectorKind | null>("notion");
+  const [connFeedback, setConnFeedback] = useState<Record<string, string>>({});
+  const [connBusy, setConnBusy] = useState<string | null>(null);
+  const [waNameInput, setWaNameInput] = useState("");
+  const [waPhoneInput, setWaPhoneInput] = useState("");
+  const [scTriggerInput, setScTriggerInput] = useState("");
+  const [scTargetInput, setScTargetInput] = useState<ShortcutTarget>("notion_write");
+  const [scTemplateInput, setScTemplateInput] = useState("{arg}");
+  const [mcpQuickTask, setMcpQuickTask] = useState("");
+  const [mcpRefreshing, setMcpRefreshing] = useState(false);
+  const [calendarNames, setCalendarNames] = useState<string[]>([]);
+
+  const isOnDevice = settings.brainSource === "on-device";
+  const isOnDeviceRef = useRef(isOnDevice);
+  isOnDeviceRef.current = isOnDevice;
 
   function isAccordionOpen(id: string, defaultOpen: boolean): boolean {
     return id in accordions ? Boolean(accordions[id]) : defaultOpen;
@@ -647,7 +630,7 @@ export function GlassPanelApp() {
               {summary && <span className="acc-summary">{summary}</span>}
             </span>
             <span className={`acc-chev ${open ? "open" : ""}`} aria-hidden="true">
-              <Icon.ChevronDown />
+              <ChevronDown size={13} strokeWidth={2} />
             </span>
           </button>
           {rightAction && <div className="acc-head-action">{rightAction}</div>}
@@ -656,7 +639,7 @@ export function GlassPanelApp() {
       </section>
     );
   }
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+
   const [sysInfo, setSysInfo] = useState<SystemInfo>({
     clis: { antigravity: false, codex: false, gemini: false, claude: false },
     localVoices: { piper: false, omnivoice: false, pocket: false, turbo: false },
@@ -747,13 +730,11 @@ export function GlassPanelApp() {
     if (history.length) return history;
     const boot = loadSettings();
     const bootName = boot.companionName.trim() || "Visi";
-    const vLbl = formatHotkeyLabel(boot.voiceHotkey);
-    const cLbl = formatHotkeyLabel(boot.chatHotkey);
     return [
       {
         id: "welcome",
         role: "assistant",
-        text: `Halo Gung, aku ${bootName}. ${vLbl} untuk Voice Command di background (tanpa buka chat), ${cLbl} buka/tutup chat, ⌃⌥S mute/unmute, ⌃⌥F Timer.`,
+        text: `Halo Gung, aku ${bootName}. Ada yang bisa kubantu hari ini?`,
       },
     ];
   });
@@ -762,24 +743,58 @@ export function GlassPanelApp() {
   useEffect(() => {
     setSaveFailed(!saveChat(messages));
   }, [messages]);
-  useEffect(() => {
-    savePanel(tab, studioSub, localMode, pilotTier, pilotHud, skydiveMode);
-  }, [tab, studioSub, localMode, pilotTier, pilotHud, skydiveMode]);
 
   useEffect(() => {
-    postHost({ type: "localMode", enabled: localMode, tier: pilotTier, hud: pilotHud });
-    if (localMode && pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled)) {
+    savePanel(tab, studioSub, isOnDevice, pilotTier, pilotHud, skydiveMode);
+  }, [tab, studioSub, isOnDevice, pilotTier, pilotHud, skydiveMode]);
+
+  // Sync shortcuts to localStorage + Swift host
+  useEffect(() => {
+    saveShortcuts(customShortcuts);
+    postHost({ type: "syncShortcuts", shortcuts: customShortcuts });
+  }, [customShortcuts]);
+
+  // Sync Unified Brain Mode + Compute Tier + Developer Annotations + Language to Swift
+  useEffect(() => {
+    postHost({
+      type: "localMode",
+      enabled: isOnDevice,
+      brainMode: settings.brainSource,
+      tier: pilotTier,
+      hud: pilotHud,
+      developerAnnotations: settings.developerAnnotations,
+      language: settings.sttLocale,
+    });
+    if (isOnDevice && pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled)) {
       controlMlx("status");
     }
-  }, [localMode, pilotTier, pilotHud]);
+  }, [isOnDevice, settings.brainSource, pilotTier, pilotHud, settings.developerAnnotations, settings.sttLocale]);
+
+  function setBrainSource(next: BrainSource) {
+    if (next === "on-device") {
+      setIncludeScreen(false);
+      updateSettings({ brainSource: "on-device" });
+    } else {
+      const nextProvider: Provider =
+        settings.provider === "local" ? "antigravity-cli" : settings.provider;
+      updateSettings({
+        brainSource: "cloud",
+        provider: nextProvider,
+        ...(nextProvider !== settings.provider ? { model: DEFAULT_MODELS[nextProvider] } : {}),
+      });
+    }
+  }
 
   function toggleSkydiveLive(nextActive = !skydiveActive) {
     postHost({
       type: "setSkydive",
       active: nextActive,
       mode: skydiveMode,
+      brainMode: settingsRef.current.brainSource,
       tier: pilotTier,
       hud: pilotHud,
+      developerAnnotations: settingsRef.current.developerAnnotations,
+      language: settingsRef.current.sttLocale,
     });
   }
 
@@ -798,7 +813,16 @@ export function GlassPanelApp() {
     const releaseMlx = next === "eco" && mlx.running;
     setPilotTier(next);
     if (releaseMlx) {
-      postHost({ type: "localMode", enabled: localMode, tier: next, hud: pilotHud, releaseMlx: true });
+      postHost({
+        type: "localMode",
+        enabled: isOnDevice,
+        brainMode: settingsRef.current.brainSource,
+        tier: next,
+        hud: pilotHud,
+        developerAnnotations: settingsRef.current.developerAnnotations,
+        language: settingsRef.current.sttLocale,
+        releaseMlx: true,
+      });
       setMlx((prev) => ({ ...prev, running: false }));
     }
   }
@@ -810,12 +834,13 @@ export function GlassPanelApp() {
       {
         id: `welcome-${Date.now()}`,
         role: "assistant",
-        text: `Chat baru dimulai, Gung. Aku ${name} siap bantu — voice command tetap tercatat di sini sampai kamu klik + New Chat lagi.`,
+        text: `Chat baru dimulai, Gung. Aku ${name} siap bantu.`,
       },
     ]);
     setInput("");
     setTab("chat");
   }
+
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [pilotApproval, setPilotApproval] = useState<string | null>(null);
@@ -837,7 +862,6 @@ export function GlassPanelApp() {
   const sendVisi = (cmd: Record<string, unknown>) => postHost({ type: "visiCmd", cmd });
 
   function appendMessage(msg: ChatMessage) {
-    // Cap chat history to 80 items so DOM & RAM never grow unbounded!
     setMessages((prev) => [...prev.slice(-79), msg]);
   }
 
@@ -877,6 +901,93 @@ export function GlassPanelApp() {
         setOllama((prev) => ({ ...prev, installed: Boolean(res.ollamaInstalled) }));
       }
     });
+  }
+
+  async function refreshConnectors() {
+    setMcpRefreshing(true);
+    const res = await invokeHost<{
+      ok?: boolean;
+      antigravityMcps?: McpEntry[];
+      mcps?: McpEntry[];
+      calendars?: string[];
+    }>({ type: "refreshConnectors" }, 6000);
+    if (res?.ok) {
+      const list = Array.isArray(res.antigravityMcps)
+        ? res.antigravityMcps
+        : Array.isArray(res.mcps)
+          ? res.mcps
+          : undefined;
+      if (list) {
+        setSysInfo((prev) => ({ ...prev, antigravityMcps: list, mcps: list }));
+      }
+      if (Array.isArray(res.calendars)) {
+        setCalendarNames(res.calendars);
+      }
+      setMcpRefreshing(false);
+      return;
+    }
+    const info = await invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }, 6000);
+    if (info?.ok) {
+      setSysInfo(info);
+      if (Array.isArray(info.calendars)) setCalendarNames(info.calendars);
+    }
+    setMcpRefreshing(false);
+  }
+
+  async function runConnectorTest(
+    key: string,
+    actionType: string,
+    args: Record<string, string>,
+    reason: string,
+  ) {
+    setConnBusy(key);
+    setConnFeedback((prev) => ({ ...prev, [key]: "Running..." }));
+    const res = await invokeHost<{ ok?: boolean; message?: string; permission?: PermissionKind | null }>({
+      type: "executeAgentAction",
+      actionType,
+      args,
+      reason,
+    });
+    setConnBusy(null);
+    setConnFeedback((prev) => ({
+      ...prev,
+      [key]: res?.message || (res?.ok ? "Success." : "Action failed."),
+    }));
+  }
+
+  function handleAddWhatsappContact() {
+    const name = waNameInput.trim();
+    const phone = waPhoneInput.replace(/[^\d+]/g, "").trim();
+    if (!name || !phone) return;
+    updateSettings({
+      whatsappContacts: {
+        ...settings.whatsappContacts,
+        [name]: phone,
+      },
+    });
+    setWaNameInput("");
+    setWaPhoneInput("");
+  }
+
+  function handleRemoveWhatsappContact(name: string) {
+    const next = { ...settings.whatsappContacts };
+    delete next[name];
+    updateSettings({ whatsappContacts: next });
+  }
+
+  function handleAddCustomShortcut() {
+    const trigger = scTriggerInput.trim();
+    if (!trigger) return;
+    const item: CustomShortcut = {
+      id: `sc-${Date.now().toString(36)}`,
+      trigger,
+      target: scTargetInput,
+      template: scTemplateInput.trim(),
+      enabled: true,
+    };
+    setCustomShortcuts((prev) => [item, ...prev].slice(0, 40));
+    setScTriggerInput("");
+    setScTemplateInput(scTargetInput === "safari_clip_notion" ? "" : "{arg}");
   }
 
   function controlOllama(action: "status" | "start" | "stop") {
@@ -1060,7 +1171,7 @@ export function GlassPanelApp() {
   }
 
   function refreshUsage(force = false) {
-    if (localModeRef.current && !force) return;
+    if (isOnDeviceRef.current && !force) return;
     setUsageLoading(true);
     invokeHost<UsageSnapshot & { ok?: boolean }>({ type: "getUsage", force }).then((snap) => {
       setUsageLoading(false);
@@ -1110,7 +1221,7 @@ export function GlassPanelApp() {
     settings.quality,
   ]);
 
-  // Sync Owner-Only 3-Tier Harness Policy + Dedicated Notion Working Memory URL to Swift
+  // Sync Owner-Only 3-Tier Harness Policy + Connectors (Notion, WhatsApp, Calendar) to Swift
   useEffect(() => {
     postHost({
       type: "syncAgentPolicy",
@@ -1122,7 +1233,12 @@ export function GlassPanelApp() {
         allowAntigravityMcp: settings.agentAllowAntigravityMcp,
         allowExternalAiDelegation: settings.agentAllowExternalAi,
         requireConfirmRisky: settings.agentConfirmRisky,
-        notionMemoryUrl: settings.notionMemoryUrl,
+        notionMemoryUrl: settings.notionDefaultPageId || settings.notionMemoryUrl,
+        notionApiKey: settings.notionApiKey,
+        notionDefaultPageId: settings.notionDefaultPageId,
+        notionPreferMcp: settings.notionPreferMcp,
+        whatsappContacts: settings.whatsappContacts,
+        defaultCalendarName: settings.defaultCalendarName,
       },
     });
   }, [
@@ -1134,9 +1250,14 @@ export function GlassPanelApp() {
     settings.agentAllowExternalAi,
     settings.agentConfirmRisky,
     settings.notionMemoryUrl,
+    settings.notionApiKey,
+    settings.notionDefaultPageId,
+    settings.notionPreferMcp,
+    settings.whatsappContacts,
+    settings.defaultCalendarName,
   ]);
 
-  // Dynamic zero-rebuild 60/120fps Mood Aura Color shift per adaptive role!
+  // Dynamic zero-rebuild 60/120fps Mood Aura Color shift per adaptive role
   useEffect(() => {
     const resolved: ResolvedRole = settings.agentMode === "auto" ? activeRole : settings.agentMode;
     const meta = ROLE_META[resolved];
@@ -1181,7 +1302,7 @@ export function GlassPanelApp() {
     });
   }
 
-  // Sync global hotkeys (Voice Command + Toggle Chat) cleanly to Swift!
+  // Sync global hotkeys to Swift
   useEffect(() => {
     invokeHost<{ ok?: boolean; fnNeedsAccessibility?: boolean }>({
       type: "setHotkeys",
@@ -1194,7 +1315,14 @@ export function GlassPanelApp() {
     });
   }, [settings.voiceHotkey, settings.chatHotkey]);
 
-  // Sync active voice & persona prefs to Swift so study announcements, alarms, voice commands, and speaking choreography ALWAYS match!
+  function resolveEffectiveSttEngine(engine: SttEngineType): "apple" | "qwen3-asr" | "whisper-turbo" {
+    if (engine === "auto") {
+      return sysInfoRef.current.localVoices?.qwen3Asr ? "qwen3-asr" : "apple";
+    }
+    return engine;
+  }
+
+  // Sync active voice, persona & Live TTS prefs to Swift
   useEffect(() => {
     const lang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
     const rawPersona = resolvePersona(settings.voicePersonaId, customPersonas);
@@ -1223,13 +1351,16 @@ export function GlassPanelApp() {
       refLang: allowRefClone ? (persona.refAudioLang || lang) : "",
       language: lang,
       sttLocale: settings.sttLocale,
-      sttEngine: settings.sttEngine,
+      sttEngine: resolveEffectiveSttEngine(settings.sttEngine),
       openaiVoice: persona.openaiVoice || settings.openaiVoice,
       openaiModel: settings.openaiTtsModel,
       openaiKey,
       autoSpeak: settings.autoSpeak,
       agentVoiceCues: settings.agentVoiceCues,
       volume: settings.voiceVolume,
+      liveTtsStyle: settings.liveTtsStyle,
+      liveTtsEngine: settings.liveTtsEngine,
+      liveTtsRateWpm: settings.liveTtsRateWpm,
     });
   }, [
     settings.voicePersonaId,
@@ -1247,40 +1378,48 @@ export function GlassPanelApp() {
     settings.provider,
     settings.autoSpeak,
     settings.agentVoiceCues,
+    settings.liveTtsStyle,
+    settings.liveTtsEngine,
+    settings.liveTtsRateWpm,
     customPersonas,
   ]);
 
-  // Keep Swift worker strictly aligned with active provider/model (frees ~212 MB agy & MLX immediately when switched away!)
+  // Keep Swift worker strictly aligned with active brainSource + provider/model
   useEffect(() => {
     postHost({
       type: "syncProvider",
-      provider: localMode ? "local" : settings.provider,
+      provider: isOnDevice ? "local" : settings.provider,
       model: settings.model,
       apiKey: settings.apiKey,
     });
-    if (localMode) return;
+    if (isOnDevice) return;
     if (settings.provider === "ollama" || settings.fallbackProvider === "ollama") {
       controlOllama("status");
     }
     if (settings.provider === "mlx-local" || settings.fallbackProvider === "mlx-local") {
       controlMlx("status");
     }
-  }, [localMode, settings.provider, settings.model, settings.fallbackProvider]);
+  }, [isOnDevice, settings.provider, settings.model, settings.fallbackProvider]);
 
-  // Poll CPU/RAM metrics ONLY while GlassPanel is OPEN and Studio -> System is visible (0 background work when closed!)
+  // Poll CPU/RAM metrics ONLY when Diagnostics is enabled OR Developer drawer is open
+  const devDrawerOpen = isAccordionOpen("visi.developer", false);
   useEffect(() => {
-    if (!glassVisible || tab !== "studio" || studioSub !== "system") return;
+    const needsMetrics =
+      glassVisible &&
+      (settings.showDiagnostics || (tab === "studio" && studioSub === "visi" && devDrawerOpen));
+    if (!needsMetrics) return;
     refreshMetrics();
-    const id = window.setInterval(refreshMetrics, 3000);
+    const id = window.setInterval(refreshMetrics, 3500);
     return () => window.clearInterval(id);
-  }, [tab, studioSub, glassVisible]);
+  }, [tab, studioSub, glassVisible, devDrawerOpen, settings.showDiagnostics]);
 
-  // Initial system info + usage load + auto-connect Antigravity login when available
+  // Initial system info + usage + calendar load
   useEffect(() => {
     invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }).then((info) => {
       if (info && info.ok) {
         setSysInfo(info);
         if (info.savedAccounts) setSavedAccounts(info.savedAccounts);
+        if (Array.isArray(info.calendars)) setCalendarNames(info.calendars);
         if (Array.isArray(info.mlxModels)) {
           setMlx((prev) => ({
             ...prev,
@@ -1295,10 +1434,14 @@ export function GlassPanelApp() {
     });
     refreshUsage(false);
     refreshStudy();
-    if (localModeRef.current) return;
+    if (isOnDeviceRef.current) return;
     refreshModels(false);
-    invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({ type: "getCalendarContext", requestPermission: false }).then((c) => {
+    invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string; calendars?: string[] }>({
+      type: "getCalendarContext",
+      requestPermission: false,
+    }).then((c) => {
       if (c && typeof c.summary === "string") setCalendarSummary(c.summary);
+      if (c && Array.isArray(c.calendars)) setCalendarNames(c.calendars);
     });
   }, []);
 
@@ -1312,9 +1455,17 @@ export function GlassPanelApp() {
         const dest = ev.tab as string;
         if (dest === "chat" || dest === "focus" || dest === "tasks" || dest === "studio") {
           setTab(dest);
+        } else if (dest === "connectors") {
+          setTab("studio");
+          setStudioSub("connectors");
         } else if (dest === "usage") {
           setTab("studio");
-          setStudioSub("system");
+          setStudioSub("visi");
+          setAccordions((prev) => {
+            const next = { ...prev, "visi.developer": true };
+            saveAccordionMap(next);
+            return next;
+          });
           refreshUsage();
         } else if (dest === "look" || dest === "life") {
           setTab("studio");
@@ -1323,8 +1474,7 @@ export function GlassPanelApp() {
           setTab("studio");
           setStudioSub("ai");
         }
-      }
-      else if (t === "studyState" && ev.snapshot) setStudy(ev.snapshot as StudySnapshot);
+      } else if (t === "studyState" && ev.snapshot) setStudy(ev.snapshot as StudySnapshot);
       else if (t === "openFocus") {
         setTab("focus");
         refreshStudy();
@@ -1453,7 +1603,7 @@ export function GlassPanelApp() {
         const replyText = typeof ev.replyText === "string" ? ev.replyText.trim() : "";
         const isLocalOnly = Boolean(ev.localOnly);
         const isEphemeral = Boolean(ev.ephemeral);
-        const modeTag = typeof ev.mode === "string" && ev.mode ? `Skydive · ${ev.mode}` : "Skydive";
+        const modeTag = typeof ev.mode === "string" && ev.mode ? `Live · ${ev.mode}` : "Live";
         setMessages((prev) => {
           const additions: ChatMessage[] = [];
           if (userText) {
@@ -1498,7 +1648,11 @@ export function GlassPanelApp() {
             postHost({ type: "stopListen" });
           } else {
             postHost({ type: "stopSpeak" });
-            postHost({ type: "startListen", locale: settingsRef.current.sttLocale });
+            postHost({
+              type: "startListen",
+              locale: settingsRef.current.sttLocale,
+              sttEngine: resolveEffectiveSttEngine(settingsRef.current.sttEngine),
+            });
           }
           return curr;
         });
@@ -1566,7 +1720,7 @@ export function GlassPanelApp() {
     sendVisi({ activity: "idle", pill: null });
   }
 
-  // Custom Shortcut Recorder listener (active ONLY while user clicks "Custom..."!)
+  // Custom Shortcut Recorder listener
   useEffect(() => {
     if (!recordingHotkey) return;
     const onRecordKey = (e: KeyboardEvent) => {
@@ -1603,7 +1757,7 @@ export function GlassPanelApp() {
     return () => window.removeEventListener("keydown", onRecordKey, true);
   }, [recordingHotkey]);
 
-  // Native macOS shortcuts: ` (backtick) cancels active voice immediately; Esc cancels thinking/mic/speech or closes panel
+  // Native macOS shortcuts: ` cancels active voice; Esc cancels thinking/mic/speech or closes panel
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const f = stateFlagsRef.current;
@@ -1623,7 +1777,12 @@ export function GlassPanelApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function speakText(text: string, expr?: ExpressionCommand, overridePersona?: VoicePersona) {
+  function speakText(
+    text: string,
+    expr?: ExpressionCommand,
+    overridePersona?: VoicePersona,
+    opts?: { engineOverride?: VoiceEngineType; rateWpmOverride?: number },
+  ) {
     const s = settingsRef.current;
     const lang: VoiceLang = s.sttLocale.startsWith("id") ? "id" : "en";
     const rawPersona = overridePersona ?? resolvePersona(s.voicePersonaId, customPersonasRef.current);
@@ -1635,12 +1794,13 @@ export function GlassPanelApp() {
     const localV = sysInfoRef.current.localVoices;
     const safeAppleVoice = resolveAppleVoiceForLang(persona, lang, s.appleVoiceName);
     const allowRefClone = Boolean(persona.refAudioPath) && (!persona.refAudioLang || persona.refAudioLang === lang);
+    const chosenEngine: VoiceEngineType = opts?.engineOverride ?? s.voiceEngine;
+    const effectiveRateWpm = opts?.rateWpmOverride ?? (persona.appleRateWpm ?? s.appleRateWpm);
 
-    // Strictly respect user's chosen Voice Engine + Language Capability Guard (never feed ID to EN-only voices!)
     setVoiceStatus("generating");
     setVoiceHint("");
 
-    if (s.voiceEngine === "openai") {
+    if (chosenEngine === "openai") {
       if (openaiKey) {
         postHost({
           type: "speak",
@@ -1661,7 +1821,7 @@ export function GlassPanelApp() {
           text: clean,
           voice: safeAppleVoice,
           language: lang,
-          rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+          rateWpm: effectiveRateWpm,
           fx,
           volume: s.voiceVolume,
         });
@@ -1669,10 +1829,13 @@ export function GlassPanelApp() {
       return;
     }
 
-    if ((s.voiceEngine === "pocket" && localV?.pocket && lang === "en") || (s.voiceEngine === "turbo" && localV?.turbo && lang === "en")) {
+    if (
+      (chosenEngine === "pocket" && localV?.pocket && lang === "en") ||
+      (chosenEngine === "turbo" && localV?.turbo && lang === "en")
+    ) {
       postHost({
         type: "speak",
-        engine: s.voiceEngine,
+        engine: chosenEngine,
         text: clean,
         language: "en",
         instruct: "",
@@ -1685,7 +1848,7 @@ export function GlassPanelApp() {
       return;
     }
 
-    if (s.voiceEngine === "omnivoice" && localV?.omnivoice) {
+    if (chosenEngine === "omnivoice" && localV?.omnivoice) {
       postHost({
         type: "speak",
         engine: "omnivoice",
@@ -1701,8 +1864,7 @@ export function GlassPanelApp() {
       return;
     }
 
-    // Piper model on this Mac (id_ID-news_tts-medium) is strictly Indonesian-capable ONLY!
-    if (s.voiceEngine === "piper" && localV?.piper && lang === "id") {
+    if (chosenEngine === "piper" && localV?.piper && lang === "id") {
       postHost({
         type: "speak",
         engine: "piper",
@@ -1718,17 +1880,31 @@ export function GlassPanelApp() {
       return;
     }
 
-    // Apple Native strictly matched to active language (Damayanti for ID; natural EN voice for EN)
     postHost({
       type: "speak",
       engine: "apple",
       text: clean,
       voice: safeAppleVoice,
       language: lang,
-      rateWpm: persona.appleRateWpm ?? s.appleRateWpm,
+      rateWpm: effectiveRateWpm,
       fx,
       volume: s.voiceVolume,
     });
+  }
+
+  function speakLiveReply(replyText: string, forceTest = false) {
+    const s = settingsRef.current;
+    if (!forceTest && (!s.autoSpeak || s.liveTtsStyle === "silent")) return;
+    const spoken = s.liveTtsStyle === "concise" && !forceTest ? summarizeForLiveTts(replyText) : replyText;
+    if (!spoken) return;
+    const engineOverride: VoiceEngineType | undefined =
+      s.liveTtsEngine === "match" ? undefined : s.liveTtsEngine;
+    speakText(
+      spoken,
+      { pleasure: 0.65, arousal: 0.35 },
+      undefined,
+      { engineOverride, rateWpmOverride: s.liveTtsRateWpm },
+    );
   }
 
   function buildLiveContext(extraCalendarSummary?: string): string {
@@ -1750,10 +1926,80 @@ export function GlassPanelApp() {
       parts.push(`GitHub today: ${usage.github.todayCommits ?? 0} commits (${usage.github.streakDays ?? 0}d streak)`);
     }
     const calSum = (extraCalendarSummary ?? calendarSummaryRef.current).trim();
-    if (calSum) {
-      parts.push(calSum);
-    }
+    if (calSum) parts.push(calSum);
     return parts.join(" | ");
+  }
+
+  function buildShortcutAction(match: ShortcutMatch): {
+    actionType: string;
+    args: Record<string, string>;
+    stage: string;
+  } {
+    const payload = match.rendered || match.arg;
+    switch (match.shortcut.target) {
+      case "notion_write":
+        return {
+          actionType: "notion_write",
+          args: {
+            content: payload || match.shortcut.trigger,
+            title: match.shortcut.trigger,
+            ...(settingsRef.current.notionDefaultPageId ? { url: settingsRef.current.notionDefaultPageId } : {}),
+          },
+          stage: "Saving to Notion...",
+        };
+      case "calendar_create":
+        return {
+          actionType: "calendar_create",
+          args: {
+            title: payload || "Jadwal Baru",
+            start: match.arg || "in 30m",
+            ...(settingsRef.current.defaultCalendarName ? { calendar: settingsRef.current.defaultCalendarName } : {}),
+          },
+          stage: "Adding to Calendar...",
+        };
+      case "whatsapp_send": {
+        const idx = payload.indexOf(":");
+        const contact = idx >= 0 ? payload.slice(0, idx).trim() : payload.trim();
+        const message = idx >= 0 ? payload.slice(idx + 1).trim() : "";
+        return {
+          actionType: "whatsapp_send",
+          args: { contact, message },
+          stage: "Sending via WhatsApp...",
+        };
+      }
+      case "safari_clip_notion":
+        return {
+          actionType: "browser_control",
+          args: { action: "clip_to_notion", browser: "Safari", ...(payload ? { query: payload } : {}) },
+          stage: "Clipping Safari to Notion...",
+        };
+      case "safari_open": {
+        const url = /^https?:\/\//i.test(payload)
+          ? payload
+          : payload.includes(".") && !payload.includes(" ")
+            ? `https://${payload}`
+            : `https://www.google.com/search?q=${encodeURIComponent(payload || match.shortcut.trigger)}`;
+        return {
+          actionType: "open_url",
+          args: { url, browser: "Safari" },
+          stage: "Opening in Safari...",
+        };
+      }
+      case "antigravity_mcp":
+        return {
+          actionType: "antigravity_mcp",
+          args: { task: payload || match.shortcut.trigger },
+          stage: "Running MCP...",
+        };
+      case "open_url": {
+        const url = /^https?:\/\//i.test(payload) ? payload : `https://${payload}`;
+        return {
+          actionType: "open_url",
+          args: { url },
+          stage: "Opening link...",
+        };
+      }
+    }
   }
 
   async function submitPrompt(rawText?: string) {
@@ -1761,41 +2007,96 @@ export function GlassPanelApp() {
     if (!text || (busy && !skydiveActive)) return;
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "36px";
-    const routeSkydiveOrLocal = localMode || skydiveActive;
+    const onDev = settingsRef.current.brainSource === "on-device";
+    const routeSkydiveOrLocal = onDev || skydiveActive;
     const useScreen = !routeSkydiveOrLocal && includeScreen;
     setIncludeScreen(false);
     if (!rawText && listening) postHost({ type: "stopListen" });
 
     const mySeq = ++turnSeqRef.current;
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen, localOnly: localMode };
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, withScreen: useScreen, localOnly: onDev };
     const snap = messages.filter((m) => !m.localOnly);
     appendMessage(userMsg);
     setBusy(true);
 
-    // Route Local or Live Skydive turns directly through Swift's Hybrid Skydive Engine (non-blocking steer!).
-    if (routeSkydiveOrLocal) {
-      const id = `pilot-${mySeq}`;
-      setThinkingStage(skydiveActive ? "Skydive menjalankan…" : "Menyiapkan perintah…");
-      setPilotApproval(null);
-      sendVisi({ activity: "working", thinkingBar: skydiveActive ? "Skydive" : "Local", pill: null });
-      addTask({ id, title: skydiveActive ? "Skydive · Live" : "Local · Mac", source: "visi", status: "running" });
-      const result = await invokeHost<{ ok?: boolean; reply?: string; error?: string; ephemeral?: boolean }>(
-        { type: "pilotStart", text }, 360_000,
-      );
-      if (mySeq !== turnSeqRef.current) return;
-      if (result.error) postHost({ type: "cancelBrain" });
-      appendMessage({
-        id: `local-${Date.now()}`, role: "assistant", localOnly: localMode, ephemeral: result.ephemeral !== false,
-        text: result.reply || result.error || "Tugas terhenti.",
+    // 0. Evaluate Custom Shortcuts first (instant execution!)
+    const matchedShortcut = matchCustomShortcut(text, customShortcutsRef.current);
+    if (matchedShortcut) {
+      const mapped = buildShortcutAction(matchedShortcut);
+      setThinkingStage(mapped.stage);
+      sendVisi({ activity: "working", thinkingBar: mapped.stage, pill: null });
+      const scTaskId = `sc-${mySeq}`;
+      addTask({
+        id: scTaskId,
+        title: `Shortcut · ${matchedShortcut.shortcut.trigger}`,
+        detail: mapped.stage,
+        source: "action",
+        status: "running",
       });
-      updateTask(id, { status: result.ok ? "done" : "error", finishedAt: Date.now() });
-      setPilotApproval(null);
+      const out = await invokeHost<{
+        ok?: boolean;
+        message?: string;
+        permission?: PermissionKind | null;
+        pendingId?: string | null;
+      }>({
+        type: "executeAgentAction",
+        actionType: mapped.actionType,
+        args: mapped.args,
+        reason: `Shortcut: ${matchedShortcut.shortcut.trigger}`,
+      });
+      if (mySeq !== turnSeqRef.current) return;
+      const replyText = out?.message || (out?.ok ? "Selesai dijalankan, Gung." : "Gagal menjalankan shortcut.");
+      updateTask(scTaskId, {
+        status: out?.pendingId ? "waiting" : out?.ok ? "done" : "error",
+        detail: replyText,
+        finishedAt: out?.pendingId ? undefined : Date.now(),
+      });
+      if (!out?.pendingId) {
+        appendMessage({
+          id: `sc-a-${Date.now()}`,
+          role: "assistant",
+          text: replyText,
+          expression: matchedShortcut.shortcut.target,
+          permission: out?.permission || undefined,
+        });
+        if (skydiveActive || onDev) speakLiveReply(replyText);
+        else if (settingsRef.current.autoSpeak) speakText(replyText, { pleasure: 0.72, arousal: 0.4 });
+      }
+      sendVisi({ activity: "idle", thinkingBar: null, pill: out?.ok ? "Done" : "Check Chat", pillDuration: 1400 });
       setBusy(false);
-      sendVisi({ activity: "idle", thinkingBar: null, pill: result.ok ? "Selesai" : "Cek Chat", pillDuration: 1500 });
       return;
     }
 
-    // 1. Check instant personalized macOS / Agent fast-path commands first (zero latency!)
+    // 1. Unified On-Device or Live Co-Pilot route (with Live TTS response!)
+    if (routeSkydiveOrLocal) {
+      const id = `pilot-${mySeq}`;
+      setThinkingStage(skydiveActive ? "Running live action..." : "Processing on-device...");
+      setPilotApproval(null);
+      sendVisi({ activity: "working", thinkingBar: skydiveActive ? "Live" : "On-Device", pill: null });
+      addTask({ id, title: skydiveActive ? "Live Co-Pilot" : "On-Device", source: "visi", status: "running" });
+      const result = await invokeHost<{ ok?: boolean; reply?: string; error?: string; ephemeral?: boolean }>(
+        { type: "pilotStart", text },
+        360_000,
+      );
+      if (mySeq !== turnSeqRef.current) return;
+      if (result.error) postHost({ type: "cancelBrain" });
+      const replyText = result.reply || result.error || "Tugas terhenti.";
+      appendMessage({
+        id: `local-${Date.now()}`,
+        role: "assistant",
+        localOnly: onDev,
+        ephemeral: result.ephemeral !== false,
+        text: replyText,
+      });
+      updateTask(id, { status: result.ok ? "done" : "error", detail: replyText, finishedAt: Date.now() });
+      setPilotApproval(null);
+      setBusy(false);
+      sendVisi({ activity: "idle", thinkingBar: null, pill: result.ok ? "Done" : "Check Chat", pillDuration: 1500 });
+      speakLiveReply(replyText);
+      return;
+    }
+
+    // 2. Instant macOS / Agent fast-path voice commands
     if (!useScreen) {
       const vc = await invokeHost<{
         ok?: boolean;
@@ -1822,12 +2123,11 @@ export function GlassPanelApp() {
             ...(vc.voiceMuted ? { agentVoiceCues: false } : {}),
           });
         }
-        // Don't double-post if an actionApproval card already rendered
         if (!vc.pendingId) {
           appendMessage({
             id: `vc-${Date.now()}`,
             role: "assistant",
-            text: vc.reply!,
+            text: vc.reply,
             expression: vc.personaId || (typeof vc.voiceMuted === "boolean" ? (vc.voiceMuted ? "muted" : "voice on") : "action"),
             permission: vc.permission || undefined,
           });
@@ -1857,13 +2157,16 @@ export function GlassPanelApp() {
       const wantsCalendar = /(calendar|kalender|schedule|jadwal|plan|rencana|agenda|meeting|rapat|besok|tomorrow|today|hari ini|next|selanjutnya)/i.test(text);
       let freshCalSummary = calendarSummaryRef.current;
       if (wantsCalendar || sysInfoRef.current.permissions?.calendar) {
-        const calRes = await invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({
+        const calRes = await invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string; calendars?: string[] }>({
           type: "getCalendarContext",
           requestPermission: wantsCalendar,
         }, 4000);
         if (calRes && typeof calRes.summary === "string" && calRes.summary) {
           freshCalSummary = calRes.summary;
           setCalendarSummary(calRes.summary);
+        }
+        if (calRes && Array.isArray(calRes.calendars)) {
+          setCalendarNames(calRes.calendars);
         }
         if (calRes && typeof calRes.authorized === "boolean") {
           setSysInfo((prev) => ({
@@ -1898,7 +2201,6 @@ export function GlassPanelApp() {
         usedBackup,
       });
 
-      // Execute any LLM-proposed typed macOS agent actions safely through Owner-Only AgentControlEngine!
       if (actions && actions.length > 0) {
         for (const act of actions) {
           const actStage =
@@ -1906,17 +2208,21 @@ export function GlassPanelApp() {
               ? `Consulting ${act.args.target || "AI"}...`
               : act.type === "web_search"
                 ? "Searching web..."
-                : act.type === "media_control"
-                  ? "Controlling Spotify..."
-                  : act.type === "calendar_list" || act.type === "calendar_create" || act.type === "calendar_delete"
-                    ? "Syncing calendar..."
-                    : act.type === "type_text"
-                      ? "Typing..."
-                      : act.type === "press_key"
-                        ? "Pressing key..."
-                        : act.type === "run_command" || act.type === "run_applescript"
-                          ? "Running on Mac..."
-                          : `Running ${act.type.replace(/_/g, " ")}...`;
+                : act.type === "notion_write"
+                  ? "Saving to Notion..."
+                  : act.type === "whatsapp_send" || act.type === "whatsapp_open"
+                    ? "Opening WhatsApp..."
+                    : act.type === "media_control"
+                      ? "Controlling media..."
+                      : act.type === "calendar_list" || act.type === "calendar_create" || act.type === "calendar_delete"
+                        ? "Syncing calendar..."
+                        : act.type === "type_text"
+                          ? "Typing..."
+                          : act.type === "press_key"
+                            ? "Pressing key..."
+                            : act.type === "run_command" || act.type === "run_applescript"
+                              ? "Running on Mac..."
+                              : `Running ${act.type.replace(/_/g, " ")}...`;
           setThinkingStage(actStage);
           sendVisi({ thinkingBar: actStage });
           const actTaskId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -1951,6 +2257,9 @@ export function GlassPanelApp() {
               act.type === "web_search" ||
               act.type === "delegate_ai" ||
               act.type === "antigravity_mcp" ||
+              act.type === "notion_write" ||
+              act.type === "whatsapp_send" ||
+              act.type === "browser_control" ||
               act.type === "media_control" ||
               act.type === "type_text" ||
               act.type === "calendar_list" ||
@@ -1982,8 +2291,18 @@ export function GlassPanelApp() {
         sendVisi({ activity: expr.activity ?? "speaking" });
         if (expr.feeling) {
           sendVisi({ feeling: expr.feeling, hold: expr.hold });
-        } else if (typeof expr.pleasure === "number" && typeof expr.arousal === "number" && typeof expr.dominance === "number") {
-          sendVisi({ pleasure: expr.pleasure, arousal: expr.arousal, dominance: expr.dominance, hold: expr.hold ?? 5, gesture: expr.gesture });
+        } else if (
+          typeof expr.pleasure === "number" &&
+          typeof expr.arousal === "number" &&
+          typeof expr.dominance === "number"
+        ) {
+          sendVisi({
+            pleasure: expr.pleasure,
+            arousal: expr.arousal,
+            dominance: expr.dominance,
+            hold: expr.hold ?? 5,
+            gesture: expr.gesture,
+          });
           setPad({ pleasure: expr.pleasure, arousal: expr.arousal, dominance: expr.dominance });
         } else if (expr.gesture) {
           sendVisi({ accent: expr.gesture });
@@ -2004,7 +2323,14 @@ export function GlassPanelApp() {
       const isScreenPerm = rawMsg.startsWith("PERMISSION_SCREEN:");
       const cleanMsg = isScreenPerm ? rawMsg.replace("PERMISSION_SCREEN:", "").trim() : rawMsg;
       updateTask(turnTaskId, { status: "error", detail: cleanMsg, finishedAt: Date.now() });
-      sendVisi({ activity: "idle", feeling: "unsure", hold: 3, thinkingBar: null, pill: isScreenPerm ? "Need Permission" : "Error", pillDuration: 2200 });
+      sendVisi({
+        activity: "idle",
+        feeling: "unsure",
+        hold: 3,
+        thinkingBar: null,
+        pill: isScreenPerm ? "Need Permission" : "Error",
+        pillDuration: 2200,
+      });
       appendMessage({
         id: `e-${Date.now()}`,
         role: "assistant",
@@ -2028,12 +2354,30 @@ export function GlassPanelApp() {
     gemini: "Gemini API",
     anthropic: "Claude API",
     ollama: "Ollama",
-    local: "Local",
+    local: "On-Device",
   };
 
   const agyGroups = groupAgyModels(agyModels);
   const codexGroups = groupCodexModels(codexModels);
   const headerBadge = formatShortModelBadge(settings.provider, settings.model, agyModels, codexModels);
+  const brainPillLabel = compactBrainLabel(settings, agyModels, codexModels);
+  const hasUserMessages = messages.some((m) => m.role === "user");
+  const discoveredMcps: McpEntry[] = sysInfo.antigravityMcps ?? sysInfo.mcps ?? [];
+
+  // Clean human status subtitle (diagnostics strictly gated behind settings.showDiagnostics!)
+  const skydiveModeLabel =
+    skydiveMode === "guide" ? "Guide" : skydiveMode === "ghost" ? "Ghost" : "Drive";
+  const humanStatus = listening
+    ? "Listening"
+    : speaking
+      ? "Speaking"
+      : busy
+        ? "Thinking"
+        : skydiveActive
+          ? skydiveMuted
+            ? "Live · Paused"
+            : `Live · ${skydiveModeLabel}`
+          : "Ready";
 
   function shortFamilyLabel(fam: string): string {
     return fam.replace(/^Claude\s+/i, "").replace(/^Orchestrator$/i, "Orch");
@@ -2132,12 +2476,12 @@ export function GlassPanelApp() {
           <div className="ollama-bar">
             <span className="well-meta">
               {mlx.running
-                ? `M5 Metal 4 · Active`
+                ? "M5 Metal 4 · Active"
                 : mlx.starting || mlxBusy
-                  ? "Loading M5 weights..."
+                  ? "Loading weights..."
                   : mlx.installed || sysInfo.mlxInstalled
-                    ? `Stopped · 0 MB RAM`
-                    : "mlx_lm not found"}
+                    ? "Standby"
+                    : "mlx_lm not installed"}
             </span>
             <div className="pill-wrap compact-gap">
               {mlx.running ? (
@@ -2164,11 +2508,12 @@ export function GlassPanelApp() {
           {models.length > 0 && (
             <div className="pill-wrap compact-gap">
               {models.map((m) => {
-                const shortName = m
-                  .split("/")
-                  .pop()
-                  ?.replace(/-abliterated|-it-qat|-Instruct|-4bit|-lm/gi, "")
-                  .slice(0, 18) || m;
+                const shortName =
+                  m
+                    .split("/")
+                    .pop()
+                    ?.replace(/-abliterated|-it-qat|-Instruct|-4bit|-lm/gi, "")
+                    .slice(0, 18) || m;
                 return (
                   <button
                     key={m}
@@ -2200,43 +2545,45 @@ export function GlassPanelApp() {
               {ollama.running
                 ? `Running · ${ollama.models.length} model${ollama.models.length === 1 ? "" : "s"}`
                 : ollama.installed
-                  ? "Stopped · 0 MB RAM"
-                  : "Not installed on this Mac"}
+                  ? "Stopped"
+                  : "Not installed"}
             </span>
-            <div className="pill-wrap">
+            <div className="pill-wrap compact-gap">
               {!ollama.installed ? (
                 <>
                   <button
                     type="button"
-                    className="gpill sm active"
+                    className="gpill xs active"
                     onClick={() => postHost({ type: "openURL", url: "https://ollama.com/download" })}
                   >
                     <span>Install</span>
-                    <Icon.External />
+                    <ExternalLink size={11} strokeWidth={1.9} />
                   </button>
                   <button
                     type="button"
-                    className="gpill sm"
+                    className="gpill xs"
                     disabled={ollamaBusy}
                     onClick={() => controlOllama("status")}
+                    aria-label="Refresh Ollama status"
                   >
-                    <Icon.Refresh />
+                    <RefreshCw size={11} strokeWidth={1.9} />
                   </button>
                 </>
               ) : ollama.running ? (
                 <>
                   <button
                     type="button"
-                    className="gpill sm"
+                    className="gpill xs"
                     disabled={ollamaBusy}
                     onClick={() => controlOllama("status")}
                     title="Refresh models"
+                    aria-label="Refresh Ollama models"
                   >
-                    <Icon.Refresh />
+                    <RefreshCw size={11} strokeWidth={1.9} />
                   </button>
                   <button
                     type="button"
-                    className="gpill sm danger-hover"
+                    className="gpill xs danger-hover"
                     disabled={ollamaBusy}
                     onClick={() => controlOllama("stop")}
                   >
@@ -2246,7 +2593,7 @@ export function GlassPanelApp() {
               ) : (
                 <button
                   type="button"
-                  className="gpill sm active"
+                  className="gpill xs active"
                   disabled={ollamaBusy}
                   onClick={() => controlOllama("start")}
                 >
@@ -2256,12 +2603,12 @@ export function GlassPanelApp() {
             </div>
           </div>
           {ollama.running && ollama.models.length > 0 && (
-            <div className="pill-wrap">
+            <div className="pill-wrap compact-gap">
               {ollama.models.map((m) => (
                 <button
                   key={m}
                   type="button"
-                  className={`gpill sm ${currentModel === m ? "active" : ""}`}
+                  className={`gpill xs ${currentModel === m ? "active" : ""}`}
                   onClick={() => onPick(m)}
                 >
                   {m}
@@ -2280,12 +2627,12 @@ export function GlassPanelApp() {
     if (presets.length > 0) {
       return (
         <div className={`model-picker ${compact ? "compact" : ""}`}>
-          <div className="pill-wrap">
+          <div className="pill-wrap compact-gap">
             {presets.map((opt) => (
               <button
                 key={opt.id || "default"}
                 type="button"
-                className={`gpill sm ${currentModel.trim() === opt.id ? "active" : ""}`}
+                className={`gpill xs ${currentModel.trim() === opt.id ? "active" : ""}`}
                 onClick={() => onPick(opt.id)}
               >
                 {opt.label}
@@ -2299,13 +2646,16 @@ export function GlassPanelApp() {
     return null;
   }
 
+  const activeStudioSub: Exclude<StudioSub, "system"> =
+    studioSub === "system" ? "visi" : studioSub;
+
   return (
     <div className="glass-shell" onPointerDown={() => postHost({ type: "focusGlass" })}>
-      {/* Minimal Monochrome Header — Click Model Pill for Instant Family/Tier Switcher */}
-      <header className="header">
+      {/* Clean 52px Liquid Glass Header — Unified Brain Pill + Animated Icon Controls */}
+      <header className="header v7-header">
         <div className="brand">
-          <div className="brand-mark emblem" title="Click name to personalize">
-            <Icon.VisiMark />
+          <div className="brand-mark emblem" title="Click companion name to rename">
+            <VisiMark />
           </div>
           <div className="brand-text">
             <div className="brand-row">
@@ -2336,41 +2686,57 @@ export function GlassPanelApp() {
               )}
               <button
                 type="button"
-                className={`meta-pill clickable ${quickModelOpen ? "open" : ""}`}
+                className={`meta-pill brain-pill clickable ${quickModelOpen ? "open" : ""} ${isOnDevice ? "is-local" : "is-cloud"}`}
                 onClick={() => {
                   setQuickModelOpen((v) => {
                     if (!v) refreshModels(false);
                     return !v;
                   });
                 }}
-                disabled={localMode}
-                title={localMode ? `Local · ${PILOT_TIERS.find((t) => t.id === pilotTier)?.desc ?? "On device"}` : "Quick switch AI model, role mode, backup & voice cues"}
+                aria-expanded={quickModelOpen}
+                aria-label="Switch Brain Source and Model"
+                title="Switch Cloud LLM vs On-Device Brain and model"
               >
-                <span>{localMode ? `Local · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}` : headerBadge}</span>
-                {!localMode && <Icon.ChevronDown />}
+                <BrainSourceIcon onDevice={isOnDevice} active={busy || skydiveActive} size={11} />
+                <span>{brainPillLabel}</span>
+                <ChevronDown size={10} strokeWidth={2.2} className="brain-pill-chev" />
               </button>
             </div>
             <span className="brand-sub">
-              {skydiveActive
-                ? `Skydive ${skydiveMode}`
-                : settings.agentMode !== "auto"
-                  ? ROLE_META[settings.agentMode].label
-                  : activeRole !== "companion"
-                    ? ROLE_META[activeRole].label
-                    : pet.activity}
-              {" · "}
-              {pet.fps} fps
-              {metrics ? ` · ${metrics.appRamMB}MB` : ""}
-              {" · v6.0"}
+              {humanStatus}
+              {settings.showDiagnostics && (
+                <>
+                  {" · "}
+                  {pet.fps} fps
+                  {metrics ? ` · ${metrics.appRamMB}MB` : ""}
+                </>
+              )}
             </span>
           </div>
         </div>
 
         <div className="header-actions">
-          {/* Clean 2-Button Header (Zero Overlap at 396px!): Voice Mute/Unmute + Close */}
           <button
             type="button"
-            className={`gpill icon-only ${settings.autoSpeak ? "active" : "quiet-trigger"}`}
+            className={`gpill icon-only header-btn live-btn ${skydiveActive ? `is-live mode-${skydiveMode}` : ""} ${skydiveActive && skydiveMuted ? "is-muted" : ""}`}
+            onClick={() => {
+              setQuickModelOpen(false);
+              toggleSkydiveLive();
+            }}
+            aria-pressed={skydiveActive}
+            aria-label="Toggle Live Co-Pilot (⌃⌥D)"
+            title={
+              skydiveActive
+                ? `Live Co-Pilot (${skydiveModeLabel}) — Click to Stop (⌃⌥D)`
+                : "Toggle Live Co-Pilot (⌃⌥D)"
+            }
+          >
+            <LivePulseIcon active={skydiveActive} muted={skydiveMuted} mode={skydiveMode} size={15} />
+          </button>
+
+          <button
+            type="button"
+            className={`gpill icon-only header-btn ${settings.autoSpeak ? "voice-on" : "quiet-trigger"} ${speaking ? "is-speaking" : ""}`}
             onClick={() => {
               const next = !settings.autoSpeak;
               updateSettings({
@@ -2379,93 +2745,145 @@ export function GlassPanelApp() {
               });
               if (!next) postHost({ type: "stopSpeak" });
             }}
-            title={
-              settings.autoSpeak
-                ? "Voice ON (⌃⌥S to mute · or say 'mute' — frees TTS RAM)"
-                : "Muted (0 MB RAM · ⌃⌥S to unmute · or say 'unmute')"
-            }
+            aria-pressed={settings.autoSpeak}
+            aria-label={settings.autoSpeak ? "Mute Voice Audio (⌃⌥S)" : "Unmute Voice Audio (⌃⌥S)"}
+            title={settings.autoSpeak ? "Voice On — Click to Mute (⌃⌥S)" : "Voice Muted — Click to Unmute (⌃⌥S)"}
           >
-            {settings.autoSpeak ? <Icon.VolumeOn /> : <Icon.VolumeOff />}
+            <DynamicVoiceIcon speaking={speaking} muted={!settings.autoSpeak} size={15} />
           </button>
+
           <button
             type="button"
-            className="gpill icon-only"
+            className="gpill icon-only header-btn"
             onClick={() => postHost({ type: "closeGlass" })}
+            aria-label="Close Panel (Esc)"
             title="Close (Esc)"
           >
-            <Icon.Close />
+            <X size={14} strokeWidth={2} />
           </button>
         </div>
       </header>
 
-      {/* Instant Floating Quick AI Switcher (Model Family × Tier + Backup Swap + Voice Cues) */}
+      {/* Unified Cloud vs On-Device Brain Popover */}
       {quickModelOpen && (
         <div className="quick-tray">
           <div className="quick-tray-head">
-            <span className="well-title">{providerShort[settings.provider]}</span>
-            <div className="pill-wrap">
+            <div className="seg-mini cols-2 brain-source-seg" role="radiogroup" aria-label="Brain source">
               <button
                 type="button"
-                className={`gpill sm ${settings.agentVoiceCues ? "active" : ""}`}
-                onClick={() => updateSettings({ agentVoiceCues: !settings.agentVoiceCues })}
-                title="Subtle voice cues for long thinking & task done"
+                role="radio"
+                aria-checked={!isOnDevice}
+                className={!isOnDevice ? "active" : ""}
+                onClick={() => setBrainSource("cloud")}
               >
-                Cues {settings.agentVoiceCues ? "On" : "Off"}
+                <BrainSourceIcon onDevice={false} size={11} />
+                <span>Cloud LLM</span>
               </button>
-              {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
-                <button
-                  type="button"
-                  className="gpill sm"
-                  onClick={swapPrimaryAndBackup}
-                  title={`Swap with backup (${providerShort[settings.fallbackProvider]})`}
-                >
-                  <Icon.Swap />
-                  <span>{providerShort[settings.fallbackProvider]}</span>
-                </button>
-              )}
               <button
                 type="button"
-                className="micro-btn"
-                onClick={() => setQuickModelOpen(false)}
-                title="Close switcher"
+                role="radio"
+                aria-checked={isOnDevice}
+                className={isOnDevice ? "active" : ""}
+                onClick={() => setBrainSource("on-device")}
               >
-                <Icon.Close />
+                <BrainSourceIcon onDevice={true} size={11} />
+                <span>On-Device</span>
               </button>
             </div>
+            <button
+              type="button"
+              className="micro-btn"
+              onClick={() => setQuickModelOpen(false)}
+              aria-label="Close brain switcher"
+              title="Close"
+            >
+              <X size={12} strokeWidth={2} />
+            </button>
           </div>
-          {renderDynamicModelPicker(
-            settings.provider,
-            settings.model,
-            (nextModel) => updateSettings({ model: nextModel }),
-            "primary",
-            true,
+
+          {!isOnDevice ? (
+            <>
+              <div className="quick-tray-subhead">
+                <span className="well-meta">{providerShort[settings.provider]}</span>
+                <div className="pill-wrap compact-gap">
+                  {settings.fallbackProvider !== "none" && settings.fallbackProvider !== settings.provider && (
+                    <button
+                      type="button"
+                      className="gpill xs"
+                      onClick={swapPrimaryAndBackup}
+                      title={`Swap with backup (${providerShort[settings.fallbackProvider]})`}
+                    >
+                      <ArrowLeftRight size={11} strokeWidth={1.85} />
+                      <span>{providerShort[settings.fallbackProvider]}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="micro-btn"
+                    onClick={() => refreshModels(true)}
+                    aria-label="Refresh models"
+                    title="Refresh models"
+                  >
+                    <RefreshCw size={11} strokeWidth={1.85} />
+                  </button>
+                </div>
+              </div>
+              {renderDynamicModelPicker(
+                settings.provider,
+                settings.model,
+                (nextModel) => updateSettings({ model: nextModel }),
+                "primary",
+                true,
+              )}
+              <div className="seg-mini cols-5">
+                {(
+                  [
+                    ["auto", "Auto"],
+                    ["companion", "Buddy"],
+                    ["ta-defense", "TA"],
+                    ["dsa-mentor", "DSA"],
+                    ["manager", "Mgr"],
+                  ] as [AgentMode, string][]
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={settings.agentMode === m ? "active" : ""}
+                    onClick={() => updateSettings({ agentMode: m })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="ondevice-tray-box">
+              <div className="quick-tray-subhead">
+                <span className="well-title">Apple On-Device Intelligence</span>
+                <span className="well-meta">Private · Mac Native</span>
+              </div>
+              <div className="seg-mini cols-3">
+                {SKYDIVE_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={skydiveMode === m.id ? "active" : ""}
+                    onClick={() => selectSkydiveMode(m.id)}
+                  >
+                    <ModeMotionIcon mode={m.id} active={skydiveMode === m.id} size={11} />
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
-          <div className="seg-mini cols-5">
-            {(
-              [
-                ["auto", "Auto"],
-                ["companion", "Buddy"],
-                ["ta-defense", "TA"],
-                ["dsa-mentor", "DSA"],
-                ["manager", "Mgr"],
-              ] as [AgentMode, string][]
-            ).map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                className={settings.agentMode === m ? "active" : ""}
-                onClick={() => updateSettings({ agentMode: m })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+
           <div className="seg-mini cols-3">
             {(
               [
                 ["restricted", "Read Only"],
-                ["ask", "Plan First"],
-                ["full", "Full Access"],
+                ["ask", "Confirm"],
+                ["full", "Full Auto"],
               ] as [HarnessPermissionMode, string][]
             ).map(([pm, label]) => (
               <button
@@ -2473,7 +2891,7 @@ export function GlassPanelApp() {
                 type="button"
                 className={settings.permissionMode === pm ? "active" : ""}
                 onClick={() => updateSettings({ permissionMode: pm, agentMasterEnabled: pm !== "restricted" })}
-                title="AI Harness Mode: Plan First asks before acting; Full Access executes immediately"
+                title="Autonomy Level"
               >
                 {label}
               </button>
@@ -2482,16 +2900,16 @@ export function GlassPanelApp() {
         </div>
       )}
 
-      {/* Single Predictable 4-Tab Capsule Navigation (Obvious · Clear Labels · Zero Scattered Hidden Icons!) */}
+      {/* Single Predictable 4-Tab Capsule Navigation */}
       <nav className="seg-dock">
         {(
           [
-            ["chat", "Chat", Icon.Chat, null],
-            ["focus", study.active ? formatClock(study.active.remainingSec) : "Timer", Icon.Timer, null],
-            ["tasks", "Tasks", Icon.Tasks, activeTaskCount > 0 ? String(activeTaskCount) : null],
-            ["studio", "Studio", Icon.Gear, null],
+            ["chat", "Chat", MessageCircle, null],
+            ["focus", study.active ? formatClock(study.active.remainingSec) : "Timer", Clock, null],
+            ["tasks", "Tasks", ListTodo, activeTaskCount > 0 ? String(activeTaskCount) : null],
+            ["studio", "Studio", SlidersHorizontal, null],
           ] as const
-        ).map(([id, label, Ic, badge]) => (
+        ).map(([id, label, IconComp, badge]) => (
           <button
             key={id}
             type="button"
@@ -2506,18 +2924,18 @@ export function GlassPanelApp() {
               }
             }}
           >
-            <Ic />
+            <IconComp size={13} strokeWidth={1.85} />
             <span className="seg-label">{label}</span>
             {badge && <span className="seg-badge">{badge}</span>}
           </button>
         ))}
       </nav>
 
-      {/* Active Ringing Alarm Banner (Snooze + Dismiss!) */}
+      {/* Active Ringing Alarm Banner */}
       {firedAlarm && (
         <div className="alarm-fired-banner">
           <div className="alarm-fired-info">
-            <Icon.Timer />
+            <Clock size={14} strokeWidth={1.85} />
             <span>{firedAlarm.label}</span>
           </div>
           <div className="pill-wrap compact-gap">
@@ -2549,7 +2967,7 @@ export function GlassPanelApp() {
         </div>
       )}
 
-      {/* Compact Live Study Block Progress Bar (visible on Chat/Look/Life/Usage/Settings while a block runs!) */}
+      {/* Compact Live Study Block Progress Bar */}
       {study.active && tab !== "focus" && (() => {
         const totalSec = Math.max(
           1,
@@ -2565,10 +2983,10 @@ export function GlassPanelApp() {
             }}
             role="button"
             tabIndex={0}
-            title="Click to open Focus Studio"
+            title="Open Focus Timer"
           >
             <div className="study-ribbon-left">
-              <Icon.Timer />
+              <Clock size={13} strokeWidth={1.85} />
               <span className="study-ribbon-track">
                 {study.active.phase === "break" ? "Break" : study.active.track}
               </span>
@@ -2584,9 +3002,10 @@ export function GlassPanelApp() {
                   e.stopPropagation();
                   postHost({ type: study.active?.paused ? "studyResume" : "studyPause" });
                 }}
+                aria-label={study.active.paused ? "Resume timer" : "Pause timer"}
                 title={study.active.paused ? "Resume block" : "Pause block"}
               >
-                {study.active.paused ? <Icon.Play /> : <Icon.Pause />}
+                {study.active.paused ? <Play size={10} fill="currentColor" /> : <Pause size={10} fill="currentColor" />}
               </button>
             </div>
             <div className="study-ribbon-bar" aria-hidden="true">
@@ -2596,12 +3015,12 @@ export function GlassPanelApp() {
         );
       })()}
 
-      {/* TAB: TASK ACTIVITY PAD (View all running & completed Visi + Antigravity jobs in one place!) */}
+      {/* TAB: TASK ACTIVITY PAD */}
       {tab === "tasks" && (
         <div className="body-scroll">
           <div className="well">
             <div className="well-head">
-              <span className="well-title">Task Pad ({activeTaskCount} active)</span>
+              <span className="well-title">Activity ({activeTaskCount} active)</span>
               <div className="pill-wrap compact-gap">
                 {(busy || activeTaskCount > 0) && (
                   <button
@@ -2611,7 +3030,7 @@ export function GlassPanelApp() {
                       cancelBrain();
                       postHost({ type: "cancelBackgroundTask" });
                     }}
-                    title="Stop all running background tasks (⌃⌥X)"
+                    title="Stop all running tasks (⌃⌥X)"
                   >
                     Stop All
                   </button>
@@ -2641,12 +3060,12 @@ export function GlassPanelApp() {
                   <span className="task-title">Timer · {study.active.track}</span>
                   <span className="task-badge">{study.active.paused ? "Paused" : formatClock(study.active.remainingSec)}</span>
                 </div>
-                <span className="task-detail">Active timer (click to open Timer)</span>
+                <span className="task-detail">Active focus block</span>
               </div>
             )}
             {tasks.length === 0 && !study.active ? (
               <span className="well-meta">
-                Belum ada kerjaan berjalan. Semua perintah chat, aksi Spotify/Calendar/Terminal, dan hook Antigravity otomatis tercatat real-time di sini.
+                Belum ada aktivitas berjalan. Semua perintah chat, aksi Mac, dan konektor akan tampil real-time di sini.
               </span>
             ) : (
               <div className="task-list">
@@ -2673,20 +3092,26 @@ export function GlassPanelApp() {
                       </div>
                       {item.detail && <span className="task-detail">{item.detail}</span>}
                       <div className="task-card-foot">
-                        <span>{item.source === "antigravity" ? "Antigravity" : item.source === "action" ? "Mac Action" : settings.companionName.trim() || "Visi"}</span>
+                        <span>
+                          {item.source === "antigravity"
+                            ? "Antigravity"
+                            : item.source === "action"
+                              ? "Mac Action"
+                              : settings.companionName.trim() || "Visi"}
+                        </span>
                         {item.status === "running" || item.status === "waiting" ? (
                           <button
                             type="button"
                             className="gpill xs danger-hover"
                             onClick={() => {
                               if (item.source === "antigravity") {
-                                updateTask(item.id, { status: "cancelled", detail: "Dismissed from Task Pad", finishedAt: Date.now() });
+                                updateTask(item.id, { status: "cancelled", detail: "Dismissed", finishedAt: Date.now() });
                               } else {
                                 cancelBrain();
                                 postHost({ type: "cancelBackgroundTask" });
                               }
                             }}
-                            title="Cancel this running task (⌃⌥X)"
+                            title="Cancel task (⌃⌥X)"
                           >
                             Cancel
                           </button>
@@ -2695,9 +3120,10 @@ export function GlassPanelApp() {
                             type="button"
                             className="micro-btn"
                             onClick={() => setTasks((prev) => prev.filter((x) => x.id !== item.id))}
+                            aria-label="Remove activity item"
                             title="Remove"
                           >
-                            <Icon.Close />
+                            <X size={11} strokeWidth={2} />
                           </button>
                         )}
                       </div>
@@ -2730,296 +3156,213 @@ export function GlassPanelApp() {
         </div>
       )}
 
-      {/* TAB 1: CHAT (with clean slim sub-bar for Mode Pill + New Chat — zero header clutter!) */}
+      {/* TAB 1: CHAT (Spacious Viewport — Single 36px Live Strip ONLY when Active!) */}
       {tab === "chat" && (
         <>
-          <div className="chat-subbar">
-            <div className="chat-subbar-left">
-              <button
-                type="button"
-                className={`chat-new-btn skydive-toggle ${skydiveActive ? "is-live" : ""} mode-${skydiveMode}`}
-                aria-pressed={skydiveActive}
-                title={
-                  skydiveActive
-                    ? `Skydive Live (${skydiveMode}) — klik untuk Stop (⌃⌥D)`
-                    : "Mulai Skydive Live Hands-Free (⌃⌥D)"
-                }
-                onClick={() => {
-                  setQuickModelOpen(false);
-                  toggleSkydiveLive();
-                }}
-              >
-                <Icon.Parachute />
-                <span>Skydive</span>
-                {skydiveActive && (
-                  <span
-                    className={`skydive-pill-dot ${skydiveMuted ? "is-muted" : skydiveMode === "guide" ? "is-guide" : ""}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-              <button
-                type="button"
-                className="chat-new-btn pilot-toggle"
-                aria-pressed={localMode}
-                disabled={busy || listening}
-                title="Local · Apple Intelligence & MLX offline mode"
-                onClick={() => {
-                  setIncludeScreen(false);
-                  setQuickModelOpen(false);
-                  setLocalMode(!localMode);
-                }}
-              >
-                <span aria-hidden="true" />Local
-              </button>
-            </div>
-            <span className="chat-subbar-meta">
-              {skydiveActive
-                ? `${skydiveMuted ? "Muted" : "Live"} · ${skydiveMode === "guide" ? "Guide" : skydiveMode === "ghost" ? "Ghost" : "Drive"}`
-                : localMode
-                  ? settings.permissionMode === "restricted"
-                    ? "Hanya baca"
-                    : pilotTier === "eco"
-                      ? "Konfirmasi ketat"
-                      : settings.permissionMode === "full"
-                        ? "Auto aman"
-                        : "Konfirmasi aksi"
-                  : `${
-                      settings.permissionMode === "full"
-                        ? "Full"
-                        : settings.permissionMode === "restricted"
-                          ? "Read"
-                          : "Plan"
-                    } · ${formatHotkeyLabel(settings.voiceHotkey)}`}
-            </span>
-            {messages.some((m) => m.role === "user") && (
-              <button
-                type="button"
-                className="chat-new-btn"
-                onClick={startNewChatPage}
-                title="Clear this conversation from this Mac"
-              >
-                <Icon.NewChat />
-                <span>New</span>
-              </button>
-            )}
-          </div>
-          {(skydiveActive || localMode) && (
-            <div className={`skydive-strip ${skydiveActive ? "is-live" : ""} mode-${skydiveMode}`}>
-              <div className="skydive-strip-row">
-                <div className="skydive-mode-group" role="radiogroup" aria-label="Skydive execution mode">
-                  {SKYDIVE_MODES.map((m) => (
+          {skydiveActive && (
+            <div
+              className={`live-strip mode-${skydiveMode} ${skydiveMuted ? "is-muted" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="live-mode-pills" role="radiogroup" aria-label="Live Co-Pilot mode">
+                {SKYDIVE_MODES.map((m) => {
+                  const isActive = skydiveMode === m.id;
+                  return (
                     <button
                       key={m.id}
                       type="button"
                       role="radio"
-                      aria-checked={skydiveMode === m.id}
-                      className={`skydive-mode-btn ${skydiveMode === m.id ? "active" : ""} mode-${m.id}`}
-                      title={m.desc}
+                      aria-checked={isActive}
+                      aria-label={`${m.label} mode — ${m.short}`}
+                      title={`${m.label}: ${m.desc}`}
+                      className={`live-mode-pill mode-${m.id} ${isActive ? "active" : ""}`}
                       onClick={() => selectSkydiveMode(m.id)}
                     >
-                      {m.label}
+                      <ModeMotionIcon mode={m.id} active={isActive} size={12} />
+                      {isActive && <span className="live-mode-label">{m.label}</span>}
                     </button>
-                  ))}
-                </div>
-                <span className="skydive-mode-hint">
-                  {SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.short}
-                </span>
+                  );
+                })}
               </div>
+              <span className="live-strip-text" title={skydiveLiveText || undefined}>
+                {skydiveMuted ? "Mic paused" : skydiveLiveText || "Listening..."}
+              </span>
+              <div className="live-strip-actions">
+                <button
+                  type="button"
+                  className={`live-icon-btn ${skydiveMuted ? "is-muted" : ""}`}
+                  onClick={toggleSkydiveMute}
+                  aria-label={skydiveMuted ? "Resume live microphone" : "Pause live microphone"}
+                  title={skydiveMuted ? "Resume mic" : "Pause mic"}
+                >
+                  {skydiveMuted ? <MicOff size={12} strokeWidth={1.9} /> : <Mic size={12} strokeWidth={1.9} />}
+                </button>
+                <button
+                  type="button"
+                  className="live-icon-btn is-stop"
+                  onClick={() => toggleSkydiveLive(false)}
+                  aria-label="Stop Live Co-Pilot (⌃⌥D)"
+                  title="Stop Live Co-Pilot (⌃⌥D)"
+                >
+                  <Square size={10} fill="currentColor" strokeWidth={0} />
+                </button>
+              </div>
+            </div>
+          )}
 
-              <div className="skydive-strip-row">
-                <div className="pilot-tier-group" role="radiogroup" aria-label="Pilih resource tier Local AI">
-                  {PILOT_TIERS.map((t) => (
+          {saveFailed && (
+            <div className="save-warn-bar" role="alert">
+              Penyimpanan penuh. Chat belum tersimpan.
+            </div>
+          )}
+
+          <div className="chat-viewport">
+            {hasUserMessages && (
+              <button
+                type="button"
+                className="chat-float-new"
+                onClick={startNewChatPage}
+                aria-label="New Chat"
+                title="New Chat"
+              >
+                <MessageSquarePlus size={14} strokeWidth={1.8} />
+              </button>
+            )}
+
+            <div className="chat-scroll" ref={listRef}>
+              {messages.map((m) => (
+                <div key={m.id} className={`msg-row ${m.role}`}>
+                  {m.localOnly ? (
+                    <div className={`msg ${m.role} pilot-text`}>{m.text}</div>
+                  ) : (
+                    <RichChatBubble text={m.text} role={m.role} withScreen={m.withScreen} />
+                  )}
+                  {m.permission && (
                     <button
-                      key={t.id}
                       type="button"
-                      role="radio"
-                      aria-checked={pilotTier === t.id}
-                      className={`pilot-tier-btn ${pilotTier === t.id ? "active" : ""} tier-${t.id}`}
-                      disabled={busy}
-                      title={`${t.label} (${t.ram}): ${t.desc}`}
-                      onClick={() => selectPilotTier(t.id)}
+                      className="gpill sm perm-action"
+                      onClick={() => {
+                        if (m.permission === "policy") {
+                          setTab("studio");
+                          setStudioSub("ai");
+                        } else {
+                          postHost({ type: "openSystemSettings", pane: m.permission });
+                        }
+                      }}
                     >
-                      {t.label}
+                      <span>{PERMISSION_CTA[m.permission]}</span>
+                      <ExternalLink size={11} strokeWidth={1.9} />
                     </button>
-                  ))}
+                  )}
+                  {m.approval && (
+                    <div className="approval-card">
+                      <div className="approval-detail">{m.approval.detail}</div>
+                      <div className="pill-wrap compact-gap">
+                        <button
+                          type="button"
+                          className="gpill xs emerald"
+                          onClick={() => void handleApproveAction(m.approval!, m.id)}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="gpill xs danger-hover"
+                          onClick={() => handleRejectAction(m.approval!, m.id)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {settings.showDiagnostics &&
+                    (m.localOnly || m.expression || typeof m.latencyMs === "number" || m.usedBackup) && (
+                      <div className="msg-tag">
+                        {[
+                          m.localOnly ? (m.ephemeral ? "On-Device · Session" : "On-Device") : null,
+                          m.expression,
+                          typeof m.latencyMs === "number" ? `${(m.latencyMs / 1000).toFixed(1)}s` : null,
+                          m.usedBackup ? `backup: ${providerShort[m.usedBackup as Provider] || m.usedBackup}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    )}
                 </div>
-                <div className="pilot-tier-meta">
+              ))}
+
+              {!hasUserMessages && !busy && (
+                <div className="welcome-chips" aria-label="Quick actions">
                   <button
                     type="button"
-                    className={`pilot-hud-chip ${pilotHud ? "on" : ""}`}
-                    aria-pressed={pilotHud}
-                    disabled={busy}
-                    title="Tampilkan Skydive On-Screen Overlay HUD (highlight tombol, badge SoM, klik ripple, Esc×2 stop)"
-                    onClick={() => setPilotHud((v) => !v)}
+                    className="welcome-chip"
+                    onClick={() => {
+                      setInput("Catat di Notion: ");
+                      inputRef.current?.focus();
+                    }}
                   >
-                    HUD
+                    <BookOpen size={12} strokeWidth={1.75} />
+                    <span>Catat di Notion</span>
                   </button>
-                  {pilotTier === "turbo" && (mlx.installed || sysInfo.mlxInstalled) ? (
-                    <button
-                      type="button"
-                      className="pilot-mlx-chip"
-                      disabled={mlxBusy || busy}
-                      title={mlx.running ? "Stop MLX server untuk bebaskan RAM" : "Nyalakan MLX lokal untuk otak Turbo"}
-                      onClick={() => controlMlx(mlx.running ? "stop" : "start")}
-                    >
-                      {mlxBusy ? "…" : mlx.running ? "Stop MLX" : "+ MLX"}
-                    </button>
-                  ) : (
-                    <span>
-                      {pilotTier === "turbo" && mlx.running
-                        ? "MLX Live"
-                        : PILOT_TIERS.find((t) => t.id === pilotTier)?.short}
-                    </span>
-                  )}
+                  <button
+                    type="button"
+                    className="welcome-chip"
+                    onClick={() => void submitPrompt("Jadwal hari ini")}
+                  >
+                    <Calendar size={12} strokeWidth={1.75} />
+                    <span>Jadwal hari ini</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="welcome-chip"
+                    onClick={() => void submitPrompt("Rangkum halaman Safari yang sedang dibuka")}
+                  >
+                    <Compass size={12} strokeWidth={1.75} />
+                    <span>Rangkum Safari</span>
+                  </button>
                 </div>
-              </div>
+              )}
 
-              {skydiveActive && (
-                <div className={`skydive-live-banner ${skydiveMuted ? "is-muted" : ""}`} role="status" aria-live="polite">
-                  <span
-                    className={`skydive-live-dot ${skydiveMuted ? "is-muted" : skydiveMode === "guide" ? "is-guide" : ""}`}
-                    aria-hidden="true"
-                  />
-                  <span className="skydive-live-text" title={skydiveLiveText || undefined}>
-                    {skydiveMuted
-                      ? "🔇 Mic dijeda"
-                      : skydiveLiveText || "🎙 Always-Listening aktif — langsung bicara perintahmu…"}
-                  </span>
-                  <div className="skydive-live-actions">
+              {busy && pilotApproval && (
+                <div className="approval-card pilot-approval" role="alert">
+                  <strong>Konfirmasi tindakan</strong>
+                  <div className="approval-detail">{thinkingStage}</div>
+                  <div className="pill-wrap compact-gap">
                     <button
                       type="button"
-                      className={`skydive-mini-btn ${skydiveMuted ? "is-muted" : ""}`}
-                      onClick={toggleSkydiveMute}
-                      title={skydiveMuted ? "Unmute mikrofon Skydive" : "Jeda mikrofon Skydive"}
+                      className="gpill sm emerald"
+                      onClick={() => {
+                        postHost({ type: "pilotDecision", token: pilotApproval, approved: true });
+                        setPilotApproval(null);
+                        setThinkingStage("Running...");
+                      }}
                     >
-                      {skydiveMuted ? "Unmute" : "Mute"}
+                      Lanjutkan
                     </button>
-                    <button
-                      type="button"
-                      className="skydive-mini-btn is-stop"
-                      onClick={() => toggleSkydiveLive(false)}
-                      title="Stop Skydive Live (⌃⌥D)"
-                    >
-                      Stop (⌃⌥D)
+                    <button type="button" className="gpill sm" onClick={cancelBrain}>
+                      Batalkan
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {busy && !pilotApproval && (
+                <div className="msg-row assistant">
+                  <div className="msg assistant thinking-row animated" role="status">
+                    <div className="thinking-wave" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                    <span className="thinking-label">{thinkingStage}</span>
+                    <button type="button" className="cancel-inline" onClick={cancelBrain}>
+                      Cancel
                     </button>
                   </div>
                 </div>
               )}
             </div>
-          )}
-          {skydiveActive && !busy && (
-            <div className="pilot-hints">
-              {SKYDIVE_EXAMPLES.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  className="chat-new-btn"
-                  onClick={() => {
-                    setInput(example);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  {example}
-                </button>
-              ))}
-            </div>
-          )}
-          {!skydiveActive && localMode && !busy && (
-            <div className="pilot-hints">
-              {["Ringkas layar", "Buka Finder lalu baca layar", "skydive: cari pengaturan"].map((example) => (
-                <button key={example} type="button" className="chat-new-btn"
-                  onClick={() => { setInput(example); inputRef.current?.focus(); }}>{example}</button>
-              ))}
-            </div>
-          )}
-          {saveFailed && <div role="alert">Penyimpanan penuh. Chat belum tersimpan.</div>}
-          <div className="chat-scroll" ref={listRef}>
-            {messages.map((m) => (
-              <div key={m.id} className={`msg-row ${m.role}`}>
-                {m.localOnly ? <div className={`msg ${m.role} pilot-text`}>{m.text}</div>
-                  : <RichChatBubble text={m.text} role={m.role} withScreen={m.withScreen} />}
-                {m.localOnly && <div className="msg-tag">{m.ephemeral ? "Local · hanya sesi ini" : "Local"}</div>}
-                {m.permission && (
-                  <button
-                    type="button"
-                    className="gpill sm perm-action"
-                    onClick={() => {
-                      if (m.permission === "policy") {
-                        setTab("studio");
-                        setStudioSub("ai");
-                      } else {
-                        postHost({ type: "openSystemSettings", pane: m.permission });
-                      }
-                    }}
-                  >
-                    <span>{PERMISSION_CTA[m.permission]}</span>
-                    <Icon.External />
-                  </button>
-                )}
-                {m.approval && (
-                  <div className="approval-card">
-                    <div className="approval-detail">{m.approval.detail}</div>
-                    <div className="pill-wrap compact-gap">
-                      <button
-                        type="button"
-                        className="gpill xs emerald"
-                        onClick={() => void handleApproveAction(m.approval!, m.id)}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        className="gpill xs danger-hover"
-                        onClick={() => handleRejectAction(m.approval!, m.id)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {(m.expression || typeof m.latencyMs === "number" || m.usedBackup) && (
-                  <div className="msg-tag">
-                    {[
-                      m.expression,
-                      typeof m.latencyMs === "number" ? `${(m.latencyMs / 1000).toFixed(1)}s` : null,
-                      m.usedBackup ? `backup: ${providerShort[m.usedBackup as Provider] || m.usedBackup}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </div>
-                )}
-              </div>
-            ))}
-            {busy && pilotApproval && (
-              <div className="approval-card pilot-approval" role="alert">
-                <strong>Konfirmasi tindakan</strong>
-                <div className="approval-detail">{thinkingStage}</div>
-                <div className="pill-wrap compact-gap">
-                  <button type="button" className="gpill sm emerald" onClick={() => {
-                    postHost({ type: "pilotDecision", token: pilotApproval, approved: true });
-                    setPilotApproval(null);
-                    setThinkingStage("Menjalankan…");
-                  }}>Lanjutkan</button>
-                  <button type="button" className="gpill sm" onClick={cancelBrain}>Batalkan</button>
-                </div>
-              </div>
-            )}
-            {busy && !pilotApproval && (
-              <div className="msg-row assistant">
-                <div className="msg assistant thinking-row animated" role="status">
-                  <div className="thinking-wave" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </div>
-                  <span className="thinking-label">{thinkingStage}</span>
-                  <button type="button" className="cancel-inline" onClick={cancelBrain}>
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           {listening && (
@@ -3066,7 +3409,7 @@ export function GlassPanelApp() {
           >
             <button
               type="button"
-              style={localMode ? { display: "none" } : undefined}
+              style={isOnDevice ? { display: "none" } : undefined}
               className={`gpill icon-only ${includeScreen ? "active" : ""}`}
               onClick={() => {
                 if (!includeScreen && sysInfo.permissions && !sysInfo.permissions.screen) {
@@ -3080,28 +3423,34 @@ export function GlassPanelApp() {
                 }
                 setIncludeScreen((v) => !v);
               }}
-              title="Attach screen (SS)"
+              aria-label="Attach screenshot"
+              title="Attach screen"
             >
-              <Icon.Camera />
+              <Camera size={15} strokeWidth={1.75} />
             </button>
             <button
               type="button"
-              disabled={busy && localMode}
+              disabled={busy && isOnDevice}
               className={`gpill icon-only ${listening ? "recording" : ""}`}
               onClick={() => {
                 if (listening) postHost({ type: "stopListen" });
                 else {
                   if (speaking) postHost({ type: "stopSpeak" });
-                  postHost({ type: "startListen", locale: settings.sttLocale, sttEngine: settings.sttEngine });
+                  postHost({
+                    type: "startListen",
+                    locale: settings.sttLocale,
+                    sttEngine: resolveEffectiveSttEngine(settings.sttEngine),
+                  });
                 }
               }}
+              aria-label={listening ? "Stop and send voice" : "Start voice command"}
               title={
                 listening
-                  ? `Send voice now (${formatHotkeyLabel(settings.voiceHotkey)})`
+                  ? `Send voice (${formatHotkeyLabel(settings.voiceHotkey)})`
                   : `Voice command (${formatHotkeyLabel(settings.voiceHotkey)})`
               }
             >
-              <Icon.Mic />
+              <Mic size={15} strokeWidth={1.75} />
             </button>
             <textarea
               ref={inputRef}
@@ -3123,64 +3472,78 @@ export function GlassPanelApp() {
                   if (inputRef.current) inputRef.current.style.height = "36px";
                 }
               }}
-              placeholder={listening ? "Speak freely — won't cut off..." : skydiveActive ? "Skydive Live: bicara langsung atau ketik perintah/koreksi…" : localMode ? "Buka, klik, ketik, atau baca layar…" : includeScreen ? "Ask about screen..." : `Message ${settings.companionName.trim() || "Visi"}... (⇧↵ newline)`}
+              placeholder={
+                listening
+                  ? "Speak freely..."
+                  : skydiveActive
+                    ? "Speak or type a live command..."
+                    : isOnDevice
+                      ? "Ask or control your Mac..."
+                      : includeScreen
+                        ? "Ask about your screen..."
+                        : `Message ${settings.companionName.trim() || "Visi"}...`
+              }
             />
             {busy ? (
               <button
                 type="button"
                 className="gpill icon-only recording"
                 onClick={cancelBrain}
+                aria-label="Cancel response"
                 title="Cancel (Esc)"
               >
-                <Icon.Stop />
+                <Square size={12} fill="currentColor" strokeWidth={0} />
               </button>
             ) : speaking ? (
               <button
                 type="button"
                 className="gpill icon-only"
                 onClick={() => postHost({ type: "stopSpeak" })}
+                aria-label="Stop speaking"
                 title="Stop voice (Esc)"
               >
-                <Icon.VolumeOff />
+                <VolumeX size={14} strokeWidth={1.85} />
               </button>
             ) : (
               <button
                 type="submit"
                 className="gpill icon-only emerald"
                 disabled={!input.trim()}
+                aria-label="Send message"
                 title="Send (Enter)"
               >
-                <Icon.ArrowUp />
+                <ArrowUp size={15} strokeWidth={2.1} />
               </button>
             )}
           </form>
         </>
       )}
 
-      {/* TAB 2: FOCUS STUDIO (Study Block, Pomodoro, Quick To-Do, Weekly Goals) */}
+      {/* TAB 2: FOCUS STUDIO */}
       {tab === "focus" && <FocusStudio snapshot={study} />}
 
-      {/* TAB 4: STUDIO (Unified 4-Section Drawer with Persistent Collapsible Accordions) */}
+      {/* TAB 4: STUDIO (4 Crisp Sub-Tabs: Brain · Connectors · Voice · Visi) */}
       {tab === "studio" && (
         <div className="body-scroll">
           <div className="seg-mini cols-4">
             {(
               [
-                ["ai", "AI"],
+                ["ai", "Brain"],
+                ["connectors", "Connectors"],
                 ["voice", "Voice"],
                 ["visi", "Visi"],
-                ["system", "System"],
-              ] as [StudioSub, string][]
+              ] as [Exclude<StudioSub, "system">, string][]
             ).map(([sub, label]) => (
               <button
                 key={sub}
                 type="button"
-                className={studioSub === sub ? "active" : ""}
+                className={activeStudioSub === sub ? "active" : ""}
                 onClick={() => {
                   setStudioSub(sub);
-                  if (sub === "system") {
-                    refreshUsage();
+                  if (sub === "connectors") void refreshConnectors();
+                  if (sub === "visi") {
                     refreshPermissions();
+                    refreshUsage();
                   }
                 }}
               >
@@ -3189,393 +3552,253 @@ export function GlassPanelApp() {
             ))}
           </div>
 
-          {/* STUDIO -> AI (Provider & Model · Agent Harness · Calendar & Memory · Backup & Accounts) */}
-          {studioSub === "ai" && (() => {
-            const permLabel =
-              settings.permissionMode === "full"
-                ? "Full Access"
-                : settings.permissionMode === "restricted"
-                  ? "Read Only"
-                  : "Plan First";
+          {/* STUDIO -> BRAIN (Obvious: Brain Switch, Model, Live Mode, Autonomy · Important: Backup & Accounts) */}
+          {activeStudioSub === "ai" && (() => {
             const provKey = PROVIDER_LINKS[settings.provider].switchKey;
             const accList = provKey ? (savedAccounts[provKey] ?? []) : [];
             return (
               <>
-                {renderAccordion(
-                  "ai.localPilot",
-                  "Skydive & Local Resources",
-                  `${skydiveActive ? `Live · ${skydiveMode}` : localMode ? "Local ON" : "Standby"} · ${pilotTier === "eco" ? "Eco" : pilotTier === "turbo" ? "Turbo" : "Balanced"}`,
-                  localMode || skydiveActive,
-                  <>
-                    <div className="skydive-studio-box">
-                      <div className="well-head">
-                        <span className="well-title">Skydive Mode</span>
-                        <span className="well-meta">{SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.short}</span>
+                {/* OBVIOUS: Unified Cloud vs On-Device Brain Card */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Brain</span>
+                    <span className="well-meta">
+                      {isOnDevice ? "Private on Mac" : headerBadge}
+                    </span>
+                  </div>
+
+                  <div className="seg-mini cols-2 brain-source-seg" role="radiogroup" aria-label="Brain source">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!isOnDevice}
+                      className={!isOnDevice ? "active" : ""}
+                      onClick={() => setBrainSource("cloud")}
+                    >
+                      <BrainSourceIcon onDevice={false} size={12} />
+                      <span>Cloud LLM</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isOnDevice}
+                      className={isOnDevice ? "active" : ""}
+                      onClick={() => setBrainSource("on-device")}
+                    >
+                      <BrainSourceIcon onDevice={true} size={12} />
+                      <span>On-Device</span>
+                    </button>
+                  </div>
+
+                  {!isOnDevice ? (
+                    <>
+                      <div className="field">
+                        <label>Provider</label>
+                        <select
+                          value={settings.provider}
+                          onChange={(e) => {
+                            const p = e.target.value as Provider;
+                            updateSettings({ provider: p, model: DEFAULT_MODELS[p] });
+                          }}
+                        >
+                          <optgroup label="Account Login">
+                            <option value="antigravity-cli">
+                              Antigravity{sysInfo.clis.antigravity ? " (Connected)" : ""}
+                            </option>
+                            <option value="codex-cli">
+                              ChatGPT / Codex{sysInfo.clis.codex ? " (Connected)" : ""}
+                            </option>
+                            <option value="gemini-cli">
+                              Google Gemini{sysInfo.clis.gemini ? " (Connected)" : ""}
+                            </option>
+                            <option value="claude-cli">
+                              Claude{sysInfo.clis.claude ? " (Connected)" : ""}
+                            </option>
+                          </optgroup>
+                          <optgroup label="Direct API">
+                            <option value="openai">OpenAI API</option>
+                            <option value="gemini">Gemini API</option>
+                            <option value="anthropic">Anthropic API</option>
+                          </optgroup>
+                          <optgroup label="Local Servers">
+                            <option value="mlx-local">
+                              Apple Silicon MLX{sysInfo.mlxInstalled ? " (Ready)" : ""}
+                            </option>
+                            <option value="ollama">Ollama Local</option>
+                          </optgroup>
+                        </select>
                       </div>
-                      <div className="skydive-mode-group is-full" role="radiogroup" aria-label="Skydive execution mode">
-                        {SKYDIVE_MODES.map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={skydiveMode === m.id}
-                            className={`skydive-mode-btn ${skydiveMode === m.id ? "active" : ""} mode-${m.id}`}
-                            title={m.desc}
-                            onClick={() => selectSkydiveMode(m.id)}
-                          >
-                            {m.label}
-                          </button>
-                        ))}
-                      </div>
-                      <span className="well-meta">{SKYDIVE_MODES.find((m) => m.id === skydiveMode)?.desc}</span>
-                      <button
-                        type="button"
-                        className={`gpill sm ${skydiveActive ? "recording" : "emerald"}`}
-                        style={{ width: "100%", height: 33 }}
-                        onClick={() => toggleSkydiveLive()}
-                      >
-                        <Icon.Parachute />
-                        <span>{skydiveActive ? `Stop Skydive Live (${skydiveMode}) · ⌃⌥D` : "Skydive Live (⌃⌥D)"}</span>
-                      </button>
+
+                      {settings.provider !== "local" && (
+                        <div className="field">
+                          <div className="well-head">
+                            <label>
+                              {settings.provider === "antigravity-cli" || settings.provider === "codex-cli"
+                                ? "Model & Effort"
+                                : "Model"}
+                            </label>
+                            <div className="inline-meta-actions">
+                              <span className="well-meta">
+                                {settings.provider === "antigravity-cli"
+                                  ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Ready" : "Standby")
+                                  : headerBadge}
+                              </span>
+                              {(settings.provider === "antigravity-cli" || settings.provider === "codex-cli") && (
+                                <button
+                                  type="button"
+                                  className="micro-btn"
+                                  onClick={() => refreshModels(true)}
+                                  aria-label="Refresh models"
+                                  title="Refresh available models"
+                                >
+                                  <RefreshCw size={11} strokeWidth={1.85} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {renderDynamicModelPicker(
+                            settings.provider,
+                            settings.model,
+                            (nextModel) => updateSettings({ model: nextModel }),
+                            "primary",
+                            true,
+                          )}
+                        </div>
+                      )}
+
+                      {settings.provider === "ollama" && (
+                        <div className="field">
+                          <label>Ollama URL</label>
+                          <input
+                            type="text"
+                            value={settings.baseUrl}
+                            onChange={(e) => updateSettings({ baseUrl: e.target.value })}
+                            placeholder="http://127.0.0.1:11434"
+                          />
+                        </div>
+                      )}
+
+                      {(settings.provider === "openai" || settings.provider === "gemini" || settings.provider === "anthropic") && (
+                        <div className="field">
+                          <label>API Key</label>
+                          <input
+                            type="password"
+                            value={settings.apiKey}
+                            onChange={(e) => updateSettings({ apiKey: e.target.value })}
+                            placeholder="sk-..."
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="ondevice-card-info">
+                      <span className="well-meta">
+                        Runs privately on your Mac using Apple Intelligence and Accessibility vision. Switch compute tier anytime in Visi → Developer.
+                      </span>
                     </div>
-                    <div className="acc-divider" />
-                    <div className="pilot-studio-cards" role="radiogroup" aria-label="Local AI resource profile">
-                      {PILOT_TIERS.map((t) => (
+                  )}
+                </section>
+
+                {/* OBVIOUS: Live Co-Pilot Mode Visual Cards */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Live Co-Pilot Mode</span>
+                    <span className="well-meta">{skydiveActive ? "Active" : "⌃⌥D"}</span>
+                  </div>
+                  <div className="mode-card-grid" role="radiogroup" aria-label="Live Co-Pilot mode">
+                    {SKYDIVE_MODES.map((m) => {
+                      const active = skydiveMode === m.id;
+                      return (
                         <button
-                          key={t.id}
+                          key={m.id}
                           type="button"
                           role="radio"
-                          aria-checked={pilotTier === t.id}
-                          className={`pilot-studio-card ${pilotTier === t.id ? "active" : ""}`}
-                          disabled={busy}
-                          onClick={() => selectPilotTier(t.id)}
+                          aria-checked={active}
+                          className={`mode-visual-card mode-${m.id} ${active ? "active" : ""}`}
+                          onClick={() => selectSkydiveMode(m.id)}
+                          title={m.desc}
                         >
-                          <div className="pilot-studio-head">
-                            <strong>{t.label}</strong>
-                            <span>{t.ram}</span>
-                          </div>
-                          <div className="pilot-studio-desc">{t.desc}</div>
+                          <ModeMotionIcon mode={m.id} active={active} size={15} />
+                          <strong>{m.label}</strong>
+                          <span>{m.short}</span>
                         </button>
-                      ))}
-                    </div>
-                    <div className="pill-wrap compact-gap" style={{ marginTop: 8 }}>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className={`gpill sm ${skydiveActive ? "recording" : "emerald"}`}
+                    style={{ width: "100%", height: 34 }}
+                    onClick={() => toggleSkydiveLive()}
+                  >
+                    <LivePulseIcon active={skydiveActive} muted={skydiveMuted} mode={skydiveMode} size={14} />
+                    <span>
+                      {skydiveActive ? `Stop Live Co-Pilot (${skydiveModeLabel})` : "Start Live Co-Pilot (⌃⌥D)"}
+                    </span>
+                  </button>
+                </section>
+
+                {/* OBVIOUS: Autonomy Level & Context Role */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Autonomy Level</span>
+                    <span className="well-meta">{ROLE_META[activeRole].label}</span>
+                  </div>
+                  <div className="seg-mini cols-3">
+                    {(
+                      [
+                        ["restricted", "Read Only"],
+                        ["ask", "Confirm Risky"],
+                        ["full", "Full Auto"],
+                      ] as [HarnessPermissionMode, string][]
+                    ).map(([pm, label]) => (
                       <button
+                        key={pm}
                         type="button"
-                        className={`gpill xs ${localMode ? "emerald" : ""}`}
-                        disabled={busy || listening}
-                        onClick={() => setLocalMode(!localMode)}
+                        className={settings.permissionMode === pm ? "active" : ""}
+                        onClick={() => updateSettings({ permissionMode: pm, agentMasterEnabled: pm !== "restricted" })}
                       >
-                        {localMode ? "Local Mode: ON" : "Aktifkan Local Mode"}
+                        {label}
                       </button>
-                      <button
-                        type="button"
-                        className={`gpill xs ${pilotHud ? "emerald" : ""}`}
-                        aria-pressed={pilotHud}
-                        disabled={busy}
-                        onClick={() => setPilotHud((v) => !v)}
-                      >
-                        {pilotHud ? "Skydive HUD: ON" : "Skydive HUD: OFF"}
-                      </button>
-                      {(mlx.installed || sysInfo.mlxInstalled) && (
-                        <button
-                          type="button"
-                          className="gpill xs"
-                          disabled={mlxBusy}
-                          onClick={() => controlMlx(mlx.running ? "stop" : "start")}
-                        >
-                          {mlxBusy ? "Loading…" : mlx.running ? "Release MLX RAM" : "Warm M5 MLX"}
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {renderAccordion(
-                  "ai.provider",
-                  "AI Provider & Model",
-                  `${providerShort[settings.provider]} · ${headerBadge}`,
-                  true,
-                  <>
-                    <div className="field">
-                      <select
-                        value={settings.provider}
-                        onChange={(e) => {
-                          const p = e.target.value as Provider;
-                          updateSettings({ provider: p, model: DEFAULT_MODELS[p] });
-                        }}
-                      >
-                        <optgroup label="Account Login (CLI)">
-                          <option value="antigravity-cli">Antigravity Login{sysInfo.clis.antigravity ? " ✓" : ""}</option>
-                          <option value="codex-cli">ChatGPT / OpenAI Login{sysInfo.clis.codex ? " ✓" : ""}</option>
-                          <option value="gemini-cli">Google Gemini Login{sysInfo.clis.gemini ? " ✓" : ""}</option>
-                          <option value="claude-cli">Claude Login{sysInfo.clis.claude ? " ✓" : ""}</option>
-                        </optgroup>
-                        <optgroup label="Apple Silicon M5 Local">
-                          <option value="mlx-local">M5 MLX Local{sysInfo.mlxInstalled ? " ✓" : ""}</option>
-                          <option value="ollama">Ollama Local</option>
-                          <option value="local">Offline Pet</option>
-                        </optgroup>
-                        <optgroup label="Direct API">
-                          <option value="openai">OpenAI API</option>
-                          <option value="gemini">Gemini API</option>
-                          <option value="anthropic">Anthropic API</option>
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    {settings.provider !== "local" && (
-                      <div className="field">
-                        <div className="well-head">
-                          <label>
-                            {settings.provider === "antigravity-cli" || settings.provider === "codex-cli"
-                              ? "Model & Effort"
-                              : settings.provider === "ollama"
-                                ? "Ollama Engine"
-                                : "Model"}
-                          </label>
-                          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                            <span className="well-meta">
-                              {settings.provider === "antigravity-cli"
-                                ? sysInfo.agyAccount || (sysInfo.agyWarm ? "Warm" : "Standby")
-                                : headerBadge}
-                            </span>
-                            {(settings.provider === "antigravity-cli" || settings.provider === "codex-cli") && (
-                              <button
-                                type="button"
-                                className="micro-btn"
-                                onClick={() => refreshModels(true)}
-                                title="Refresh live models"
-                              >
-                                <Icon.Refresh />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {renderDynamicModelPicker(
-                          settings.provider,
-                          settings.model,
-                          (nextModel) => updateSettings({ model: nextModel }),
-                          "primary",
-                          true,
-                        )}
-                      </div>
-                    )}
-
-                    {settings.provider === "ollama" && (
-                      <div className="field">
-                        <label>Ollama URL</label>
-                        <input
-                          type="text"
-                          value={settings.baseUrl}
-                          onChange={(e) => updateSettings({ baseUrl: e.target.value })}
-                          placeholder="http://127.0.0.1:11434"
-                        />
-                      </div>
-                    )}
-
-                    {(settings.provider === "openai" || settings.provider === "gemini" || settings.provider === "anthropic") && (
-                      <div className="field">
-                        <label>API Key</label>
-                        <input
-                          type="password"
-                          value={settings.apiKey}
-                          onChange={(e) => updateSettings({ apiKey: e.target.value })}
-                          placeholder="sk-..."
-                        />
-                      </div>
-                    )}
-                  </>,
-                )}
-
-                {renderAccordion(
-                  "ai.harness",
-                  "Agent Harness & Role",
-                  `${permLabel} · ${ROLE_META[activeRole].label}`,
-                  false,
-                  <>
-                    <div className="seg-mini cols-3">
+                    ))}
+                  </div>
+                  <span className="well-meta">
+                    {settings.permissionMode === "full"
+                      ? "Executes apps, Calendar, Notion, WhatsApp, Safari, and MCP actions directly."
+                      : settings.permissionMode === "restricted"
+                        ? "Chat only. Blocks all desktop, browser, and connector actions."
+                        : "Shows an approval card before running actions on your Mac."}
+                  </span>
+                  <div className="field">
+                    <label>Assistant Role</label>
+                    <div className="seg-mini cols-5">
                       {(
                         [
-                          ["restricted", "Read Only"],
-                          ["ask", "Plan First"],
-                          ["full", "Full Access"],
-                        ] as [HarnessPermissionMode, string][]
-                      ).map(([pm, label]) => (
+                          ["auto", "Auto"],
+                          ["companion", "Buddy"],
+                          ["ta-defense", "TA"],
+                          ["dsa-mentor", "DSA"],
+                          ["manager", "Mgr"],
+                        ] as [AgentMode, string][]
+                      ).map(([m, label]) => (
                         <button
-                          key={pm}
+                          key={m}
                           type="button"
-                          className={settings.permissionMode === pm ? "active" : ""}
-                          onClick={() => updateSettings({ permissionMode: pm, agentMasterEnabled: pm !== "restricted" })}
+                          className={settings.agentMode === m ? "active" : ""}
+                          onClick={() => updateSettings({ agentMode: m })}
                         >
                           {label}
                         </button>
                       ))}
                     </div>
-                    <span className="well-meta">
-                      {settings.permissionMode === "full"
-                        ? "Executes apps, Calendar, Spotify, typing, terminal, MCP & delegation directly."
-                        : settings.permissionMode === "restricted"
-                          ? "Read-only chat: blocks all OS, Calendar, browser, MCP & delegation actions."
-                          : "Plan First: shows a clear plan & Approve button before taking Mac actions."}
-                    </span>
+                  </div>
+                </section>
 
-                    {settings.permissionMode !== "restricted" && (
-                      <>
-                        <div className="toggle-row">
-                          <span className="toggle-label">Apps, Windows &amp; Workflow</span>
-                          <input
-                            type="checkbox"
-                            className="glass-switch"
-                            checked={settings.permissionMode === "full" || settings.agentAllowApps}
-                            disabled={settings.permissionMode === "full"}
-                            onChange={(e) => updateSettings({ agentAllowApps: e.target.checked })}
-                          />
-                        </div>
-                        <div className="toggle-row">
-                          <span className="toggle-label">Browser Tabs, YouTube &amp; Search</span>
-                          <input
-                            type="checkbox"
-                            className="glass-switch"
-                            checked={settings.permissionMode === "full" || settings.agentAllowBrowser}
-                            disabled={settings.permissionMode === "full"}
-                            onChange={(e) => updateSettings({ agentAllowBrowser: e.target.checked })}
-                          />
-                        </div>
-                        <div className="toggle-row">
-                          <span className="toggle-label">Delegate to Gemini / ChatGPT</span>
-                          <input
-                            type="checkbox"
-                            className="glass-switch"
-                            checked={settings.permissionMode === "full" || settings.agentAllowExternalAi}
-                            disabled={settings.permissionMode === "full"}
-                            onChange={(e) => updateSettings({ agentAllowExternalAi: e.target.checked })}
-                          />
-                        </div>
-                        <div className="toggle-row">
-                          <div className="perm-info">
-                            <span className="toggle-label">Antigravity MCP Bridge</span>
-                            <span className="perm-state">
-                              {sysInfo.mcps && sysInfo.mcps.length > 0
-                                ? `${sysInfo.mcps.length} MCP (${sysInfo.mcps.map((x) => x.name).join(", ")})`
-                                : "Run MCP tools via agy CLI"}
-                            </span>
-                          </div>
-                          <input
-                            type="checkbox"
-                            className="glass-switch"
-                            checked={settings.permissionMode === "full" || settings.agentAllowAntigravityMcp}
-                            disabled={settings.permissionMode === "full"}
-                            onChange={(e) => updateSettings({ agentAllowAntigravityMcp: e.target.checked })}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    <div className="field">
-                      <div className="well-head">
-                        <label>Companion Name</label>
-                        <span className="well-meta">Calls you Gung</span>
-                      </div>
-                      <input
-                        type="text"
-                        value={settings.companionName}
-                        onChange={(e) => updateSettings({ companionName: e.target.value.slice(0, 20) })}
-                        placeholder="Visi"
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label>Context Role</label>
-                      <div className="seg-mini cols-5">
-                        {(
-                          [
-                            ["auto", "Auto"],
-                            ["companion", "Buddy"],
-                            ["ta-defense", "TA"],
-                            ["dsa-mentor", "DSA"],
-                            ["manager", "Mgr"],
-                          ] as [AgentMode, string][]
-                        ).map(([m, label]) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={settings.agentMode === m ? "active" : ""}
-                            onClick={() => updateSettings({ agentMode: m })}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>,
-                )}
-
-                {renderAccordion(
-                  "ai.integrations",
-                  "Calendar & Notion Memory",
-                  sysInfo.permissions?.calendar ? "Calendar On" : "Setup",
-                  false,
-                  <>
-                    <div className="well-head">
-                      <span className="well-title">macOS Calendar Sync</span>
-                      <button
-                        type="button"
-                        className={`gpill xs ${sysInfo.permissions?.calendar ? "" : "active"}`}
-                        onClick={() => {
-                          invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string }>({
-                            type: "getCalendarContext",
-                            requestPermission: true,
-                          }).then((res) => {
-                            if (res && typeof res.summary === "string") setCalendarSummary(res.summary);
-                            if (res && typeof res.authorized === "boolean") {
-                              setSysInfo((prev) => ({
-                                ...prev,
-                                permissions: prev.permissions ? { ...prev.permissions, calendar: res.authorized } : prev.permissions,
-                              }));
-                              if (!res.authorized) {
-                                postHost({ type: "openSystemSettings", pane: "calendar" });
-                              }
-                            }
-                          });
-                        }}
-                      >
-                        {sysInfo.permissions?.calendar ? "Refresh" : "Connect"}
-                      </button>
-                    </div>
-                    <span className="well-meta">
-                      {sysInfo.permissions?.calendar
-                        ? calendarSummary || "Connected to macOS Calendar (Google, Kuliah, BINB C26, Family)"
-                        : "Connect macOS Calendar so Visi knows what is next and can schedule events."}
-                    </span>
-
-                    <div className="field">
-                      <div className="well-head">
-                        <label>Visi Working Memory (Notion URL)</label>
-                        {settings.notionMemoryUrl.trim() && (
-                          <button
-                            type="button"
-                            className="gpill xs"
-                            onClick={() => postHost({ type: "openURL", url: settings.notionMemoryUrl.trim() })}
-                          >
-                            <span>Open</span>
-                            <Icon.External />
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        type="text"
-                        value={settings.notionMemoryUrl}
-                        onChange={(e) => updateSettings({ notionMemoryUrl: e.target.value })}
-                        placeholder="https://www.notion.so/..."
-                      />
-                    </div>
-                  </>,
-                )}
-
+                {/* IMPORTANT (Collapsible): Backup AI & Saved Accounts */}
                 {renderAccordion(
                   "ai.accounts",
                   "Backup AI & Saved Accounts",
-                  settings.fallbackProvider === "none" ? "Backup Off" : `Backup ${providerShort[settings.fallbackProvider]}`,
+                  settings.fallbackProvider === "none" ? "Off" : providerShort[settings.fallbackProvider],
                   false,
                   <>
                     <div className="field">
@@ -3591,16 +3814,16 @@ export function GlassPanelApp() {
                         }}
                       >
                         <option value="none">Off</option>
-                        <option value="antigravity-cli">Antigravity Login</option>
-                        <option value="codex-cli">ChatGPT Login</option>
-                        <option value="gemini-cli">Gemini Login</option>
-                        <option value="claude-cli">Claude Login</option>
+                        <option value="antigravity-cli">Antigravity</option>
+                        <option value="codex-cli">ChatGPT / Codex</option>
+                        <option value="gemini-cli">Google Gemini</option>
+                        <option value="claude-cli">Claude</option>
                         <option value="mlx-local">M5 MLX Local</option>
                         <option value="openai">OpenAI API</option>
                         <option value="gemini">Gemini API</option>
-                        <option value="anthropic">Claude API</option>
+                        <option value="anthropic">Anthropic API</option>
                         <option value="ollama">Ollama Local</option>
-                        <option value="local">Offline Pet</option>
+                        <option value="local">Offline Companion</option>
                       </select>
                     </div>
 
@@ -3627,7 +3850,7 @@ export function GlassPanelApp() {
                                     type="button"
                                     className={`gpill xs ${isCurrent ? "active" : ""}`}
                                     onClick={() => postHost({ type: "switchAccount", provider: provKey, account: acc })}
-                                    title="Click to copy email & switch account"
+                                    title="Copy email and switch account"
                                   >
                                     {acc}
                                   </button>
@@ -3636,9 +3859,10 @@ export function GlassPanelApp() {
                                       type="button"
                                       className="acc-rm"
                                       onClick={() => handleRemoveAccount(provKey, acc)}
+                                      aria-label={`Remove ${acc}`}
                                       title="Remove saved account"
                                     >
-                                      ×
+                                      <X size={11} strokeWidth={2} />
                                     </button>
                                   )}
                                 </span>
@@ -3687,7 +3911,7 @@ export function GlassPanelApp() {
                             onClick={() => postHost({ type: "openURL", url: PROVIDER_LINKS[settings.provider].url })}
                           >
                             <span>{PROVIDER_LINKS[settings.provider].label}</span>
-                            <Icon.External />
+                            <ExternalLink size={11} strokeWidth={1.9} />
                           </button>
                         </div>
                       </>
@@ -3698,19 +3922,624 @@ export function GlassPanelApp() {
                       type="button"
                       className="gpill xs"
                       onClick={swapPrimaryAndBackup}
-                      title="Swap Primary & Backup AI"
+                      title="Swap Primary and Backup AI"
                     >
-                      <Icon.Swap />
+                      <ArrowLeftRight size={11} strokeWidth={1.85} />
                       <span>Swap</span>
                     </button>
                   ) : undefined,
+                )}
+
+                {settings.permissionMode !== "restricted" &&
+                  renderAccordion(
+                    "ai.scopes",
+                    "Action Scopes",
+                    settings.permissionMode === "full" ? "All Enabled" : "Custom",
+                    false,
+                    <>
+                      <div className="toggle-row">
+                        <span className="toggle-label">Apps, Windows &amp; Workflows</span>
+                        <input
+                          type="checkbox"
+                          className="glass-switch"
+                          checked={settings.permissionMode === "full" || settings.agentAllowApps}
+                          disabled={settings.permissionMode === "full"}
+                          onChange={(e) => updateSettings({ agentAllowApps: e.target.checked })}
+                        />
+                      </div>
+                      <div className="toggle-row">
+                        <span className="toggle-label">Browser Tabs &amp; Media</span>
+                        <input
+                          type="checkbox"
+                          className="glass-switch"
+                          checked={settings.permissionMode === "full" || settings.agentAllowBrowser}
+                          disabled={settings.permissionMode === "full"}
+                          onChange={(e) => updateSettings({ agentAllowBrowser: e.target.checked })}
+                        />
+                      </div>
+                      <div className="toggle-row">
+                        <span className="toggle-label">Antigravity MCP Bridge</span>
+                        <input
+                          type="checkbox"
+                          className="glass-switch"
+                          checked={settings.permissionMode === "full" || settings.agentAllowAntigravityMcp}
+                          disabled={settings.permissionMode === "full"}
+                          onChange={(e) => updateSettings({ agentAllowAntigravityMcp: e.target.checked })}
+                        />
+                      </div>
+                      <div className="toggle-row">
+                        <span className="toggle-label">External AI Delegation</span>
+                        <input
+                          type="checkbox"
+                          className="glass-switch"
+                          checked={settings.permissionMode === "full" || settings.agentAllowExternalAi}
+                          disabled={settings.permissionMode === "full"}
+                          onChange={(e) => updateSettings({ agentAllowExternalAi: e.target.checked })}
+                        />
+                      </div>
+                    </>,
+                  )}
+              </>
+            );
+          })()}
+
+          {/* STUDIO -> CONNECTORS (NEW Production Hub: Notion, Calendar, WhatsApp, Safari, Shortcuts, MCPs) */}
+          {activeStudioSub === "connectors" && (() => {
+            const hasNotionMcp = discoveredMcps.some((m) => /notion/i.test(m.name));
+            const notionConnected = Boolean(
+              settings.notionApiKey.trim() ||
+                (settings.notionPreferMcp && hasNotionMcp) ||
+                settings.notionDefaultPageId.trim() ||
+                hasNotionMcp,
+            );
+            const notionBadge = settings.notionPreferMcp || hasNotionMcp
+              ? "MCP"
+              : settings.notionApiKey.trim()
+                ? "Direct API"
+                : settings.notionDefaultPageId.trim()
+                  ? "Page Linked"
+                  : "Setup";
+            const calConnected = Boolean(sysInfo.permissions?.calendar);
+            const waEntries = Object.entries(settings.whatsappContacts);
+
+            const toggleConn = (kind: ConnectorKind) => {
+              setExpandedConn((prev) => (prev === kind ? null : kind));
+            };
+
+            return (
+              <>
+                {/* OBVIOUS: Connected Apps Apple-Style Card */}
+                <section className="well conn-hub">
+                  <div className="well-head">
+                    <span className="well-title">Connected Apps</span>
+                    <button
+                      type="button"
+                      className="micro-btn"
+                      onClick={() => void refreshConnectors()}
+                      disabled={mcpRefreshing}
+                      aria-label="Refresh connected apps"
+                      title="Refresh connector status"
+                    >
+                      <RefreshCw size={11} strokeWidth={1.9} className={mcpRefreshing ? "vp-spin" : ""} />
+                    </button>
+                  </div>
+
+                  {/* 1. Notion */}
+                  <div className={`conn-item ${expandedConn === "notion" ? "is-open" : ""}`}>
+                    <button type="button" className="conn-row" onClick={() => toggleConn("notion")}>
+                      <ConnectorGlyph
+                        kind="notion"
+                        connected={notionConnected}
+                        statusTone={notionConnected ? "emerald" : "amber"}
+                      />
+                      <div className="conn-info">
+                        <strong>Notion</strong>
+                        <span>Quick notes &amp; web clipping</span>
+                      </div>
+                      <span className={`conn-badge ${notionConnected ? "is-on" : ""}`}>{notionBadge}</span>
+                      <ChevronDown size={13} className={`conn-chev ${expandedConn === "notion" ? "open" : ""}`} />
+                    </button>
+                    {expandedConn === "notion" && (
+                      <div className="conn-drawer">
+                        <div className="field">
+                          <label>Page or Database URL</label>
+                          <input
+                            type="text"
+                            value={settings.notionDefaultPageId}
+                            onChange={(e) =>
+                              updateSettings({
+                                notionDefaultPageId: e.target.value,
+                                notionMemoryUrl: e.target.value,
+                              })
+                            }
+                            placeholder="https://www.notion.so/..."
+                          />
+                        </div>
+                        <div className="field">
+                          <label>Integration Token (optional if MCP active)</label>
+                          <input
+                            type="password"
+                            value={settings.notionApiKey}
+                            onChange={(e) => updateSettings({ notionApiKey: e.target.value })}
+                            placeholder="ntn_... or secret_..."
+                          />
+                        </div>
+                        <div className="toggle-row">
+                          <span className="toggle-label">Prefer MCP Bridge</span>
+                          <input
+                            type="checkbox"
+                            className="glass-switch"
+                            checked={settings.notionPreferMcp}
+                            onChange={(e) => updateSettings({ notionPreferMcp: e.target.checked })}
+                          />
+                        </div>
+                        <div className="pill-wrap compact-gap">
+                          <button
+                            type="button"
+                            className="gpill xs emerald"
+                            disabled={connBusy === "notion"}
+                            onClick={() =>
+                              void runConnectorTest(
+                                "notion",
+                                "notion_write",
+                                {
+                                  title: "VisiPet Connection Test",
+                                  content: "Koneksi Notion aktif dari VisiPet.",
+                                  ...(settings.notionDefaultPageId ? { url: settings.notionDefaultPageId } : {}),
+                                },
+                                "Test Notion connection",
+                              )
+                            }
+                          >
+                            {connBusy === "notion" ? "Sending..." : "Test Note"}
+                          </button>
+                          {settings.notionDefaultPageId.trim() && (
+                            <button
+                              type="button"
+                              className="gpill xs"
+                              onClick={() =>
+                                postHost({
+                                  type: "openURL",
+                                  url: settings.notionDefaultPageId.trim().startsWith("http")
+                                    ? settings.notionDefaultPageId.trim()
+                                    : "https://www.notion.so",
+                                })
+                              }
+                            >
+                              <span>Open</span>
+                              <ExternalLink size={10} strokeWidth={1.9} />
+                            </button>
+                          )}
+                        </div>
+                        {connFeedback.notion && <span className="conn-feedback">{connFeedback.notion}</span>}
+                        <span className="conn-hint">Voice: "Catat di Notion: ..."</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Calendar */}
+                  <div className={`conn-item ${expandedConn === "calendar" ? "is-open" : ""}`}>
+                    <button type="button" className="conn-row" onClick={() => toggleConn("calendar")}>
+                      <ConnectorGlyph
+                        kind="calendar"
+                        connected={calConnected}
+                        statusTone={calConnected ? "emerald" : "amber"}
+                      />
+                      <div className="conn-info">
+                        <strong>Calendar</strong>
+                        <span>Native macOS EventKit</span>
+                      </div>
+                      <span className={`conn-badge ${calConnected ? "is-on" : ""}`}>
+                        {calConnected ? "Connected" : "Access"}
+                      </span>
+                      <ChevronDown size={13} className={`conn-chev ${expandedConn === "calendar" ? "open" : ""}`} />
+                    </button>
+                    {expandedConn === "calendar" && (
+                      <div className="conn-drawer">
+                        <div className="field">
+                          <label>Default Calendar</label>
+                          {calendarNames.length > 0 ? (
+                            <select
+                              value={settings.defaultCalendarName}
+                              onChange={(e) => updateSettings({ defaultCalendarName: e.target.value })}
+                            >
+                              <option value="">System Default</option>
+                              {calendarNames.map((name) => (
+                                <option key={name} value={name}>
+                                  {name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              value={settings.defaultCalendarName}
+                              onChange={(e) => updateSettings({ defaultCalendarName: e.target.value })}
+                              placeholder="System Default (or calendar name)"
+                            />
+                          )}
+                        </div>
+                        <div className="pill-wrap compact-gap">
+                          <button
+                            type="button"
+                            className={`gpill xs ${calConnected ? "" : "active"}`}
+                            onClick={() => {
+                              invokeHost<{ ok?: boolean; authorized?: boolean; summary?: string; calendars?: string[] }>({
+                                type: "getCalendarContext",
+                                requestPermission: true,
+                              }).then((res) => {
+                                if (res && typeof res.summary === "string") setCalendarSummary(res.summary);
+                                if (res && Array.isArray(res.calendars)) setCalendarNames(res.calendars);
+                                if (res && typeof res.authorized === "boolean") {
+                                  setSysInfo((prev) => ({
+                                    ...prev,
+                                    permissions: prev.permissions
+                                      ? { ...prev.permissions, calendar: res.authorized }
+                                      : prev.permissions,
+                                  }));
+                                  if (!res.authorized) {
+                                    postHost({ type: "openSystemSettings", pane: "calendar" });
+                                  }
+                                }
+                              });
+                            }}
+                          >
+                            {calConnected ? "Sync" : "Connect"}
+                          </button>
+                          <button
+                            type="button"
+                            className="gpill xs emerald"
+                            disabled={connBusy === "calendar"}
+                            onClick={() =>
+                              void runConnectorTest(
+                                "calendar",
+                                "calendar_list",
+                                { days: "1" },
+                                "Check today's schedule",
+                              )
+                            }
+                          >
+                            {connBusy === "calendar" ? "Checking..." : "Test Today"}
+                          </button>
+                        </div>
+                        {(connFeedback.calendar || calendarSummary) && (
+                          <span className="conn-feedback">{connFeedback.calendar || calendarSummary}</span>
+                        )}
+                        <span className="conn-hint">Voice: "Catat kalender besok jam 9 ..."</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. WhatsApp */}
+                  <div className={`conn-item ${expandedConn === "whatsapp" ? "is-open" : ""}`}>
+                    <button type="button" className="conn-row" onClick={() => toggleConn("whatsapp")}>
+                      <ConnectorGlyph
+                        kind="whatsapp"
+                        connected={waEntries.length > 0}
+                        statusTone={waEntries.length > 0 ? "emerald" : "muted"}
+                      />
+                      <div className="conn-info">
+                        <strong>WhatsApp</strong>
+                        <span>Quick contacts &amp; messaging</span>
+                      </div>
+                      <span className={`conn-badge ${waEntries.length > 0 ? "is-on" : ""}`}>
+                        {waEntries.length > 0 ? `${waEntries.length} saved` : "Ready"}
+                      </span>
+                      <ChevronDown size={13} className={`conn-chev ${expandedConn === "whatsapp" ? "open" : ""}`} />
+                    </button>
+                    {expandedConn === "whatsapp" && (
+                      <div className="conn-drawer">
+                        {waEntries.length > 0 && (
+                          <div className="pill-wrap compact-gap">
+                            {waEntries.map(([name, phone]) => (
+                              <span key={name} className="saved-acc-chip">
+                                <button
+                                  type="button"
+                                  className="gpill xs"
+                                  onClick={() =>
+                                    void runConnectorTest(
+                                      "whatsapp",
+                                      "whatsapp_open",
+                                      { contact: name },
+                                      `Open WhatsApp chat with ${name}`,
+                                    )
+                                  }
+                                  title={`${name} (${phone}) — Click to open chat`}
+                                >
+                                  {name} · {phone.slice(-4)}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="acc-rm"
+                                  onClick={() => handleRemoveWhatsappContact(name)}
+                                  aria-label={`Remove ${name}`}
+                                  title="Remove contact"
+                                >
+                                  <X size={11} strokeWidth={2} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="wa-add-grid">
+                          <input
+                            type="text"
+                            className="focus-input"
+                            value={waNameInput}
+                            onChange={(e) => setWaNameInput(e.target.value)}
+                            placeholder="Name"
+                          />
+                          <input
+                            type="text"
+                            className="focus-input"
+                            value={waPhoneInput}
+                            onChange={(e) => setWaPhoneInput(e.target.value)}
+                            placeholder="628..."
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleAddWhatsappContact();
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="gpill xs active"
+                            onClick={handleAddWhatsappContact}
+                            disabled={!waNameInput.trim() || !waPhoneInput.trim()}
+                          >
+                            <Plus size={11} strokeWidth={2.2} />
+                          </button>
+                        </div>
+                        {connFeedback.whatsapp && <span className="conn-feedback">{connFeedback.whatsapp}</span>}
+                        <span className="conn-hint">Voice: "Kirim WA ke [Nama]: ..."</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Safari & Browser */}
+                  <div className={`conn-item ${expandedConn === "safari" ? "is-open" : ""}`}>
+                    <button type="button" className="conn-row" onClick={() => toggleConn("safari")}>
+                      <ConnectorGlyph kind="safari" connected={true} statusTone="emerald" />
+                      <div className="conn-info">
+                        <strong>Safari &amp; Browser</strong>
+                        <span>Active tab links &amp; clipping</span>
+                      </div>
+                      <span className="conn-badge is-on">Ready</span>
+                      <ChevronDown size={13} className={`conn-chev ${expandedConn === "safari" ? "open" : ""}`} />
+                    </button>
+                    {expandedConn === "safari" && (
+                      <div className="conn-drawer">
+                        <div className="pill-wrap compact-gap">
+                          <button
+                            type="button"
+                            className="gpill xs"
+                            disabled={connBusy === "safari"}
+                            onClick={() =>
+                              void runConnectorTest(
+                                "safari",
+                                "browser_control",
+                                { action: "copy_link", browser: "Safari" },
+                                "Copy active Safari link",
+                              )
+                            }
+                          >
+                            <Copy size={11} strokeWidth={1.85} />
+                            <span>Copy Link</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="gpill xs emerald"
+                            disabled={connBusy === "safari"}
+                            onClick={() =>
+                              void runConnectorTest(
+                                "safari",
+                                "browser_control",
+                                { action: "clip_to_notion", browser: "Safari" },
+                                "Clip active Safari tab to Notion",
+                              )
+                            }
+                          >
+                            <BookOpen size={11} strokeWidth={1.85} />
+                            <span>Clip Tab to Notion</span>
+                          </button>
+                        </div>
+                        {connFeedback.safari && <span className="conn-feedback">{connFeedback.safari}</span>}
+                        <span className="conn-hint">Voice: "Simpan Safari ke Notion"</span>
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                {/* IMPORTANT (Collapsible): Voice & Chat Shortcuts */}
+                {renderAccordion(
+                  "conn.shortcuts",
+                  "Voice & Chat Shortcuts",
+                  `${customShortcuts.filter((s) => s.enabled).length} active`,
+                  false,
+                  <>
+                    <div className="field">
+                      <label>Built-in Commands</label>
+                      <div className="pill-wrap compact-gap">
+                        {BUILTIN_VOICE_HINTS.map((h) => (
+                          <span key={h.label} className="worker-chip" title={h.target}>
+                            {h.label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="acc-divider" />
+
+                    <div className="shortcut-list">
+                      {customShortcuts.map((sc) => (
+                        <div key={sc.id} className={`shortcut-row ${sc.enabled ? "" : "is-off"}`}>
+                          <ConnectorGlyph kind="shortcut" connected={sc.enabled} size={13} />
+                          <div className="shortcut-info">
+                            <strong>{sc.trigger}</strong>
+                            <span>
+                              {SHORTCUT_TARGETS.find((t) => t.id === sc.target)?.label || sc.target}
+                              {sc.template ? ` · ${sc.template}` : ""}
+                            </span>
+                          </div>
+                          <input
+                            type="checkbox"
+                            className="glass-switch mini-switch"
+                            checked={sc.enabled}
+                            aria-label={`Toggle shortcut ${sc.trigger}`}
+                            onChange={(e) =>
+                              setCustomShortcuts((prev) =>
+                                prev.map((x) => (x.id === sc.id ? { ...x, enabled: e.target.checked } : x)),
+                              )
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="micro-btn danger-hover"
+                            aria-label={`Delete shortcut ${sc.trigger}`}
+                            onClick={() => setCustomShortcuts((prev) => prev.filter((x) => x.id !== sc.id))}
+                          >
+                            <Trash2 size={11} strokeWidth={1.85} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="shortcut-builder">
+                      <div className="grid-2">
+                        <div className="field">
+                          <label>Trigger Phrase</label>
+                          <input
+                            type="text"
+                            value={scTriggerInput}
+                            onChange={(e) => setScTriggerInput(e.target.value)}
+                            placeholder="e.g. log ide"
+                          />
+                        </div>
+                        <div className="field">
+                          <label>Action</label>
+                          <select
+                            value={scTargetInput}
+                            onChange={(e) => {
+                              const nextT = e.target.value as ShortcutTarget;
+                              setScTargetInput(nextT);
+                              const preset = SHORTCUT_TARGETS.find((x) => x.id === nextT);
+                              if (preset) setScTemplateInput(nextT === "safari_clip_notion" ? "" : preset.placeholder);
+                            }}
+                          >
+                            {SHORTCUT_TARGETS.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="alarm-add-row">
+                        <input
+                          type="text"
+                          className="focus-input"
+                          value={scTemplateInput}
+                          onChange={(e) => setScTemplateInput(e.target.value)}
+                          placeholder="Template (use {arg})"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddCustomShortcut();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="gpill xs emerald"
+                          disabled={!scTriggerInput.trim()}
+                          onClick={handleAddCustomShortcut}
+                        >
+                          <Zap size={11} strokeWidth={2} />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>,
+                )}
+
+                {/* IMPORTANT (Collapsible): MCP Servers */}
+                {renderAccordion(
+                  "conn.mcps",
+                  "MCP Servers",
+                  discoveredMcps.length > 0 ? `${discoveredMcps.length} connected` : "None detected",
+                  false,
+                  <>
+                    {discoveredMcps.length > 0 ? (
+                      <div className="mcp-list">
+                        {discoveredMcps.map((m) => {
+                          const ok = /ok|ready|connected|active|enabled/i.test(m.status);
+                          return (
+                            <div key={`${m.name}-${m.type}`} className="mcp-row">
+                              <ConnectorGlyph kind="mcp" connected={ok} statusTone={ok ? "emerald" : "amber"} size={13} />
+                              <div className="shortcut-info">
+                                <strong>{m.name}</strong>
+                                <span>{m.type}</span>
+                              </div>
+                              <span className={`conn-badge ${ok ? "is-on" : ""}`}>{m.status}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="well-meta">
+                        No Antigravity MCP servers discovered yet. Configure MCP servers in Antigravity and click Refresh.
+                      </span>
+                    )}
+                    <div className="alarm-add-row">
+                      <input
+                        type="text"
+                        className="focus-input"
+                        value={mcpQuickTask}
+                        onChange={(e) => setMcpQuickTask(e.target.value)}
+                        placeholder="Quick MCP command..."
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && mcpQuickTask.trim()) {
+                            e.preventDefault();
+                            void runConnectorTest("mcp", "antigravity_mcp", { task: mcpQuickTask.trim() }, "Run MCP task");
+                            setMcpQuickTask("");
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="gpill xs active"
+                        disabled={!mcpQuickTask.trim() || connBusy === "mcp"}
+                        onClick={() => {
+                          const task = mcpQuickTask.trim();
+                          if (!task) return;
+                          setMcpQuickTask("");
+                          void runConnectorTest("mcp", "antigravity_mcp", { task }, "Run MCP task");
+                        }}
+                      >
+                        <Send size={11} strokeWidth={1.9} />
+                        <span>Run</span>
+                      </button>
+                    </div>
+                    {connFeedback.mcp && <span className="conn-feedback">{connFeedback.mcp}</span>}
+                  </>,
+                  <button
+                    type="button"
+                    className="micro-btn"
+                    onClick={() => void refreshConnectors()}
+                    disabled={mcpRefreshing}
+                    aria-label="Refresh MCP servers"
+                    title="Refresh MCP servers"
+                  >
+                    <RefreshCw size={11} strokeWidth={1.9} className={mcpRefreshing ? "vp-spin" : ""} />
+                  </button>,
                 )}
               </>
             );
           })()}
 
-          {/* STUDIO -> VOICE (Voice Engine & Persona · Volume, Speed & Cues) */}
-          {studioSub === "voice" && (() => {
+          {/* STUDIO -> VOICE (Obvious: Language, Chat Voice, Live Co-Pilot TTS · Important: STT & Tuning) */}
+          {activeStudioSub === "voice" && (() => {
             const activeLang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
             const filteredAppleVoices = sysInfo.voices.filter((v) =>
               activeLang === "id" ? v.lang.toLowerCase().startsWith("id") : v.lang.toLowerCase().startsWith("en"),
@@ -3753,251 +4582,345 @@ export function GlassPanelApp() {
             const engineTabs: [VoiceEngineType, string, boolean, string][] =
               activeLang === "en"
                 ? [
-                    ["pocket", "Pocket", Boolean(sysInfo.localVoices?.pocket), "Kyutai Pocket-TTS 100M (~395ms, 559MB RAM, custom EN clone)"],
-                    ["turbo", "Turbo", Boolean(sysInfo.localVoices?.turbo), "Chatterbox-Turbo 350M (richest gravelly Rocky EN clone)"],
-                    ["omnivoice", "Omni", Boolean(sysInfo.localVoices?.omnivoice), "OmniVoice MLX (instruct + clone)"],
-                    ["apple", "Apple", true, "Instant macOS Native (0 MB worker RAM)"],
+                    ["pocket", "Pocket", Boolean(sysInfo.localVoices?.pocket), "Kyutai Pocket-TTS (fast EN clone)"],
+                    ["turbo", "Turbo", Boolean(sysInfo.localVoices?.turbo), "Chatterbox-Turbo (rich EN clone)"],
+                    ["omnivoice", "Omni", Boolean(sysInfo.localVoices?.omnivoice), "OmniVoice MLX"],
+                    ["apple", "Apple", true, "Instant macOS Native"],
                     ["openai", "OpenAI", true, "OpenAI Neural TTS API"],
                   ]
                 : [
-                    ["piper", "Piper ID", Boolean(sysInfo.localVoices?.piper), "Fast offline Indonesian neural (<70ms)"],
+                    ["piper", "Piper ID", Boolean(sysInfo.localVoices?.piper), "Fast offline Indonesian neural"],
                     ["omnivoice", "Omni", Boolean(sysInfo.localVoices?.omnivoice), "OmniVoice MLX (ID + EN)"],
-                    ["apple", "Apple", true, "Instant macOS Damayanti (0 MB worker RAM)"],
+                    ["apple", "Apple", true, "Instant macOS Damayanti"],
                     ["openai", "OpenAI", true, "OpenAI Neural TTS API"],
                   ];
+
+            const liveEngineTabs: [LiveTtsEngine, string, boolean, string][] = [
+              ["match", "Match Chat", true, "Uses your active chat voice engine"],
+              ["apple", "Fast Native", true, "Zero-latency macOS native voice"],
+              ["piper", "Piper", Boolean(sysInfo.localVoices?.piper) && activeLang === "id", "Fast offline Indonesian neural"],
+              ["pocket", "Pocket", Boolean(sysInfo.localVoices?.pocket) && activeLang === "en", "Fast offline English voice"],
+            ];
+
             return (
               <>
-                {renderAccordion(
-                  "voice.engine",
-                  "Voice Engine & Persona",
-                  `${activeLang.toUpperCase()} · ${settings.voiceEngine}`,
-                  true,
-                  <>
-                    <div className="toggle-row">
-                      <span className="toggle-label">Auto-speak replies</span>
-                      <input
-                        type="checkbox"
-                        className="glass-switch"
-                        checked={settings.autoSpeak}
-                        onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
-                      />
-                    </div>
+                {/* OBVIOUS: Language, Auto-Speak & Chat Voice */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Chat Voice &amp; Persona</span>
+                    <span className="well-meta">{activeLang.toUpperCase()}</span>
+                  </div>
 
+                  <div className="seg-mini cols-2">
+                    <button
+                      type="button"
+                      className={activeLang === "id" ? "active" : ""}
+                      onClick={() => switchVoiceLanguage("id-ID")}
+                    >
+                      Indonesia (ID)
+                    </button>
+                    <button
+                      type="button"
+                      className={activeLang === "en" ? "active" : ""}
+                      onClick={() => switchVoiceLanguage("en-US")}
+                    >
+                      English (EN)
+                    </button>
+                  </div>
+
+                  <div className="toggle-row">
+                    <span className="toggle-label">Auto-speak replies</span>
+                    <input
+                      type="checkbox"
+                      className="glass-switch"
+                      checked={settings.autoSpeak}
+                      onChange={(e) => updateSettings({ autoSpeak: e.target.checked })}
+                    />
+                  </div>
+
+                  <div className={`seg-mini ${activeLang === "en" ? "cols-5" : "cols-4"}`}>
+                    {engineTabs.map(([eng, label, capable, tip]) => (
+                      <button
+                        key={eng}
+                        type="button"
+                        disabled={!capable}
+                        className={settings.voiceEngine === eng ? "active" : ""}
+                        title={tip}
+                        onClick={() => {
+                          if (!capable) return;
+                          setVoiceHint("");
+                          updateSettings({ voiceEngine: eng });
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <VoicePersonaDrawer
+                    activeId={settings.voicePersonaId}
+                    activeLang={activeLang}
+                    customPersonas={customPersonas}
+                    onSelect={(p) => {
+                      const refMatches = Boolean(p.refAudioPath) && (!p.refAudioLang || p.refAudioLang === activeLang);
+                      const alreadyCloneEngine =
+                        settings.voiceEngine === "pocket" ||
+                        settings.voiceEngine === "turbo" ||
+                        settings.voiceEngine === "omnivoice";
+                      updateSettings({
+                        voicePersonaId: p.id,
+                        omniInstruct: p.omniInstruct,
+                        ...(refMatches && !alreadyCloneEngine ? { voiceEngine: bestEnCloneEngine } : {}),
+                        appleVoiceName: resolveAppleVoiceForLang(p, activeLang, settings.appleVoiceName),
+                        ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
+                        ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
+                      });
+                    }}
+                    onSaveCustom={(nextList, selectId) => {
+                      setCustomPersonas(nextList);
+                      saveCustomPersonas(nextList);
+                      if (selectId) {
+                        const chosen = resolvePersona(selectId, nextList);
+                        const refMatches =
+                          Boolean(chosen.refAudioPath) && (!chosen.refAudioLang || chosen.refAudioLang === activeLang);
+                        updateSettings({
+                          voicePersonaId: chosen.id,
+                          omniInstruct: chosen.omniInstruct,
+                          ...(refMatches ? { voiceEngine: bestEnCloneEngine } : {}),
+                        });
+                      }
+                    }}
+                    onPreview={(p) => {
+                      sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
+                      const sample = activeLang === "id" ? p.sampleLineId : p.sampleLineEn;
+                      speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
+                    }}
+                  />
+
+                  {settings.voiceEngine === "apple" && (
                     <div className="field">
-                      <label>Speech Input (STT · Voice Command)</label>
-                      <div className="seg-mini cols-3">
-                        {(
-                          [
-                            ["apple", "Apple", true, "0 MB RAM · live captions (EN offline · ID via Apple server)"],
-                            ["qwen3-asr", "Qwen3-ASR", Boolean(sysInfo.localVoices?.qwen3Asr), "100% Offline MLX · best Indo+EN code-switching (~320ms, 0 MB idle)"],
-                            ["whisper-turbo", "Whisper", Boolean(sysInfo.localVoices?.whisperTurbo), "100% Offline OpenAI Whisper Large-v3-Turbo Q4 · strong on long/noisy audio (0 MB idle)"],
-                          ] as [SttEngineType, string, boolean, string][]
-                        ).map(([eng, label, capable, tip]) => (
-                          <button
-                            key={eng}
-                            type="button"
-                            disabled={!capable}
-                            className={settings.sttEngine === eng ? "active" : ""}
-                            title={tip}
-                            onClick={() => capable && updateSettings({ sttEngine: eng })}
-                          >
-                            {label}
-                          </button>
+                      <label>Apple Voice ({activeLang.toUpperCase()})</label>
+                      <select
+                        value={
+                          filteredAppleVoices.some((v) => v.id === settings.appleVoiceName)
+                            ? settings.appleVoiceName
+                            : filteredAppleVoices[0]?.id || (activeLang === "id" ? "Damayanti" : "Samantha")
+                        }
+                        onChange={(e) => updateSettings({ appleVoiceName: e.target.value })}
+                      >
+                        {filteredAppleVoices.length === 0 && (
+                          <option value={activeLang === "id" ? "Damayanti" : "Samantha"}>
+                            {activeLang === "id" ? "Damayanti (ID)" : "Samantha (EN)"}
+                          </option>
+                        )}
+                        {filteredAppleVoices.map((v) => (
+                          <option key={`${v.id}-${v.lang}`} value={v.id}>
+                            {v.name}
+                          </option>
                         ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {settings.voiceEngine === "openai" && (
+                    <>
+                      <div className="grid-2">
+                        <div className="field">
+                          <label>Voice</label>
+                          <select
+                            value={settings.openaiVoice}
+                            onChange={(e) => updateSettings({ openaiVoice: e.target.value })}
+                          >
+                            {OPENAI_VOICES.map((v) => (
+                              <option key={v} value={v}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Model</label>
+                          <select
+                            value={settings.openaiTtsModel}
+                            onChange={(e) => updateSettings({ openaiTtsModel: e.target.value })}
+                          >
+                            <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
+                            <option value="tts-1">tts-1</option>
+                          </select>
+                        </div>
                       </div>
-                      <span className="well-meta">
-                        {settings.sttEngine === "qwen3-asr"
-                          ? "Qwen3-ASR 0.6B (OSS · Offline) · paling jago campur Indo+Inggris & cepat (~320ms), auto-sleep 0 MB"
-                          : settings.sttEngine === "whisper-turbo"
-                            ? "Whisper Large-v3-Turbo Q4 (OpenAI OSS · Offline) · paling tahan noise & kalimat panjang, auto-sleep 0 MB"
-                            : "Apple Native · paling ringan (0 MB RAM) + live caption real-time, tapi harus pilih ID atau EN"}
-                      </span>
-                    </div>
+                      <div className="field">
+                        <label>OpenAI TTS Key</label>
+                        <input
+                          type="password"
+                          value={settings.openaiTtsKey}
+                          onChange={(e) => updateSettings({ openaiTtsKey: e.target.value })}
+                          placeholder="sk-..."
+                        />
+                      </div>
+                    </>
+                  )}
 
-                    <div className="seg-mini cols-2">
-                      <button
-                        type="button"
-                        className={activeLang === "id" ? "active" : ""}
-                        onClick={() => switchVoiceLanguage("id-ID")}
-                      >
-                        Indonesia (ID)
-                      </button>
-                      <button
-                        type="button"
-                        className={activeLang === "en" ? "active" : ""}
-                        onClick={() => switchVoiceLanguage("en-US")}
-                      >
-                        English (EN)
-                      </button>
-                    </div>
+                  {voiceHint && <span className="well-meta">{voiceHint}</span>}
 
-                    <div className={`seg-mini ${activeLang === "en" ? "cols-5" : "cols-4"}`}>
-                      {engineTabs.map(([eng, label, capable, tip]) => (
+                  <button
+                    type="button"
+                    className={`gpill sm ${voiceStatus === "speaking" || speaking ? "recording" : "emerald"}`}
+                    style={{ width: "100%", height: 34 }}
+                    onClick={() => {
+                      if (voiceStatus === "speaking" || voiceStatus === "generating" || speaking) {
+                        postHost({ type: "stopSpeak" });
+                        setVoiceStatus("idle");
+                        return;
+                      }
+                      const rawP = resolvePersona(settings.voicePersonaId, customPersonas);
+                      const activeP = personaSupportsLang(rawP, activeLang) ? rawP : resolvePersona("visi", customPersonas);
+                      sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
+                      speakText(
+                        activeLang === "id" ? activeP.sampleLineId : activeP.sampleLineEn,
+                        { pleasure: 0.8, arousal: 0.55 },
+                        activeP,
+                      );
+                    }}
+                  >
+                    <DynamicVoiceIcon speaking={voiceStatus === "speaking" || speaking} muted={false} size={14} />
+                    <span>
+                      {voiceStatus === "generating"
+                        ? "Generating..."
+                        : voiceStatus === "speaking" || speaking
+                          ? "Stop Voice"
+                          : `Preview Voice (${activeLang.toUpperCase()})`}
+                    </span>
+                  </button>
+                </section>
+
+                {/* OBVIOUS: Dedicated Live Co-Pilot Voice (TTS) Card */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Live Co-Pilot Voice (TTS)</span>
+                    <span className="well-meta">{settings.liveTtsStyle}</span>
+                  </div>
+
+                  <div className="field">
+                    <label>Spoken Style</label>
+                    <div className="seg-mini cols-3">
+                      {(
+                        [
+                          ["concise", "Concise"],
+                          ["full", "Full"],
+                          ["silent", "Silent"],
+                        ] as [LiveTtsStyle, string][]
+                      ).map(([st, label]) => (
                         <button
-                          key={eng}
+                          key={st}
                           type="button"
-                          disabled={!capable}
-                          className={settings.voiceEngine === eng ? "active" : ""}
-                          title={tip}
-                          onClick={() => {
-                            if (!capable) return;
-                            setVoiceHint("");
-                            updateSettings({ voiceEngine: eng });
-                          }}
+                          className={settings.liveTtsStyle === st ? "active" : ""}
+                          onClick={() => updateSettings({ liveTtsStyle: st })}
                         >
                           {label}
                         </button>
                       ))}
                     </div>
+                  </div>
 
-                    <span className="well-meta">
-                      {settings.voiceEngine === "pocket"
-                        ? "Pocket 100M · ~395ms · 559MB RAM (lightest EN voice clone)"
-                        : settings.voiceEngine === "turbo"
-                          ? "Chatterbox-Turbo 350M · richest gravelly Rocky EN clone"
-                          : settings.voiceEngine === "piper"
-                            ? "Piper ONNX · ~65ms offline Indonesian neural"
-                            : settings.voiceEngine === "omnivoice"
-                              ? "OmniVoice MLX · multilingual ID/EN + emotion instruct"
-                              : settings.voiceEngine === "apple"
-                                ? "Apple Native · instant · 0 MB worker RAM"
-                                : "OpenAI Neural TTS API"}
-                    </span>
-
-                    <VoicePersonaDrawer
-                      activeId={settings.voicePersonaId}
-                      activeLang={activeLang}
-                      customPersonas={customPersonas}
-                      onSelect={(p) => {
-                        const refMatches = Boolean(p.refAudioPath) && (!p.refAudioLang || p.refAudioLang === activeLang);
-                        const alreadyCloneEngine =
-                          settings.voiceEngine === "pocket" ||
-                          settings.voiceEngine === "turbo" ||
-                          settings.voiceEngine === "omnivoice";
-                        updateSettings({
-                          voicePersonaId: p.id,
-                          omniInstruct: p.omniInstruct,
-                          ...(refMatches && !alreadyCloneEngine ? { voiceEngine: bestEnCloneEngine } : {}),
-                          appleVoiceName: resolveAppleVoiceForLang(p, activeLang, settings.appleVoiceName),
-                          ...(p.appleRateWpm ? { appleRateWpm: p.appleRateWpm } : {}),
-                          ...(p.openaiVoice ? { openaiVoice: p.openaiVoice } : {}),
-                        });
-                      }}
-                      onSaveCustom={(nextList, selectId) => {
-                        setCustomPersonas(nextList);
-                        saveCustomPersonas(nextList);
-                        if (selectId) {
-                          const chosen = resolvePersona(selectId, nextList);
-                          const refMatches = Boolean(chosen.refAudioPath) && (!chosen.refAudioLang || chosen.refAudioLang === activeLang);
-                          updateSettings({
-                            voicePersonaId: chosen.id,
-                            omniInstruct: chosen.omniInstruct,
-                            ...(refMatches ? { voiceEngine: bestEnCloneEngine } : {}),
-                          });
-                        }
-                      }}
-                      onPreview={(p) => {
-                        sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: p.name, pillDuration: 2600 });
-                        const sample = activeLang === "id" ? p.sampleLineId : p.sampleLineEn;
-                        speakText(sample, { pleasure: 0.85, arousal: 0.6 }, p);
-                      }}
-                    />
-
-                    {settings.voiceEngine === "apple" && (
-                      <div className="field">
-                        <label>Apple Voice ({activeLang === "id" ? "ID capable" : "EN natural"})</label>
-                        <select
-                          value={
-                            filteredAppleVoices.some((v) => v.id === settings.appleVoiceName)
-                              ? settings.appleVoiceName
-                              : filteredAppleVoices[0]?.id || (activeLang === "id" ? "Damayanti" : "Samantha")
-                          }
-                          onChange={(e) => updateSettings({ appleVoiceName: e.target.value })}
+                  <div className="field">
+                    <label>Live Voice Engine</label>
+                    <div className="seg-mini cols-4">
+                      {liveEngineTabs.map(([eng, label, capable, tip]) => (
+                        <button
+                          key={eng}
+                          type="button"
+                          disabled={!capable}
+                          title={tip}
+                          className={settings.liveTtsEngine === eng ? "active" : ""}
+                          onClick={() => capable && updateSettings({ liveTtsEngine: eng })}
                         >
-                          {filteredAppleVoices.length === 0 && (
-                            <option value={activeLang === "id" ? "Damayanti" : "Samantha"}>
-                              {activeLang === "id" ? "Damayanti (ID)" : "Samantha (EN)"}
-                            </option>
-                          )}
-                          {filteredAppleVoices.map((v) => (
-                            <option key={`${v.id}-${v.lang}`} value={v.id}>
-                              {v.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                    {settings.voiceEngine === "openai" && (
-                      <>
-                        <div className="grid-2">
-                          <div className="field">
-                            <label>Voice</label>
-                            <select
-                              value={settings.openaiVoice}
-                              onChange={(e) => updateSettings({ openaiVoice: e.target.value })}
-                            >
-                              {OPENAI_VOICES.map((v) => (
-                                <option key={v} value={v}>
-                                  {v}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="field">
-                            <label>Model</label>
-                            <select
-                              value={settings.openaiTtsModel}
-                              onChange={(e) => updateSettings({ openaiTtsModel: e.target.value })}
-                            >
-                              <option value="gpt-4o-mini-tts">gpt-4o-mini-tts</option>
-                              <option value="tts-1">tts-1</option>
-                            </select>
-                          </div>
-                        </div>
-                        <div className="field">
-                          <label>OpenAI TTS Key</label>
-                          <input
-                            type="password"
-                            value={settings.openaiTtsKey}
-                            onChange={(e) => updateSettings({ openaiTtsKey: e.target.value })}
-                            placeholder="sk-..."
-                          />
-                        </div>
-                      </>
-                    )}
+                  <div className="slider-row">
+                    <span>Live Speed</span>
+                    <input
+                      type="range"
+                      min={140}
+                      max={250}
+                      step={5}
+                      value={settings.liveTtsRateWpm}
+                      onChange={(e) => updateSettings({ liveTtsRateWpm: Number(e.target.value) })}
+                    />
+                    <code>{settings.liveTtsRateWpm}</code>
+                  </div>
 
-                    {voiceHint && <span className="well-meta">{voiceHint}</span>}
+                  <button
+                    type="button"
+                    className="gpill sm"
+                    style={{ width: "100%", height: 32 }}
+                    disabled={settings.liveTtsStyle === "silent"}
+                    onClick={() => {
+                      const sample =
+                        activeLang === "id"
+                          ? "Siap Gung, suara Live Co-Pilot sudah aktif dan responsif."
+                          : "Ready Gung, Live Co-Pilot voice confirmation is active.";
+                      speakLiveReply(sample, true);
+                    }}
+                  >
+                    <LivePulseIcon active={speaking} muted={settings.liveTtsStyle === "silent"} mode="drive" size={13} />
+                    <span>Test Live Voice</span>
+                  </button>
+                </section>
 
-                    <button
-                      type="button"
-                      className={`gpill ${voiceStatus === "speaking" || speaking ? "recording" : "emerald"}`}
-                      style={{ width: "100%", height: 35 }}
-                      onClick={() => {
-                        if (voiceStatus === "speaking" || voiceStatus === "generating" || speaking) {
-                          postHost({ type: "stopSpeak" });
-                          setVoiceStatus("idle");
-                          return;
-                        }
-                        const rawP = resolvePersona(settings.voicePersonaId, customPersonas);
-                        const activeP = personaSupportsLang(rawP, activeLang) ? rawP : resolvePersona("visi", customPersonas);
-                        sendVisi({ feeling: "delighted", hold: 3.5, accent: "up-nod", pill: activeP.name, pillDuration: 2600 });
-                        speakText(
-                          activeLang === "id" ? activeP.sampleLineId : activeP.sampleLineEn,
-                          { pleasure: 0.8, arousal: 0.55 },
-                          activeP,
-                        );
-                      }}
-                    >
-                      {voiceStatus === "generating"
-                        ? "Generating..."
-                        : voiceStatus === "speaking" || speaking
-                          ? "Stop Voice"
-                          : `Test Voice (${activeLang.toUpperCase()})`}
-                    </button>
+                {/* IMPORTANT (Collapsible): Speech-to-Text Engine */}
+                {renderAccordion(
+                  "voice.stt",
+                  "Speech-to-Text Engine",
+                  settings.sttEngine === "auto"
+                    ? "Auto"
+                    : settings.sttEngine === "qwen3-asr"
+                      ? "Qwen3-ASR"
+                      : settings.sttEngine === "whisper-turbo"
+                        ? "Whisper"
+                        : "Apple Native",
+                  false,
+                  <>
+                    <div className="seg-mini cols-4">
+                      {(
+                        [
+                          ["auto", "Auto", true, "Automatically picks Qwen3-ASR when installed, otherwise Apple Native"],
+                          ["qwen3-asr", "Qwen3-ASR", Boolean(sysInfo.localVoices?.qwen3Asr), "Offline bilingual ID + EN"],
+                          ["whisper-turbo", "Whisper", Boolean(sysInfo.localVoices?.whisperTurbo), "Offline noise-resistant STT"],
+                          ["apple", "Apple", true, "Lightest live captions"],
+                        ] as [SttEngineType, string, boolean, string][]
+                      ).map(([eng, label, capable, tip]) => (
+                        <button
+                          key={eng}
+                          type="button"
+                          disabled={!capable}
+                          className={settings.sttEngine === eng ? "active" : ""}
+                          title={tip}
+                          onClick={() => capable && updateSettings({ sttEngine: eng })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="well-meta">
+                      {settings.sttEngine === "auto"
+                        ? sysInfo.localVoices?.qwen3Asr
+                          ? "Auto selects offline Qwen3-ASR for bilingual ID and English accuracy."
+                          : "Auto selects Apple Native for instant live captions."
+                        : settings.sttEngine === "qwen3-asr"
+                          ? "Offline MLX bilingual Indonesian and English recognition with automatic idle sleep."
+                          : settings.sttEngine === "whisper-turbo"
+                            ? "Offline Whisper Turbo Q4 optimized for longer utterances and noisy rooms."
+                            : "Built-in macOS speech recognition with instant live captions."}
+                    </span>
                   </>,
                 )}
 
+                {/* IMPORTANT (Collapsible): Volume, Speed & Voice Tuning */}
                 {renderAccordion(
                   "voice.tuning",
                   "Volume, Speed & Cues",
@@ -4019,7 +4942,7 @@ export function GlassPanelApp() {
 
                     {settings.voiceEngine === "apple" && (
                       <div className="slider-row">
-                        <span>Speed</span>
+                        <span>Chat Speed</span>
                         <input
                           type="range"
                           min={130}
@@ -4046,7 +4969,7 @@ export function GlassPanelApp() {
                     <div className="toggle-row">
                       <div className="perm-info">
                         <span className="toggle-label">Task done voice cue</span>
-                        <span className="perm-state">Only announces when done (silent while loading)</span>
+                        <span className="perm-state">Announces subtly when a background task completes</span>
                       </div>
                       <input
                         type="checkbox"
@@ -4061,17 +4984,145 @@ export function GlassPanelApp() {
             );
           })()}
 
-          {/* STUDIO -> VISI (Position & Gaze · Character & Size · Colors · Mood & PAD · Window & Perf) */}
-          {studioSub === "visi" && (
-            <>
-              {renderAccordion(
-                "visi.motion",
-                "Position, Motion & Gaze",
-                `${settings.moveMode} · ${settings.gazeMode}`,
-                true,
-                <>
+          {/* STUDIO -> VISI (Obvious: Companion/Form/Position/Gaze/Size/Theme · Important: Shortcuts/Permissions · Unimportant: Collapsed Developer & Diagnostics) */}
+          {activeStudioSub === "visi" && (() => {
+            const vLbl = formatHotkeyLabel(settings.voiceHotkey);
+            const cLbl = formatHotkeyLabel(settings.chatHotkey);
+            const isCustomVoice = !VOICE_HOTKEY_OPTIONS.some((x) => x.id === settings.voiceHotkey);
+            const isCustomChat = !CHAT_HOTKEY_OPTIONS.some((x) => x.id === settings.chatHotkey);
+            const permFlags = [
+              sysInfo.permissions?.calendar,
+              sysInfo.permissions?.accessibility,
+              sysInfo.permissions?.screen,
+              sysInfo.permissions?.microphone,
+              sysInfo.permissions?.speech,
+            ];
+            const grantedCount = permFlags.filter(Boolean).length;
+
+            return (
+              <>
+                {/* OBVIOUS: Companion Identity, Character & Form */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Companion &amp; Appearance</span>
+                    <span className="well-meta">{pet.form === "ball" ? "Ball" : "Figure"}</span>
+                  </div>
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>Name</label>
+                      <input
+                        type="text"
+                        value={settings.companionName}
+                        onChange={(e) => updateSettings({ companionName: e.target.value.slice(0, 20) })}
+                        placeholder="Visi"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Form</label>
+                      <div className="seg-mini cols-2">
+                        <button
+                          type="button"
+                          className={pet.form === "figure" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, form: "figure" })}
+                        >
+                          Figure
+                        </button>
+                        <button
+                          type="button"
+                          className={pet.form === "ball" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, form: "ball" })}
+                        >
+                          Ball
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pill-wrap compact-gap">
+                    {FIGURE_NAMES.map((fig) => (
+                      <button
+                        key={fig}
+                        type="button"
+                        className="gpill xs"
+                        onClick={() => sendVisi({ saveAvatar: true, figure: fig })}
+                      >
+                        {fig}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="slider-row">
+                    <span>Size</span>
+                    <input
+                      type="range"
+                      min={120}
+                      max={300}
+                      step={10}
+                      value={settings.petSize}
+                      onChange={(e) => {
+                        const px = Number(e.target.value);
+                        updateSettings({ petSize: px });
+                        postHost({ type: "setPetSize", size: px });
+                      }}
+                    />
+                    <code>{settings.petSize}px</code>
+                  </div>
+
+                  <div className="well-head">
+                    <span className="well-meta">Theme Color</span>
+                    <div className="inline-meta-actions">
+                      <input
+                        type="color"
+                        className="color-pick"
+                        value={settings.tint || "#ffffff"}
+                        onChange={(e) => {
+                          updateSettings({ tint: e.target.value });
+                          sendVisi({ tint: e.target.value });
+                        }}
+                      />
+                      {settings.tint && (
+                        <button
+                          type="button"
+                          className="gpill xs"
+                          onClick={() => {
+                            updateSettings({ tint: "" });
+                            sendVisi({ tint: "" });
+                          }}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="slider-row">
+                    <span>Hue</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={5}
+                      value={settings.hueTurn}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        updateSettings({ hueTurn: v });
+                        sendVisi({ hueTurn: v });
+                      }}
+                    />
+                    <code>{settings.hueTurn}°</code>
+                  </div>
+                </section>
+
+                {/* OBVIOUS: Screen Position & Gaze */}
+                <section className="well">
+                  <div className="well-head">
+                    <span className="well-title">Screen Position &amp; Gaze</span>
+                    <span className="well-meta">{activeApp}</span>
+                  </div>
+
                   <div className="field">
-                    <label>Position Mode</label>
+                    <label>Position</label>
                     <div className="seg-mini cols-4">
                       {(
                         [
@@ -4093,51 +5144,8 @@ export function GlassPanelApp() {
                     </div>
                   </div>
 
-                  <div className="well-head">
-                    <span className="well-meta">Move animation</span>
-                    <div className="seg-mini cols-2" style={{ width: 152 }}>
-                      <button
-                        type="button"
-                        className={settings.moveAnimation === "glide" ? "active" : ""}
-                        onClick={() => updateSettings({ moveAnimation: "glide" })}
-                      >
-                        Glide
-                      </button>
-                      <button
-                        type="button"
-                        className={settings.moveAnimation === "teleport" ? "active" : ""}
-                        onClick={() => updateSettings({ moveAnimation: "teleport" })}
-                      >
-                        Teleport
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="pill-wrap compact-gap">
-                    {(
-                      [
-                        ["left", "Left"],
-                        ["notch", "Notch"],
-                        ["center", "Center"],
-                        ["right", "Right"],
-                      ] as const
-                    ).map(([spot, label]) => (
-                      <button
-                        key={spot}
-                        type="button"
-                        className="gpill xs"
-                        onClick={() => postHost({ type: "petMove", spot, style: settings.moveAnimation })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-
                   <div className="field">
-                    <div className="well-head">
-                      <label>Gaze Mode</label>
-                      <span className="well-meta">{activeApp}</span>
-                    </div>
+                    <label>Gaze Mode</label>
                     <div className="seg-mini cols-4">
                       {(
                         [
@@ -4158,343 +5166,39 @@ export function GlassPanelApp() {
                       ))}
                     </div>
                   </div>
-                </>,
-              )}
 
-              {renderAccordion(
-                "visi.character",
-                "Character & Size",
-                `${pet.head} · ${settings.petSize}px`,
-                false,
-                <>
                   <div className="well-head">
-                    <span className="well-meta">Presets</span>
                     <div className="pill-wrap compact-gap">
-                      <button
-                        type="button"
-                        className={`gpill xs ${pet.form === "ball" ? "active" : ""}`}
-                        onClick={() => sendVisi({ saveAvatar: true, form: pet.form === "ball" ? "figure" : "ball" })}
-                      >
-                        Ball
-                      </button>
-                      <button
-                        type="button"
-                        className={`gpill xs ${pet.framing === "face" ? "active" : ""}`}
-                        onClick={() => sendVisi({ saveAvatar: true, framing: pet.framing === "face" ? "bust" : "face" })}
-                      >
-                        Face
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="pill-wrap compact-gap">
-                    {FIGURE_NAMES.map((fig) => (
-                      <button key={fig} type="button" className="gpill xs" onClick={() => sendVisi({ saveAvatar: true, figure: fig })}>
-                        {fig}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid-2">
-                    <div className="field">
-                      <label>Head</label>
-                      <select value={pet.head} onChange={(e) => sendVisi({ saveAvatar: true, head: e.target.value as HeadName })}>
-                        {HEAD_NAMES.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Body</label>
-                      <select value={pet.body} onChange={(e) => sendVisi({ saveAvatar: true, body: e.target.value as BodyName })}>
-                        {BODY_NAMES.map((b) => (
-                          <option key={b} value={b}>
-                            {b}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="slider-row">
-                    <span>Size</span>
-                    <input
-                      type="range"
-                      min={120}
-                      max={300}
-                      step={10}
-                      value={settings.petSize}
-                      onChange={(e) => {
-                        const px = Number(e.target.value);
-                        updateSettings({ petSize: px });
-                        postHost({ type: "setPetSize", size: px });
-                      }}
-                    />
-                    <code>{settings.petSize}</code>
-                  </div>
-                </>,
-              )}
-
-              {renderAccordion(
-                "visi.finish",
-                "Colors & Finish",
-                settings.tint ? settings.tint : `Hue ${settings.hueTurn}°`,
-                false,
-                <>
-                  <div className="well-head">
-                    <span className="well-meta">Tint</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <input
-                        type="color"
-                        className="color-pick"
-                        value={settings.tint || "#ffffff"}
-                        onChange={(e) => {
-                          updateSettings({ tint: e.target.value });
-                          sendVisi({ tint: e.target.value });
-                        }}
-                      />
-                      {settings.tint && (
+                      {(
+                        [
+                          ["left", "Left"],
+                          ["notch", "Notch"],
+                          ["center", "Center"],
+                          ["right", "Right"],
+                        ] as const
+                      ).map(([spot, label]) => (
                         <button
+                          key={spot}
                           type="button"
                           className="gpill xs"
-                          onClick={() => {
-                            updateSettings({ tint: "" });
-                            sendVisi({ tint: "" });
-                          }}
+                          onClick={() => postHost({ type: "petMove", spot, style: settings.moveAnimation })}
                         >
-                          Clear
+                          {label}
                         </button>
-                      )}
+                      ))}
                     </div>
                   </div>
-                  <div className="slider-row">
-                    <span>Hue</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={360}
-                      step={5}
-                      value={settings.hueTurn}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        updateSettings({ hueTurn: v });
-                        sendVisi({ hueTurn: v });
-                      }}
-                    />
-                    <code>{settings.hueTurn}°</code>
-                  </div>
-                  <div className="slider-row">
-                    <span>Spikes</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={pet.spikiness}
-                      onChange={(e) => sendVisi({ saveAvatar: true, spikiness: Number(e.target.value) })}
-                    />
-                    <code>{pet.spikiness.toFixed(2)}</code>
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Auto mood color</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.autoMoodColor}
-                      onChange={(e) => updateSettings({ autoMoodColor: e.target.checked })}
-                    />
-                  </div>
-                </>,
-              )}
+                </section>
 
-              {renderAccordion(
-                "visi.mood",
-                "Mood, Gestures & PAD",
-                pet.activity,
-                false,
-                <>
-                  <div className="well-head">
-                    <span className="well-meta">Activity</span>
-                    <button type="button" className="gpill xs" onClick={() => sendVisi({ feeling: null })}>
-                      Reset
-                    </button>
-                  </div>
-                  <div className="pill-wrap compact-gap">
-                    {ACTIVITY_NAMES.map((a) => (
-                      <button
-                        key={a}
-                        type="button"
-                        className={`gpill xs ${pet.activity === a ? "active" : ""}`}
-                        onClick={() => sendVisi({ activity: a })}
-                      >
-                        {a}
-                      </button>
-                    ))}
-                  </div>
-
-                  <span className="well-meta">Feelings</span>
-                  <div className="pill-wrap compact-gap">
-                    {FEELING_NAMES.map((f) => (
-                      <button key={f} type="button" className="gpill xs" onClick={() => sendVisi({ feeling: f })}>
-                        {f}
-                      </button>
-                    ))}
-                  </div>
-
-                  <span className="well-meta">Gestures</span>
-                  <div className="pill-wrap compact-gap">
-                    {QUICK_ACCENTS.map((acc) => (
-                      <button key={acc} type="button" className="gpill xs" onClick={() => sendVisi({ accent: acc })}>
-                        {acc}
-                      </button>
-                    ))}
-                  </div>
-
-                  <span className="well-meta">Fine-tune PAD</span>
-                  {(["pleasure", "arousal", "dominance"] as const).map((axis) => (
-                    <div key={axis} className="slider-row">
-                      <span>{axis}</span>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.05}
-                        value={pad[axis]}
-                        onChange={(e) => {
-                          const next = { ...pad, [axis]: Number(e.target.value) };
-                          setPad(next);
-                          sendVisi(next);
-                        }}
-                      />
-                      <code>{pad[axis].toFixed(1)}</code>
-                    </div>
-                  ))}
-                </>,
-              )}
-
-              {renderAccordion(
-                "visi.window",
-                "Window & Performance",
-                `${settings.quality} · ${pet.fps} fps`,
-                false,
-                <>
-                  <div className="seg-mini cols-3">
-                    {(
-                      [
-                        ["eco", "Eco 30"],
-                        ["balanced", "Smooth"],
-                        ["sharp", "Retina"],
-                      ] as const
-                    ).map(([q, label]) => (
-                      <button
-                        key={q}
-                        type="button"
-                        className={settings.quality === q ? "active" : ""}
-                        onClick={() => updateSettings({ quality: q })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Alive idle</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.aliveEnabled}
-                      onChange={(e) => updateSettings({ aliveEnabled: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">App adaptive</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.appAdaptive}
-                      onChange={(e) => updateSettings({ appAdaptive: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Always on top</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.alwaysOnTop}
-                      onChange={(e) => updateSettings({ alwaysOnTop: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Ghost click-through (⌥)</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.clickThrough}
-                      onChange={(e) => updateSettings({ clickThrough: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">X-Ray hover</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.proximityFade}
-                      onChange={(e) => updateSettings({ proximityFade: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Stealth meetings</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={settings.autoStealth}
-                      onChange={(e) => updateSettings({ autoStealth: e.target.checked })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span className="toggle-label">Open at login</span>
-                    <input
-                      type="checkbox"
-                      className="glass-switch"
-                      checked={sysInfo.launchAtLogin}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        invokeHost<{ enabled: boolean }>({ type: "setLoginItem", enabled: next }).then((res) => {
-                          setSysInfo((p) => ({ ...p, launchAtLogin: Boolean(res?.enabled) }));
-                        });
-                      }}
-                    />
-                  </div>
-                </>,
-              )}
-            </>
-          )}
-
-          {/* STUDIO -> SYSTEM (Global Shortcuts · AI Quotas · RAM/CPU/Workers · Permissions · GitHub) */}
-          {studioSub === "system" && (() => {
-            const vLbl = formatHotkeyLabel(settings.voiceHotkey);
-            const cLbl = formatHotkeyLabel(settings.chatHotkey);
-            const isCustomVoice = !VOICE_HOTKEY_OPTIONS.some((x) => x.id === settings.voiceHotkey);
-            const isCustomChat = !CHAT_HOTKEY_OPTIONS.some((x) => x.id === settings.chatHotkey);
-            const permFlags = [
-              sysInfo.permissions?.calendar,
-              sysInfo.permissions?.accessibility,
-              sysInfo.permissions?.screen,
-              sysInfo.permissions?.microphone,
-              sysInfo.permissions?.speech,
-            ];
-            const grantedCount = permFlags.filter(Boolean).length;
-            return (
-              <>
+                {/* IMPORTANT (Collapsible): Global Keyboard Shortcuts */}
                 {renderAccordion(
-                  "sys.shortcuts",
-                  "Global Shortcuts",
+                  "visi.shortcuts",
+                  "Global Keyboard Shortcuts",
                   `${vLbl} · ${cLbl}`,
-                  true,
+                  false,
                   <>
                     <div className="field">
-                      <label>Voice Command (Background · Never opens Chat)</label>
+                      <label>Voice Command (Background)</label>
                       <div className="pill-wrap compact-gap">
                         {VOICE_HOTKEY_OPTIONS.map((opt) => (
                           <button
@@ -4514,22 +5218,18 @@ export function GlassPanelApp() {
                         <button
                           type="button"
                           className={`gpill xs ${recordingHotkey === "voice" ? "recording" : isCustomVoice ? "active" : ""}`}
-                          title="Record any custom Mac shortcut (e.g. ⌥Q, ⌃`, ⌥S)"
                           onClick={() => {
                             setHotkeyNote("");
                             setRecordingHotkey((curr) => (curr === "voice" ? null : "voice"));
                           }}
                         >
-                          {recordingHotkey === "voice"
-                            ? "Press keys..."
-                            : isCustomVoice
-                              ? `Custom: ${vLbl}`
-                              : "Custom..."}
+                          {recordingHotkey === "voice" ? "Press keys..." : isCustomVoice ? vLbl : "Custom..."}
                         </button>
                       </div>
                     </div>
+
                     <div className="field">
-                      <label>Open / Toggle Chat Panel</label>
+                      <label>Toggle Chat Panel</label>
                       <div className="pill-wrap compact-gap">
                         {CHAT_HOTKEY_OPTIONS.map((opt) => (
                           <button
@@ -4549,32 +5249,28 @@ export function GlassPanelApp() {
                         <button
                           type="button"
                           className={`gpill xs ${recordingHotkey === "chat" ? "recording" : isCustomChat ? "active" : ""}`}
-                          title="Record any custom Mac shortcut for opening Chat"
                           onClick={() => {
                             setHotkeyNote("");
                             setRecordingHotkey((curr) => (curr === "chat" ? null : "chat"));
                           }}
                         >
-                          {recordingHotkey === "chat"
-                            ? "Press keys..."
-                            : isCustomChat
-                              ? `Custom: ${cLbl}`
-                              : "Custom..."}
+                          {recordingHotkey === "chat" ? "Press keys..." : isCustomChat ? cLbl : "Custom..."}
                         </button>
                       </div>
                     </div>
+
                     {hotkeyNote && <span className="well-meta">{hotkeyNote}</span>}
-                    <span className="well-meta">Cancel Voice: ` · Stop Task: ⌃⌥X · Mute: ⌃⌥S · Timer: ⌃⌥F</span>
+                    <span className="well-meta">Live Co-Pilot: ⌃⌥D · Stop: ⌃⌥X · Mute: ⌃⌥S · Timer: ⌃⌥F</span>
                     {fnNeedsAccess && (
                       <div className="perm-row">
-                        <span className="perm-state">Fn+Space / Fn+Tab butuh izin Accessibility</span>
+                        <span className="perm-state">Fn hotkeys require Accessibility access</span>
                         <button
                           type="button"
                           className="gpill xs active"
                           onClick={() => postHost({ type: "openSystemSettings", pane: "accessibility" })}
                         >
                           <span>Allow</span>
-                          <Icon.External />
+                          <ExternalLink size={10} strokeWidth={1.9} />
                         </button>
                       </div>
                     )}
@@ -4590,172 +5286,199 @@ export function GlassPanelApp() {
                         chatHotkey: settings.voiceHotkey,
                       });
                     }}
-                    title="Swap Voice & Chat shortcuts"
+                    title="Swap Voice and Chat shortcuts"
                   >
-                    <Icon.Swap />
+                    <ArrowLeftRight size={11} strokeWidth={1.85} />
                     <span>Swap</span>
                   </button>,
                 )}
 
+                {/* IMPORTANT (Collapsible): macOS Permissions */}
                 {renderAccordion(
-                  "sys.quotas",
-                  "AI Quotas",
-                  typeof usage.codex?.primaryPct === "number"
-                    ? `Codex ${Math.round(usage.codex.primaryPct)}%`
-                    : usage.antigravity?.cliConnected
-                      ? "Antigravity On"
-                      : "Refresh",
+                  "visi.permissions",
+                  "macOS Permissions",
+                  `${grantedCount}/5 allowed`,
                   false,
                   <>
                     <div className="well-head">
-                      <span className="well-title">
-                        Codex {usage.codex?.plan ? `· ${usage.codex.plan}` : ""}
-                      </span>
-                      <button
-                        type="button"
-                        className="gpill xs"
-                        onClick={() => postHost({ type: "switchAccount", provider: "codex" })}
-                        title="Login or switch ChatGPT / Codex CLI account"
-                      >
-                        Login
-                      </button>
+                      <span className="well-meta">System access status</span>
+                      <div className="pill-wrap compact-gap">
+                        <button
+                          type="button"
+                          className="gpill xs active"
+                          onClick={() => {
+                            invokeHost<{ ok?: boolean; permissions?: SystemInfo["permissions"] }>({
+                              type: "requestAllMacPermissions",
+                            }).then((res) => {
+                              if (res?.permissions) {
+                                setSysInfo((prev) => ({ ...prev, permissions: res.permissions }));
+                              }
+                            });
+                          }}
+                        >
+                          Setup Mac
+                        </button>
+                        <button
+                          type="button"
+                          className="micro-btn"
+                          onClick={refreshPermissions}
+                          aria-label="Recheck permissions"
+                          title="Recheck permissions"
+                        >
+                          <RefreshCw size={11} strokeWidth={1.85} />
+                        </button>
+                      </div>
                     </div>
-                    {usage.codex?.available ? (
-                      <>
-                        <div className="usage-row">
-                          <div className="usage-top">
-                            <span>5-hour window</span>
-                            <strong>
-                              {Math.round(usage.codex.primaryPct ?? 0)}%
-                              {usage.codex.primaryResetAt ? ` · ${formatReset(usage.codex.primaryResetAt)}` : ""}
-                            </strong>
-                          </div>
-                          <div className="usage-track">
-                            <div
-                              className={`usage-fill ${(usage.codex.primaryPct ?? 0) >= 85 ? "high" : ""}`}
-                              style={{ width: `${Math.min(100, usage.codex.primaryPct ?? 0)}%` }}
-                            />
-                          </div>
+                    {(
+                      [
+                        ["accessibility", "Accessibility", sysInfo.permissions?.accessibility],
+                        ["screen", "Screen Recording", sysInfo.permissions?.screen],
+                        ["microphone", "Microphone", sysInfo.permissions?.microphone],
+                        ["calendar", "Calendar", sysInfo.permissions?.calendar],
+                        ["speech", "Speech Recognition", sysInfo.permissions?.speech],
+                      ] as const
+                    ).map(([pane, label, granted]) => (
+                      <div key={pane} className="perm-row">
+                        <div className="perm-info">
+                          <span className="perm-name">{label}</span>
+                          <span className="perm-state">{granted ? "Allowed" : "Needs access"}</span>
                         </div>
-                        <div className="usage-row">
-                          <div className="usage-top">
-                            <span>Weekly limit</span>
-                            <strong>
-                              {Math.round(usage.codex.secondaryPct ?? 0)}%
-                              {usage.codex.secondaryResetAt ? ` · ${formatReset(usage.codex.secondaryResetAt)}` : ""}
-                            </strong>
-                          </div>
-                          <div className="usage-track">
-                            <div
-                              className={`usage-fill ${(usage.codex.secondaryPct ?? 0) >= 85 ? "high" : ""}`}
-                              style={{ width: `${Math.min(100, usage.codex.secondaryPct ?? 0)}%` }}
-                            />
-                          </div>
-                        </div>
-                        <div className="stat-grid">
-                          <div className="stat-cell">
-                            <span>Today</span>
-                            <strong>{usage.codex.sessionsToday ?? 0}</strong>
-                          </div>
-                          <div className="stat-cell">
-                            <span>7 days</span>
-                            <strong>{usage.codex.sessions7d ?? 0}</strong>
-                          </div>
-                          <div className="stat-cell">
-                            <span>Tokens</span>
-                            <strong>{formatTokens(usage.codex.lastSessionTokens)}</strong>
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <span className="well-meta">No local Codex sessions yet.</span>
-                    )}
+                        <button
+                          type="button"
+                          className={`gpill xs ${granted ? "" : "active"}`}
+                          onClick={() => postHost({ type: "openSystemSettings", pane })}
+                        >
+                          <span>Open</span>
+                          <ExternalLink size={10} strokeWidth={1.9} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="toggle-row">
+                      <span className="toggle-label">Open at login</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={sysInfo.launchAtLogin}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          invokeHost<{ enabled: boolean }>({ type: "setLoginItem", enabled: next }).then((res) => {
+                            setSysInfo((p) => ({ ...p, launchAtLogin: Boolean(res?.enabled) }));
+                          });
+                        }}
+                      />
+                    </div>
+                  </>,
+                )}
+
+                {/* UNIMPORTANT / DEVELOPER (Collapsed by default — OFF for clean consumer experience!) */}
+                {renderAccordion(
+                  "visi.developer",
+                  "Developer & Diagnostics",
+                  settings.developerAnnotations || settings.showDiagnostics ? "Active" : "Off",
+                  false,
+                  <>
+                    <div className="toggle-row">
+                      <div className="perm-info">
+                        <span className="toggle-label">Screen Debug Annotations ([1..N] Boxes)</span>
+                        <span className="perm-state">Show numbered element overlays during visual actions</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.developerAnnotations}
+                        onChange={(e) => updateSettings({ developerAnnotations: e.target.checked })}
+                      />
+                    </div>
+
+                    <div className="toggle-row">
+                      <div className="perm-info">
+                        <span className="toggle-label">Show UI Diagnostics (FPS, RAM &amp; Latency)</span>
+                        <span className="perm-state">Display performance counters in header and chat</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.showDiagnostics}
+                        onChange={(e) => updateSettings({ showDiagnostics: e.target.checked })}
+                      />
+                    </div>
 
                     <div className="acc-divider" />
 
-                    <div className="well-head">
-                      <span className="well-title">
-                        Antigravity{usage.antigravity?.account ? ` · ${usage.antigravity.account}` : ""}
-                      </span>
-                      <span className="meta-pill">
-                        {usage.antigravity?.cliConnected ? "Connected" : usage.antigravity?.hooksActive ? "Hooks" : "Offline"}
-                      </span>
-                    </div>
-                    {typeof usage.antigravity?.gemini5hRemaining === "number" && (
-                      <>
-                        <div className="usage-row">
-                          <div className="usage-top">
-                            <span>Gemini 5h left</span>
-                            <strong>
-                              {Math.round(usage.antigravity.gemini5hRemaining)}%
-                              {usage.antigravity.gemini5hResetAt ? ` · ${formatReset(usage.antigravity.gemini5hResetAt)}` : ""}
-                            </strong>
-                          </div>
-                          <div className="usage-track">
-                            <div
-                              className={`usage-fill ${usage.antigravity.gemini5hRemaining <= 15 ? "high" : ""}`}
-                              style={{ width: `${Math.min(100, usage.antigravity.gemini5hRemaining)}%` }}
-                            />
-                          </div>
-                        </div>
-                        {typeof usage.antigravity?.geminiWeekRemaining === "number" && (
-                          <div className="usage-row">
-                            <div className="usage-top">
-                              <span>Gemini weekly left</span>
-                              <strong>
-                                {Math.round(usage.antigravity.geminiWeekRemaining)}%
-                                {usage.antigravity.geminiWeekResetAt ? ` · ${formatReset(usage.antigravity.geminiWeekResetAt)}` : ""}
-                              </strong>
-                            </div>
-                            <div className="usage-track">
-                              <div
-                                className={`usage-fill ${usage.antigravity.geminiWeekRemaining <= 15 ? "high" : ""}`}
-                                style={{ width: `${Math.min(100, usage.antigravity.geminiWeekRemaining)}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                    <div className="stat-grid">
-                      <div className="stat-cell">
-                        <span>Today</span>
-                        <strong>{usage.antigravity?.today ?? 0}</strong>
+                    {/* On-Device Compute Profile & Worker Controls */}
+                    <div className="field">
+                      <label>On-Device Compute Profile</label>
+                      <div className="seg-mini cols-3" role="radiogroup" aria-label="On-device compute profile">
+                        {PILOT_TIERS.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={pilotTier === t.id}
+                            className={pilotTier === t.id ? "active" : ""}
+                            disabled={busy}
+                            title={`${t.label} (${t.ram}): ${t.desc}`}
+                            onClick={() => selectPilotTier(t.id)}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
                       </div>
-                      <div className="stat-cell">
-                        <span>7 days</span>
-                        <strong>{usage.antigravity?.week ?? 0}</strong>
-                      </div>
-                      <div className="stat-cell">
-                        <span>Total</span>
-                        <strong>{usage.antigravity?.total ?? 0}</strong>
-                      </div>
+                      <span className="well-meta">{PILOT_TIERS.find((t) => t.id === pilotTier)?.desc}</span>
                     </div>
 
-                    <div className="well-head">
-                      <span className="well-meta">Claude Code</span>
-                      <span className="well-meta">
-                        Today {usage.claude?.today ?? 0} · 7d {usage.claude?.week ?? 0}
-                      </span>
+                    <div className="toggle-row">
+                      <span className="toggle-label">On-Screen Overlay HUD</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={pilotHud}
+                        onChange={(e) => setPilotHud(e.target.checked)}
+                      />
                     </div>
-                  </>,
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    onClick={() => refreshUsage(true)}
-                    disabled={usageLoading}
-                    title="Refresh AI quotas"
-                  >
-                    <Icon.Refresh />
-                  </button>,
-                )}
 
-                {renderAccordion(
-                  "sys.telemetry",
-                  "RAM, CPU & Workers",
-                  metrics ? `${metrics.appRamMB}MB · ${metrics.appCpuPct.toFixed(0)}%` : `${pet.fps} fps`,
-                  false,
-                  <>
+                    <div className="pill-wrap compact-gap">
+                      {(mlx.installed || sysInfo.mlxInstalled) && (
+                        <button
+                          type="button"
+                          className={`gpill xs ${mlx.running ? "danger-hover" : ""}`}
+                          disabled={mlxBusy}
+                          onClick={() => controlMlx(mlx.running ? "stop" : "start")}
+                        >
+                          {mlxBusy ? "Loading..." : mlx.running ? "Stop MLX" : "Start MLX"}
+                        </button>
+                      )}
+                      {ollama.installed && (
+                        <button
+                          type="button"
+                          className={`gpill xs ${ollama.running ? "danger-hover" : ""}`}
+                          disabled={ollamaBusy}
+                          onClick={() => controlOllama(ollama.running ? "stop" : "start")}
+                        >
+                          {ollamaBusy ? "Working..." : ollama.running ? "Stop Ollama" : "Start Ollama"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="gpill xs"
+                        disabled={freeingRam}
+                        onClick={handleFreeMemory}
+                      >
+                        {freeingRam ? "Freeing..." : "Free Idle RAM"}
+                      </button>
+                      <button
+                        type="button"
+                        className="gpill xs"
+                        disabled={harnessBusy}
+                        onClick={runSpeedHarness}
+                      >
+                        {harnessBusy ? "Testing..." : "Speed Test"}
+                      </button>
+                    </div>
+
+                    <div className="acc-divider" />
+
+                    {/* System Telemetry */}
                     <div className="stat-grid">
                       <div className="stat-cell">
                         <span>VisiPet</span>
@@ -4791,7 +5514,7 @@ export function GlassPanelApp() {
                             Agy · {metrics.agyRunning ? `${metrics.agyRamMB}MB` : "Off"}
                           </span>
                           <span className={`worker-chip ${metrics.mlxRunning ? "on" : ""}`}>
-                            M5 MLX · {metrics.mlxRunning ? `${metrics.mlxRamMB}MB` : "Off"}
+                            MLX · {metrics.mlxRunning ? `${metrics.mlxRamMB}MB` : "Off"}
                           </span>
                           <span className={`worker-chip ${metrics.ttsRunning ? "on" : ""}`}>
                             TTS · {metrics.ttsRunning ? `${metrics.ttsRamMB}MB` : "Off"}
@@ -4802,188 +5525,300 @@ export function GlassPanelApp() {
                         </div>
                       </>
                     )}
-                    <div className="pill-wrap compact-gap">
+
+                    <div className="acc-divider" />
+
+                    {/* AI Quotas & GitHub Activity */}
+                    <div className="well-head">
+                      <span className="well-title">Quotas &amp; Telemetry</span>
                       <button
                         type="button"
-                        className="gpill xs"
-                        disabled={freeingRam}
-                        onClick={handleFreeMemory}
+                        className="micro-btn"
+                        onClick={() => refreshUsage(true)}
+                        disabled={usageLoading}
+                        aria-label="Refresh AI quotas"
                       >
-                        {freeingRam ? "Freeing..." : "Free Idle RAM"}
-                      </button>
-                      <button
-                        type="button"
-                        className="gpill xs"
-                        disabled={harnessBusy}
-                        onClick={runSpeedHarness}
-                      >
-                        {harnessBusy ? "Testing..." : "Speed Test"}
+                        <RefreshCw size={11} strokeWidth={1.85} />
                       </button>
                     </div>
-                  </>,
-                )}
 
-                {renderAccordion(
-                  "sys.permissions",
-                  "macOS Permissions",
-                  `${grantedCount}/5 allowed`,
-                  false,
-                  <>
+                    {usage.codex?.available && (
+                      <div className="usage-row">
+                        <div className="usage-top">
+                          <span>Codex 5h · {formatTokens(usage.codex.lastSessionTokens)}</span>
+                          <strong>
+                            {Math.round(usage.codex.primaryPct ?? 0)}%
+                            {usage.codex.primaryResetAt ? ` · ${formatReset(usage.codex.primaryResetAt)}` : ""}
+                          </strong>
+                        </div>
+                        <div className="usage-track">
+                          <div
+                            className={`usage-fill ${(usage.codex.primaryPct ?? 0) >= 85 ? "high" : ""}`}
+                            style={{ width: `${Math.min(100, usage.codex.primaryPct ?? 0)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {typeof usage.antigravity?.gemini5hRemaining === "number" && (
+                      <div className="usage-row">
+                        <div className="usage-top">
+                          <span>Antigravity 5h left</span>
+                          <strong>
+                            {Math.round(usage.antigravity.gemini5hRemaining)}%
+                            {usage.antigravity.gemini5hResetAt ? ` · ${formatReset(usage.antigravity.gemini5hResetAt)}` : ""}
+                          </strong>
+                        </div>
+                        <div className="usage-track">
+                          <div
+                            className={`usage-fill ${usage.antigravity.gemini5hRemaining <= 15 ? "high" : ""}`}
+                            style={{ width: `${Math.min(100, usage.antigravity.gemini5hRemaining)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {usage.github?.available && usage.github.last14 && usage.github.last14.length > 0 && (() => {
+                      const days = usage.github!.last14!.slice(-14);
+                      const maxCount = days.reduce((m, d) => Math.max(m, d.count), 0);
+                      return (
+                        <div className="gh-wrap">
+                          <div className="well-head">
+                            <span className="well-meta">
+                              GitHub · {usage.github.todayCommits ?? 0} today · {usage.github.streakDays ?? 0}d streak
+                            </span>
+                          </div>
+                          <div className="gh-heatmap" role="list" aria-label="14-day GitHub commit heatmap">
+                            {days.map((d) => (
+                              <div
+                                key={d.date}
+                                role="listitem"
+                                className={`gh-cell lv-${ghLevel(d.count, maxCount)}`}
+                                title={`${d.date}: ${d.count} commit${d.count === 1 ? "" : "s"}`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="acc-divider" />
+
+                    {/* Window, Anatomy & PAD Fine-Tuning */}
+                    <div className="field">
+                      <label>Render Quality</label>
+                      <div className="seg-mini cols-3">
+                        {(
+                          [
+                            ["eco", "Eco 30"],
+                            ["balanced", "Smooth"],
+                            ["sharp", "Retina"],
+                          ] as const
+                        ).map(([q, label]) => (
+                          <button
+                            key={q}
+                            type="button"
+                            className={settings.quality === q ? "active" : ""}
+                            onClick={() => updateSettings({ quality: q })}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid-2">
+                      <div className="field">
+                        <label>Head</label>
+                        <select value={pet.head} onChange={(e) => sendVisi({ saveAvatar: true, head: e.target.value as HeadName })}>
+                          {HEAD_NAMES.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Body</label>
+                        <select value={pet.body} onChange={(e) => sendVisi({ saveAvatar: true, body: e.target.value as BodyName })}>
+                          {BODY_NAMES.map((b) => (
+                            <option key={b} value={b}>
+                              {b}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
                     <div className="well-head">
-                      <span className="well-meta">Register app for full control</span>
-                      <div className="pill-wrap compact-gap">
+                      <span className="well-meta">Move animation</span>
+                      <div className="seg-mini cols-2" style={{ width: 148 }}>
                         <button
                           type="button"
-                          className="gpill xs active"
-                          onClick={() => {
-                            invokeHost<{ ok?: boolean; permissions?: SystemInfo["permissions"] }>({
-                              type: "requestAllMacPermissions",
-                            }).then((res) => {
-                              if (res?.permissions) {
-                                setSysInfo((prev) => ({ ...prev, permissions: res.permissions }));
-                              }
-                            });
-                          }}
-                          title="Register VisiPet in Mac Accessibility, Screen, Mic, Speech & Calendar"
+                          className={settings.moveAnimation === "glide" ? "active" : ""}
+                          onClick={() => updateSettings({ moveAnimation: "glide" })}
                         >
-                          Setup Mac
+                          Glide
                         </button>
-                        <button type="button" className="micro-btn" onClick={refreshPermissions} title="Recheck permissions">
-                          <Icon.Refresh />
+                        <button
+                          type="button"
+                          className={settings.moveAnimation === "teleport" ? "active" : ""}
+                          onClick={() => updateSettings({ moveAnimation: "teleport" })}
+                        >
+                          Teleport
                         </button>
                       </div>
                     </div>
-                    {(!sysInfo.permissions?.accessibility || !sysInfo.permissions?.screen) && (
-                      <span className="well-meta">
-                        Jika VisiPet sudah ON di Accessibility / Screen Recording tapi masih Needs access: klik VisiPet lalu klik tombol − (hapus entry lama), lalu klik + dan pilih /Applications/VisiPet.app (cukup 1×, tidak perlu restart Mac!).
-                      </span>
-                    )}
-                    {(
-                      [
-                        ["calendar", "Calendar (Schedule & Planning)", sysInfo.permissions?.calendar],
-                        ["accessibility", "Accessibility (Window, Typing & Fn)", sysInfo.permissions?.accessibility],
-                        ["screen", "Screen Recording", sysInfo.permissions?.screen],
-                        ["microphone", "Microphone", sysInfo.permissions?.microphone],
-                        ["speech", "Speech Recognition", sysInfo.permissions?.speech],
-                      ] as const
-                    ).map(([pane, label, granted]) => (
-                      <div key={pane} className="perm-row">
-                        <div className="perm-info">
-                          <span className="perm-name">{label}</span>
-                          <span className="perm-state">{granted ? "Allowed" : "Needs access"}</span>
-                        </div>
+
+                    <div className="well-head">
+                      <span className="well-meta">Framing</span>
+                      <div className="seg-mini cols-2" style={{ width: 148 }}>
                         <button
                           type="button"
-                          className={`gpill xs ${granted ? "" : "active"}`}
-                          onClick={() => postHost({ type: "openSystemSettings", pane })}
+                          className={pet.framing === "bust" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, framing: "bust" })}
                         >
-                          <span>Open</span>
-                          <Icon.External />
+                          Bust
                         </button>
+                        <button
+                          type="button"
+                          className={pet.framing === "face" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, framing: "face" })}
+                        >
+                          Face
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="slider-row">
+                      <span>Spikes</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={pet.spikiness}
+                        onChange={(e) => sendVisi({ saveAvatar: true, spikiness: Number(e.target.value) })}
+                      />
+                      <code>{pet.spikiness.toFixed(2)}</code>
+                    </div>
+
+                    <div className="toggle-row">
+                      <span className="toggle-label">Auto mood color</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.autoMoodColor}
+                        onChange={(e) => updateSettings({ autoMoodColor: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Alive idle</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.aliveEnabled}
+                        onChange={(e) => updateSettings({ aliveEnabled: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">App adaptive</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.appAdaptive}
+                        onChange={(e) => updateSettings({ appAdaptive: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Always on top</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.alwaysOnTop}
+                        onChange={(e) => updateSettings({ alwaysOnTop: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Ghost click-through (⌥)</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.clickThrough}
+                        onChange={(e) => updateSettings({ clickThrough: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">X-Ray hover</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.proximityFade}
+                        onChange={(e) => updateSettings({ proximityFade: e.target.checked })}
+                      />
+                    </div>
+                    <div className="toggle-row">
+                      <span className="toggle-label">Stealth meetings</span>
+                      <input
+                        type="checkbox"
+                        className="glass-switch"
+                        checked={settings.autoStealth}
+                        onChange={(e) => updateSettings({ autoStealth: e.target.checked })}
+                      />
+                    </div>
+
+                    <div className="acc-divider" />
+
+                    <div className="well-head">
+                      <span className="well-meta">Activity &amp; PAD</span>
+                      <button type="button" className="gpill xs" onClick={() => sendVisi({ feeling: null })}>
+                        Reset
+                      </button>
+                    </div>
+                    <div className="pill-wrap compact-gap">
+                      {ACTIVITY_NAMES.map((a) => (
+                        <button
+                          key={a}
+                          type="button"
+                          className={`gpill xs ${pet.activity === a ? "active" : ""}`}
+                          onClick={() => sendVisi({ activity: a })}
+                        >
+                          {a}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pill-wrap compact-gap">
+                      {FEELING_NAMES.map((f) => (
+                        <button key={f} type="button" className="gpill xs" onClick={() => sendVisi({ feeling: f })}>
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pill-wrap compact-gap">
+                      {QUICK_ACCENTS.map((acc) => (
+                        <button key={acc} type="button" className="gpill xs" onClick={() => sendVisi({ accent: acc })}>
+                          {acc}
+                        </button>
+                      ))}
+                    </div>
+                    {(["pleasure", "arousal", "dominance"] as const).map((axis) => (
+                      <div key={axis} className="slider-row">
+                        <span>{axis}</span>
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={pad[axis]}
+                          onChange={(e) => {
+                            const next = { ...pad, [axis]: Number(e.target.value) };
+                            setPad(next);
+                            sendVisi(next);
+                          }}
+                        />
+                        <code>{pad[axis].toFixed(1)}</code>
                       </div>
                     ))}
-                    <div className="link-row">
-                      <button
-                        type="button"
-                        className="gpill xs"
-                        onClick={() => postHost({ type: "openSystemSettings", pane: "login" })}
-                      >
-                        Login Items
-                      </button>
-                      <button
-                        type="button"
-                        className="gpill xs ext-pill"
-                        onClick={() => postHost({ type: "openURL", url: "https://www.notion.so" })}
-                      >
-                        <span>Notion</span>
-                        <Icon.External />
-                      </button>
-                      <button
-                        type="button"
-                        className="gpill xs ext-pill"
-                        onClick={() => postHost({ type: "openURL", url: "https://github.com/gungfebrian" })}
-                      >
-                        <span>GitHub</span>
-                        <Icon.External />
-                      </button>
-                    </div>
-                  </>,
-                )}
-
-                {renderAccordion(
-                  "sys.github",
-                  "GitHub Activity",
-                  usage.github?.available
-                    ? `${usage.github.todayCommits ?? 0} today · ${usage.github.streakDays ?? 0}d`
-                    : usage.github?.username || "gungfebrian",
-                  false,
-                  <>
-                    <div className="well-head">
-                      <button
-                        type="button"
-                        className="link-title"
-                        onClick={() =>
-                          postHost({
-                            type: "openURL",
-                            url: `https://github.com/${usage.github?.username || "gungfebrian"}`,
-                          })
-                        }
-                        title="Open GitHub profile"
-                      >
-                        <span>GitHub · {usage.github?.username || "gungfebrian"}</span>
-                        <Icon.External />
-                      </button>
-                      <button
-                        type="button"
-                        className="gpill xs"
-                        onClick={() => postHost({ type: "switchAccount", provider: "github" })}
-                        title="Switch GitHub account in Terminal"
-                      >
-                        Switch
-                      </button>
-                    </div>
-                    {usage.github?.available ? (
-                      <>
-                        <div className="stat-grid">
-                          <div className="stat-cell">
-                            <span>Today</span>
-                            <strong>{usage.github.todayCommits ?? 0}</strong>
-                          </div>
-                          <div className="stat-cell">
-                            <span>Streak</span>
-                            <strong>{usage.github.streakDays ?? 0}d</strong>
-                          </div>
-                          <div className="stat-cell">
-                            <span>Year</span>
-                            <strong>{usage.github.totalYear ?? 0}</strong>
-                          </div>
-                        </div>
-                        {usage.github.last14 && usage.github.last14.length > 0 && (() => {
-                          const days = usage.github!.last14!.slice(-14);
-                          const maxCount = days.reduce((m, d) => Math.max(m, d.count), 0);
-                          return (
-                            <div className="gh-wrap">
-                              <div className="gh-heatmap" role="list" aria-label="14-day GitHub commit heatmap">
-                                {days.map((d) => (
-                                  <div
-                                    key={d.date}
-                                    role="listitem"
-                                    className={`gh-cell lv-${ghLevel(d.count, maxCount)}`}
-                                    title={`${d.date}: ${d.count} commit${d.count === 1 ? "" : "s"}`}
-                                  />
-                                ))}
-                              </div>
-                              <div className="gh-caption">
-                                <span>14-day cadence</span>
-                                <span>Today</span>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </>
-                    ) : (
-                      <span className="well-meta">GitHub activity unavailable.</span>
-                    )}
                   </>,
                 )}
               </>

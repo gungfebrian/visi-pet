@@ -666,28 +666,33 @@ body,
 }
 
 /* ============================================================
-   Floating Always-Here Skydive Companion Pill (Liquid Glass)
+   Floating Companion Live Waveform Orb (Apple Liquid Glass)
    ============================================================ */
 .skydive-float-btn {
   position: absolute;
   top: 34px;
   right: 4px;
   z-index: 7;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border-radius: 9999px;
   display: inline-grid;
   place-items: center;
   cursor: pointer;
-  background: rgba(16, 20, 28, 0.72);
+  background: linear-gradient(
+    -75deg,
+    rgba(14, 17, 24, 0.78),
+    rgba(30, 35, 46, 0.72),
+    rgba(14, 17, 24, 0.78)
+  );
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.16);
-  color: rgba(255, 255, 255, 0.92);
+    0 4px 12px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.9);
   opacity: 0;
   transform: scale(0.88);
   pointer-events: none;
@@ -701,16 +706,16 @@ body,
 }
 
 .stage-shell.is-hovered .skydive-float-btn {
-  opacity: 0.92;
+  opacity: 0.94;
   transform: scale(1);
   pointer-events: auto;
 }
 
 .skydive-float-btn:hover {
   opacity: 1;
-  background: rgba(24, 30, 42, 0.86);
-  border-color: rgba(255, 255, 255, 0.38);
-  transform: scale(1.06);
+  background: rgba(24, 30, 42, 0.88);
+  border-color: rgba(255, 255, 255, 0.4);
+  transform: scale(1.07);
 }
 
 .skydive-float-btn:active {
@@ -718,66 +723,190 @@ body,
 }
 
 .skydive-float-btn:focus-visible {
-  outline: 2px solid rgba(98, 240, 191, 0.8);
+  outline: 2px solid rgba(52, 211, 153, 0.85);
   outline-offset: 2px;
 }
 
+/* Active Drive Mode: Emerald Breathing Halo + 4 Oscillating Equalizer Bars */
 .skydive-float-btn.is-active {
   opacity: 1;
   transform: scale(1);
   pointer-events: auto;
-  border-color: rgba(98, 240, 191, 0.78);
-  background: rgba(16, 48, 40, 0.84);
-  color: #6ef7c8;
+  border-color: rgba(52, 211, 153, 0.8);
+  background: rgba(12, 44, 36, 0.86);
+  color: #34d399;
   box-shadow:
-    0 0 14px rgba(98, 240, 191, 0.36),
-    inset 0 1px 0.5px rgba(176, 255, 226, 0.28);
+    0 0 12px rgba(52, 211, 153, 0.42),
+    inset 0 1px 0.5px rgba(167, 243, 208, 0.3);
+  animation: liveHaloPulse 2.2s ease-in-out infinite;
 }
 
+/* Active Guide Mode: Cyan Concentric Target-Pulse Rings */
 .skydive-float-btn.is-active.mode-guide {
-  border-color: rgba(103, 232, 249, 0.8);
-  background: rgba(14, 44, 54, 0.86);
-  color: #7ceeff;
+  border-color: rgba(56, 189, 248, 0.82);
+  background: rgba(12, 38, 52, 0.86);
+  color: #38bdf8;
   box-shadow:
-    0 0 14px rgba(103, 232, 249, 0.36),
-    inset 0 1px 0.5px rgba(186, 244, 255, 0.28);
+    0 0 12px rgba(56, 189, 248, 0.4),
+    inset 0 1px 0.5px rgba(186, 230, 253, 0.3);
+  animation: none;
 }
 
-.skydive-float-btn.is-active.is-muted {
-  border-color: rgba(251, 191, 36, 0.75);
-  background: rgba(46, 36, 16, 0.84);
-  color: #fde68a;
+/* Active Ghost Mode: Soft Floating Translucent Violet/Ice Pulse Bars */
+.skydive-float-btn.is-active.mode-ghost {
+  border-color: rgba(167, 139, 250, 0.78);
+  background: rgba(30, 22, 54, 0.82);
+  color: #a78bfa;
   box-shadow:
-    0 0 12px rgba(251, 191, 36, 0.3),
+    0 0 12px rgba(167, 139, 250, 0.36),
+    inset 0 1px 0.5px rgba(221, 214, 254, 0.28);
+  animation: none;
+}
+
+/* Active Muted State: Calm Amber Paused Bars */
+.skydive-float-btn.is-active.is-muted {
+  border-color: rgba(251, 191, 36, 0.78);
+  background: rgba(48, 36, 14, 0.86);
+  color: #fbbf24;
+  box-shadow:
+    0 0 10px rgba(251, 191, 36, 0.3),
     inset 0 1px 0.5px rgba(254, 243, 199, 0.24);
+  animation: none;
 }
 
 .skydive-float-btn.is-active:hover {
-  transform: scale(1.06);
+  transform: scale(1.07);
 }
 
-.skydive-float-dot {
-  position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  border: 1.5px solid rgba(10, 14, 18, 0.92);
-  pointer-events: none;
+.live-orb-svg {
+  display: block;
+  overflow: visible;
 }
 
-.skydive-float-dot.is-live {
-  background: #62f0bf;
-  box-shadow: 0 0 6px rgba(98, 240, 191, 0.85);
+.live-orb-bar {
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
-.skydive-float-dot.is-guide {
-  background: #38bdf8;
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85);
+/* Drive Mode Equalizer Bar Motion */
+.skydive-float-btn.is-active.mode-drive:not(.is-muted) .live-orb-bar {
+  animation: liveWaveBar 1.05s cubic-bezier(0.42, 0, 0.58, 1) infinite;
 }
 
-.skydive-float-dot.is-muted {
-  background: #fbbf24;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.85);
+.skydive-float-btn.is-active.mode-drive:not(.is-muted) .live-orb-bar.bar-1 {
+  animation-delay: 0s;
+}
+
+.skydive-float-btn.is-active.mode-drive:not(.is-muted) .live-orb-bar.bar-2 {
+  animation-delay: 0.16s;
+}
+
+.skydive-float-btn.is-active.mode-drive:not(.is-muted) .live-orb-bar.bar-3 {
+  animation-delay: 0.32s;
+}
+
+.skydive-float-btn.is-active.mode-drive:not(.is-muted) .live-orb-bar.bar-4 {
+  animation-delay: 0.1s;
+}
+
+/* Ghost Mode Soft Floating Translucent Pulse Bars */
+.skydive-float-btn.is-active.mode-ghost:not(.is-muted) .live-orb-bar {
+  animation: ghostWaveBar 2.0s ease-in-out infinite;
+}
+
+.skydive-float-btn.is-active.mode-ghost:not(.is-muted) .live-orb-bar.bar-1 {
+  animation-delay: 0s;
+}
+
+.skydive-float-btn.is-active.mode-ghost:not(.is-muted) .live-orb-bar.bar-2 {
+  animation-delay: 0.28s;
+}
+
+.skydive-float-btn.is-active.mode-ghost:not(.is-muted) .live-orb-bar.bar-3 {
+  animation-delay: 0.56s;
+}
+
+.skydive-float-btn.is-active.mode-ghost:not(.is-muted) .live-orb-bar.bar-4 {
+  animation-delay: 0.2s;
+}
+
+/* Muted State: Strictly Paused Calm Bars */
+.skydive-float-btn.is-active.is-muted .live-orb-bar {
+  animation: none;
+  opacity: 0.85;
+  transform: scaleY(0.72);
+}
+
+/* Guide Mode Concentric Target-Pulse Rings */
+.live-orb-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: guideRipple 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.live-orb-ring.ring-outer {
+  animation-delay: 0.45s;
+}
+
+.live-orb-core {
+  opacity: 0.96;
+}
+
+@keyframes liveWaveBar {
+  0%, 100% {
+    transform: scaleY(0.45);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scaleY(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes ghostWaveBar {
+  0%, 100% {
+    transform: scaleY(0.62) translateY(0.5px);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scaleY(1.04) translateY(-0.5px);
+    opacity: 0.92;
+  }
+}
+
+@keyframes guideRipple {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.95;
+  }
+  65% {
+    transform: scale(1.1);
+    opacity: 0.32;
+  }
+  100% {
+    transform: scale(0.8);
+    opacity: 0.95;
+  }
+}
+
+@keyframes liveHaloPulse {
+  0%, 100% {
+    box-shadow:
+      0 0 10px rgba(52, 211, 153, 0.34),
+      inset 0 1px 0.5px rgba(167, 243, 208, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 0 16px rgba(52, 211, 153, 0.62),
+      0 0 4px rgba(52, 211, 153, 0.45),
+      inset 0 1px 0.5px rgba(167, 243, 208, 0.38);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skydive-float-btn.is-active,
+  .skydive-float-btn.is-active .live-orb-bar,
+  .live-orb-ring {
+    animation: none !important;
+  }
 }

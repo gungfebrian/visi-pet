@@ -4,6 +4,18 @@ All notable releases and engineering updates for **VisiPet** (`gungfebrian/visi-
 
 ---
 
+## `v7.0.0` — 2026-12-22
+### Added
+- **Freefall + DeskDive Production Core (`0 ms` `@MainActor` Stalls & Consumer Zero-Clutter HUD):**
+  - Moved all `AXUIElement` batched scans (`AXUIElementCopyMultipleAttributeValues`), `AXUIElementCopyElementAtPosition` hit-test snapping, `Vision` OCR, and `CGEvent` input timing off `@MainActor` onto background tasks; added non-hijacking `CGEvent.postToPid` Ghost clicks, `NSWindow.sharingType = .none` HUD capture isolation, `1.5s` `SCShareableContent` TTL cache, and `<15 ms` repeat reflex (`"lagi"` / `"again"` / `"sedikit lagi"`).
+  - Replaced all raw emojis in [SkydiveOverlay.swift](./macos/SkydiveOverlay.swift), [PetStage.tsx](./src/pet/PetStage.tsx), and [GlassPanelApp.tsx](./src/pet/GlassPanelApp.tsx) with native macOS SF Symbols (`.variableColor`, `.pulse`, `.bounce`) and dynamic animated open-source Lucide + CSS-motion vector icons ([AnimatedIcons.tsx](./src/pet/AnimatedIcons.tsx)).
+  - **Zero `[1..N]` Screen Boxes by Default:** Screen debug annotations (`developerAnnotations`) and FPS/RAM telemetry (`showDiagnostics`) are now OFF by default and tucked cleanly inside `Studio → Visi → Developer & Diagnostics`. Fullscreen Retina `canvasPanel` (`~30 MB`) is immediately deallocated on session end.
+- **Unified `Cloud LLM` vs `On-Device` Brain & Dedicated Live Co-Pilot TTS:**
+  - Single unified Brain selector in Header & `Studio → Brain` strictly blocks cloud calls in `On-Device` mode and respects the user's chosen Cloud provider (`Antigravity`, `Codex`, `Claude`, `Gemini`) in `Cloud` mode without killing active MLX Turbo workers.
+  - Added dedicated **Live Co-Pilot Voice (TTS)** settings (`Concise` / `Full` / `Silent`, engine override, and WPM slider), fixed multi-line Live reply silence via `summarizeForSpeech`, and fixed TTS-mute (`⌃⌥S`) so muting voice never tears down the continuous Live microphone.
+- **Connectors Hub & `<1 ms` Voice/Text Shortcuts (`Notion`, `Calendar`, `WhatsApp`, `Safari`, & `MCPs`):**
+  - New `Studio → Connectors` hub + Custom `{arg}` Shortcut Builder working identically across typed Chat and hands-free Live Voice (`"catat di Notion: …"`, `"simpan Safari ke Notion"`, `"catat kalender besok jam 9 pagi …"`, `"kirim WA ke …"`, live `agy` MCP discovery & runner).
+
 ## `v6.0.0` — 2026-12-22
 ### Added
 - **Real-Time Hybrid Skydive Engine (`Antigravity Warm Cortex + M5 Spinal Reflexes` — Zero API Key Required):**

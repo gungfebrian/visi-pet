@@ -52,6 +52,13 @@ final class CalendarEngine {
         return store.calendars(for: .event).map { $0.title }
     }
 
+    func writableCalendarNames() -> [String] {
+        guard Self.isAuthorized() else { return [] }
+        return store.calendars(for: .event)
+            .filter { $0.allowsContentModifications }
+            .map { $0.title }
+    }
+
     func listUpcomingEvents(
         daysAhead: Int = 3,
         maxCount: Int = 20,
@@ -174,6 +181,28 @@ final class CalendarEngine {
         }
     }
 
+    private static func normalizeClockHour(_ rawHour: Int, period: String?) -> Int {
+        guard let p = period?.lowercased(), !p.isEmpty else { return rawHour }
+        switch p {
+        case "am", "pagi", "subuh":
+            return rawHour == 12 ? 0 : rawHour
+        case "siang":
+            // "jam 12 siang" -> 12:00, "jam 11 siang" -> 11:00, "jam 1-5 siang" -> 13:00-17:00
+            if rawHour >= 1 && rawHour <= 5 { return rawHour + 12 }
+            return rawHour
+        case "sore", "petang":
+            if rawHour >= 1 && rawHour <= 11 { return rawHour + 12 }
+            return rawHour
+        case "malam":
+            if rawHour >= 1 && rawHour <= 11 { return rawHour + 12 }
+            return rawHour == 12 ? 0 : rawHour
+        case "pm":
+            return rawHour < 12 ? rawHour + 12 : rawHour
+        default:
+            return rawHour
+        }
+    }
+
     static func parseFlexibleDate(_ raw: String, relativeTo base: Date = Date()) -> Date? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
@@ -191,6 +220,7 @@ final class CalendarEngine {
             "yyyy-MM-dd'T'HH:mm",
             "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd HH:mm",
+            "yyyy-MM-dd HH.mm",
             "yyyy/MM/dd HH:mm",
             "dd-MM-yyyy HH:mm",
             "yyyy-MM-dd"
@@ -205,55 +235,249 @@ final class CalendarEngine {
 
         let low = s.lowercased()
         let cal = Calendar.current
+        let fullNSRange = NSRange(low.startIndex..., in: low)
 
-        // 3. Relative offset: "in 30m", "in 2h", "30 menit lagi"
-        if let mRange = low.range(of: #"(\d+)\s*(?:m|min|mins|minute|minutes|menit)"#, options: .regularExpression) {
-            let numStr = low[mRange].components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-            if let mins = Int(numStr) {
-                return base.addingTimeInterval(Double(mins * 60))
+        // 3. Relative offset: "1 jam 30 menit lagi", "2 jam lagi", "30 menit lagi", "in 30m", "in 2h"
+        if low.contains("in ") || low.contains("lagi") || low.contains("dalam ") {
+            if let hmRx = try? NSRegularExpression(pattern: #"(\d+)\s*(?:h|hr|hrs|hour|hours|jam)\s+(\d+)\s*(?:m|min|mins|minute|minutes|menit|mnt)\b"#),
+               let m = hmRx.firstMatch(in: low, range: fullNSRange),
+               let rH = Range(m.range(at: 1), in: low),
+               let rM = Range(m.range(at: 2), in: low),
+               let hrs = Int(low[rH]), let mins = Int(low[rM]) {
+                return base.addingTimeInterval(Double(hrs * 3600 + mins * 60))
             }
-        }
-        if let hRange = low.range(of: #"(\d+)\s*(?:h|hr|hrs|hour|hours|jam)"#, options: .regularExpression),
-           low.contains("in ") || low.contains("lagi") {
-            let numStr = low[hRange].components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-            if let hrs = Int(numStr) {
+            if let hRx = try? NSRegularExpression(pattern: #"(\d+)\s*(?:h|hr|hrs|hour|hours|jam)\b"#),
+               let m = hRx.firstMatch(in: low, range: fullNSRange),
+               let rH = Range(m.range(at: 1), in: low),
+               let hrs = Int(low[rH]) {
                 return base.addingTimeInterval(Double(hrs * 3600))
             }
         }
+        if let mRx = try? NSRegularExpression(pattern: #"(\d+)\s*(?:m|min|mins|minute|minutes|menit|mnt)\b"#),
+           let m = mRx.firstMatch(in: low, range: fullNSRange),
+           let rM = Range(m.range(at: 1), in: low),
+           let mins = Int(low[rM]) {
+            return base.addingTimeInterval(Double(mins * 60))
+        }
 
-        // 4. "today 14:30", "tomorrow 9am", "besok 19:00", "15:00"
+        // 4. Day offset (Indonesian & English): "hari ini", "besok", "lusa", "minggu depan"
         var dayOffset = 0
-        if low.contains("tomorrow") || low.contains("besok") { dayOffset = 1 }
-        else if low.contains("lusa") { dayOffset = 2 }
+        var explicitDay = false
+        if low.contains("minggu depan") || low.contains("next week") {
+            dayOffset = 7
+            explicitDay = true
+        } else if low.contains("lusa") || low.contains("day after tomorrow") {
+            dayOffset = 2
+            explicitDay = true
+        } else if low.contains("tomorrow") || low.contains("besok") {
+            dayOffset = 1
+            explicitDay = true
+        } else if low.contains("hari ini") || low.contains("today") {
+            dayOffset = 0
+            explicitDay = true
+        }
 
-        if let tRange = low.range(of: #"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"#, options: .regularExpression) {
-            let token = String(low[tRange]).trimmingCharacters(in: .whitespaces)
-            let isPM = token.contains("pm")
-            let isAM = token.contains("am")
-            let clean = token.replacingOccurrences(of: "am", with: "").replacingOccurrences(of: "pm", with: "").trimmingCharacters(in: .whitespaces)
-            let parts = clean.split(separator: ":").map(String.init)
-            if var hour = Int(parts[0]) {
-                let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
-                if isPM && hour < 12 { hour += 12 }
-                if isAM && hour == 12 { hour = 0 }
-                if hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 {
-                    var targetDay = cal.date(byAdding: .day, value: dayOffset, to: base) ?? base
-                    var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
-                    comps.hour = hour
-                    comps.minute = minute
-                    comps.second = 0
-                    if var candidate = cal.date(from: comps) {
-                        if dayOffset == 0 && candidate < base.addingTimeInterval(-300) {
-                            // If user just said "09:00" and it's already past 09:00 today, assume tomorrow
-                            targetDay = cal.date(byAdding: .day, value: 1, to: candidate) ?? candidate
-                            candidate = targetDay
-                        }
-                        return candidate
+        // 5. Clock time: "jam 9", "jam 9.30", "pukul 14.30", "pukul 14:00", "jam 9 pagi", "jam 2 siang",
+        //    "jam 4 sore", "jam 8 malam", "9am", "15:00"
+        let clockPattern = #"(?:\b(?:jam|pukul|at)\s+)?\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|pagi|siang|sore|petang|malam|subuh)?\b"#
+        if let rx = try? NSRegularExpression(pattern: clockPattern),
+           let m = rx.firstMatch(in: low, range: fullNSRange),
+           let rH = Range(m.range(at: 1), in: low),
+           let rawHour = Int(low[rH]) {
+            let minute: Int
+            if m.range(at: 2).location != NSNotFound, let rMin = Range(m.range(at: 2), in: low) {
+                minute = Int(low[rMin]) ?? 0
+            } else {
+                minute = 0
+            }
+            let period: String?
+            if m.range(at: 3).location != NSNotFound, let rPer = Range(m.range(at: 3), in: low) {
+                period = String(low[rPer])
+            } else {
+                period = nil
+            }
+            let hour = normalizeClockHour(rawHour, period: period)
+            if (0...23).contains(hour) && (0...59).contains(minute) {
+                var targetDay = cal.date(byAdding: .day, value: dayOffset, to: base) ?? base
+                var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
+                comps.hour = hour
+                comps.minute = minute
+                comps.second = 0
+                if var candidate = cal.date(from: comps) {
+                    if !explicitDay && dayOffset == 0 && candidate < base.addingTimeInterval(-300) {
+                        // If user just said "09:00" and it's already past 09:00 today, assume tomorrow
+                        targetDay = cal.date(byAdding: .day, value: 1, to: candidate) ?? candidate
+                        candidate = targetDay
                     }
+                    return candidate
                 }
             }
         }
+
+        // 6. Bare day keyword without explicit time ("besok", "lusa", "minggu depan") -> default 09:00
+        if explicitDay {
+            let targetDay = cal.date(byAdding: .day, value: dayOffset, to: base) ?? base
+            var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
+            comps.hour = 9
+            comps.minute = 0
+            comps.second = 0
+            return cal.date(from: comps)
+        }
         return nil
+    }
+
+    /// Parses natural Indonesian + English calendar event phrases into (title, startSpec, durationMin).
+    /// Example: "besok jam 9 pagi meeting dosen TA" -> ("Meeting dosen TA", "tomorrow 09:00", 60)
+    static func parseNaturalEventPhrase(_ raw: String) -> (title: String, startSpec: String, durationMin: Int)? {
+        var working = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working.isEmpty else { return nil }
+
+        var durationMin = 60
+
+        // 1. Optional explicit duration: "selama 90 menit", "durasi 2 jam", "for 45 minutes"
+        let durPattern = #"(?i)\b(?:selama|durasi|for)\s+(\d+)\s*(jam|hr|hrs|hour|hours|menit|mnt|min|mins|minute|minutes)\b"#
+        if let rx = try? NSRegularExpression(pattern: durPattern),
+           let m = rx.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+           let rFull = Range(m.range(at: 0), in: working),
+           let rNum = Range(m.range(at: 1), in: working),
+           let rUnit = Range(m.range(at: 2), in: working),
+           let val = Int(working[rNum]) {
+            let unit = working[rUnit].lowercased()
+            let mins = (unit.hasPrefix("j") || unit.hasPrefix("h")) ? val * 60 : val
+            durationMin = max(10, min(720, mins))
+            working.removeSubrange(rFull)
+        }
+
+        var startSpec: String? = nil
+
+        // 2. Relative offset start: "30 menit lagi", "2 jam lagi", "in 30 minutes", "in 2 hours"
+        let relPatterns: [(pattern: String, isHours: Bool)] = [
+            (#"(?i)\b(?:dalam\s+|in\s+)?(\d+)\s*(?:jam|hr|hrs|hour|hours)\s+lagi\b"#, true),
+            (#"(?i)\bin\s+(\d+)\s*(?:h|hr|hrs|hour|hours)\b"#, true),
+            (#"(?i)\b(?:dalam\s+|in\s+)?(\d+)\s*(?:menit|mnt|min|mins|minute|minutes)\s+lagi\b"#, false),
+            (#"(?i)\bin\s+(\d+)\s*(?:m|min|mins|minute|minutes)\b"#, false)
+        ]
+        for item in relPatterns {
+            if let rx = try? NSRegularExpression(pattern: item.pattern),
+               let m = rx.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+               let rFull = Range(m.range(at: 0), in: working),
+               let rNum = Range(m.range(at: 1), in: working),
+               let val = Int(working[rNum]), val > 0 {
+                startSpec = item.isHours ? "\(val) jam lagi" : "\(val) menit lagi"
+                working.removeSubrange(rFull)
+                break
+            }
+        }
+
+        // 3. Explicit YYYY-MM-DD (optional HH:mm)
+        if startSpec == nil {
+            let isoDatePattern = #"\b(\d{4}[-/]\d{2}[-/]\d{2})(?:[ T](\d{1,2})[:.](\d{2}))?\b"#
+            if let rx = try? NSRegularExpression(pattern: isoDatePattern),
+               let m = rx.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+               let rFull = Range(m.range(at: 0), in: working),
+               let rDate = Range(m.range(at: 1), in: working) {
+                let datePart = String(working[rDate]).replacingOccurrences(of: "/", with: "-")
+                if m.range(at: 2).location != NSNotFound,
+                   let rH = Range(m.range(at: 2), in: working),
+                   let rMin = Range(m.range(at: 3), in: working),
+                   let h = Int(working[rH]), let min = Int(working[rMin]),
+                   (0...23).contains(h), (0...59).contains(min) {
+                    startSpec = String(format: "%@ %02d:%02d", datePart, h, min)
+                } else {
+                    startSpec = "\(datePart) 09:00"
+                }
+                working.removeSubrange(rFull)
+            }
+        }
+
+        // 4. Natural day keyword + clock time
+        if startSpec == nil {
+            var dayToken: String? = nil
+            let dayPatterns: [(pattern: String, canonical: String)] = [
+                (#"(?i)\b(?:minggu\s+depan|next\s+week)\b"#, "minggu depan"),
+                (#"(?i)\b(?:day\s+after\s+tomorrow|lusa)\b"#, "lusa"),
+                (#"(?i)\b(?:tomorrow|besok)\b"#, "tomorrow"),
+                (#"(?i)\b(?:hari\s+ini|today)\b"#, "today")
+            ]
+            for dp in dayPatterns {
+                if let rx = try? NSRegularExpression(pattern: dp.pattern),
+                   let m = rx.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+                   let rFull = Range(m.range(at: 0), in: working) {
+                    dayToken = dp.canonical
+                    working.removeSubrange(rFull)
+                    break
+                }
+            }
+
+            var timeToken: String? = nil
+            // Match explicit clock expressions:
+            //  A) "jam 9", "jam 9.30", "pukul 14:00", "jam 9 pagi", "at 4pm"
+            //  B) "14:30", "09.30 pagi"
+            //  C) "9 pagi", "2 siang", "4 sore", "8 malam", "9am", "2pm"
+            let timePatterns = [
+                #"(?i)\b(?:pada\s+)?(?:jam|pukul|at)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm|pagi|siang|sore|petang|malam|subuh))?\b"#,
+                #"(?i)\b(\d{1,2})[:.](\d{2})(?:\s*(am|pm|pagi|siang|sore|petang|malam|subuh))?\b"#,
+                #"(?i)\b(\d{1,2})\s*(am|pm|pagi|siang|sore|petang|malam|subuh)\b"#
+            ]
+            for (idx, pat) in timePatterns.enumerated() {
+                if let rx = try? NSRegularExpression(pattern: pat),
+                   let m = rx.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+                   let rFull = Range(m.range(at: 0), in: working),
+                   let rH = Range(m.range(at: 1), in: working),
+                   let rawHour = Int(working[rH]) {
+                    var minute = 0
+                    var period: String? = nil
+                    if idx == 2 {
+                        if let rP = Range(m.range(at: 2), in: working) {
+                            period = String(working[rP])
+                        }
+                    } else {
+                        if m.range(at: 2).location != NSNotFound, let rMin = Range(m.range(at: 2), in: working) {
+                            minute = Int(working[rMin]) ?? 0
+                        }
+                        if m.range(at: 3).location != NSNotFound, let rP = Range(m.range(at: 3), in: working) {
+                            period = String(working[rP])
+                        }
+                    }
+                    let hour = normalizeClockHour(rawHour, period: period)
+                    if (0...23).contains(hour) && (0...59).contains(minute) {
+                        timeToken = String(format: "%02d:%02d", hour, minute)
+                        working.removeSubrange(rFull)
+                        break
+                    }
+                }
+            }
+
+            if let d = dayToken, let t = timeToken {
+                startSpec = "\(d) \(t)"
+            } else if let t = timeToken {
+                startSpec = t
+            } else if let d = dayToken {
+                startSpec = "\(d) 09:00"
+            }
+        }
+
+        guard let finalStartSpec = startSpec else { return nil }
+
+        // 5. Clean leftover title cleanly while preserving interior capitalization (e.g. "TA", "UI")
+        var title = working
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:-;")))
+        title = title.replacingOccurrences(
+            of: #"^(?:untuk|buat|soal|tentang|pada|di|ke)\s+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        title = title.replacingOccurrences(
+            of: #"\s+(?:pada|di|untuk|buat)$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        title = title.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:-;")))
+
+        guard !title.isEmpty else { return nil }
+        let formattedTitle = String(title.prefix(1)).uppercased() + title.dropFirst()
+        return (title: formattedTitle, startSpec: finalStartSpec, durationMin: durationMin)
     }
 
     private func pickWritableCalendar(preferredName: String?) -> EKCalendar? {
