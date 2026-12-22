@@ -447,33 +447,77 @@ enum CliBridge {
 
     // MARK: - Owner-Gated Antigravity MCP Delegation & MCP Discovery
     static func listAntigravityMcps() -> [[String: String]] {
-        guard let bin = findBinary("agy") else { return [] }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["mcp", "list"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do { try proc.run() } catch { return [] }
-        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: killer)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        killer.cancel()
-
-        let text = String(data: data, encoding: .utf8) ?? ""
         var list: [[String: String]] = []
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty || line.hasPrefix("NAME") { continue }
-            let cols = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
-            guard cols.count >= 3 else { continue }
-            list.append([
-                "name": String(cols[0]),
-                "type": String(cols[1]),
-                "status": String(cols[2])
-            ])
+        var seen = Set<String>()
+
+        if let bin = findBinary("agy") {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["mcp", "list"]
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? "")
+            env["NO_COLOR"] = "1"
+            env["VISIPET_INTERNAL_AGY"] = "1"
+            proc.environment = env
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            proc.standardInput = FileHandle.nullDevice
+            if (try? proc.run()) != nil {
+                let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: killer)
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                killer.cancel()
+
+                let rawText = String(data: data, encoding: .utf8) ?? ""
+                // Strip any residual ANSI escape sequences
+                let text = rawText.replacingOccurrences(
+                    of: #"\u{001B}\[[0-9;]*[A-Za-z]"#,
+                    with: "",
+                    options: .regularExpression
+                )
+                for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+                    let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if line.isEmpty || line.hasPrefix("NAME") || line.hasPrefix("---") { continue }
+                    let cols = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+                    guard cols.count >= 3 else { continue }
+                    let name = String(cols[0])
+                    let key = name.lowercased()
+                    guard !seen.contains(key) else { continue }
+                    seen.insert(key)
+                    list.append([
+                        "name": name,
+                        "type": String(cols[1]),
+                        "status": String(cols[2]),
+                        "source": "agy"
+                    ])
+                }
+            }
         }
+
+        // Enrich/merge with installed plugin metadata from ~/.gemini/config/plugins/ (folder names ONLY — never read secret tokens!)
+        let pluginsDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".gemini/config/plugins", isDirectory: true)
+        let fm = FileManager.default
+        if let entries = try? fm.contentsOfDirectory(atPath: pluginsDir.path) {
+            for entry in entries.sorted() {
+                guard !entry.hasPrefix(".") else { continue }
+                var isDir: ObjCBool = false
+                let fullPath = pluginsDir.appendingPathComponent(entry).path
+                guard fm.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue else { continue }
+                let key = entry.lowercased()
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                list.append([
+                    "name": entry,
+                    "type": "plugin",
+                    "status": "installed",
+                    "source": "gemini-plugin"
+                ])
+            }
+        }
+
         return list
     }
 

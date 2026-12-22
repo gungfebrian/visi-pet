@@ -113,9 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var autoSpeak: Bool = true
         var agentVoiceCues: Bool = false
         var volume: Float = 1.4
+        var liveTtsStyle: String = "concise"
+        var liveTtsEngine: String = "match"
+        var liveTtsRateWpm: Int = 195
     }
 
     private var voicePrefs = SyncedVoicePrefs()
+    private var syncedShortcuts: [[String: Any]] = []
     private let voiceEngine = AudioVoiceEngine()
     private let behaviorEngine = WindowBehaviorEngine()
     private let studyEngine = StudyEngine()
@@ -142,6 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         pilot.activeProviderConfig = { [weak self] in
             guard let self else { return ("antigravity-cli", CliBridge.defaultAntigravityModel, "") }
             return (self.activeProvider, self.activeModel, self.activeApiKey)
+        }
+        pilot.customShortcutHandler = { [weak self] text in
+            self?.matchSyncedShortcut(text)
+        }
+        pilot.fastRouter = { text in
+            VoiceCommandRouter.tryHandle(text)?.agentAction
         }
         pilot.policy = { [weak self] in self?.agentEngine.policy ?? AgentPolicy(masterEnabled: false) }
         pilot.target = {
@@ -236,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
-        voiceEngine.powerDownForVoiceOff()
+        voiceEngine.powerDownForVoiceOff(keepSkydiveMic: false)
         CliBridge.resetAntigravityWorker(rewarm: false)
         CliBridge.stopMlxServer { _ in }
         SystemMetricsBridge.cleanupStaleTempFiles()
@@ -588,7 +598,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         voiceEngine.stopSpeaking()
         setVoiceCancelHotkeyActive(true)
-        voiceEngine.startListening(locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine, localOnly: localMode)
+        let sttEng = resolvedPushToTalkSttEngine(voicePrefs.sttEngine)
+        voiceEngine.startListening(locale: voicePrefs.sttLocale, sttEngine: sttEng, localOnly: localMode || pilot.brainMode == "on-device")
+    }
+
+    private func resolvedPushToTalkSttEngine(_ raw: String) -> String {
+        if raw == "auto" {
+            return AudioVoiceEngine.localVoiceAvailability()["qwen3Asr"] == true ? "qwen3-asr" : "apple"
+        }
+        return raw
+    }
+
+    private func matchSyncedShortcut(_ rawText: String) -> AgentActionRequest? {
+        let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let low = clean.lowercased()
+        for item in syncedShortcuts {
+            guard (item["enabled"] as? Bool) != false,
+                  let trigger = (item["trigger"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trigger.isEmpty,
+                  let target = item["target"] as? String else { continue }
+            let trigLow = trigger.lowercased()
+            var arg = ""
+            if low == trigLow {
+                arg = ""
+            } else if low.hasPrefix(trigLow) {
+                let rest = String(clean.dropFirst(trigger.count))
+                guard let first = rest.first, first.isWhitespace || first == ":" || first == "," || first == "-" else {
+                    continue
+                }
+                arg = rest.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":,-")))
+            } else {
+                continue
+            }
+            let tpl = ((item["template"] as? String) ?? "{arg}").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rendered = tpl.isEmpty ? arg : tpl.replacingOccurrences(of: "{arg}", with: arg).trimmingCharacters(in: .whitespacesAndNewlines)
+            let payload = rendered.isEmpty ? arg : rendered
+            switch target {
+            case "notion_write":
+                guard !payload.isEmpty else { return nil }
+                return AgentActionRequest(type: "notion_write", args: ["content": payload], reason: "Custom Shortcut")
+            case "calendar_create":
+                guard !payload.isEmpty else { return nil }
+                if let parsed = CalendarEngine.parseNaturalEventPhrase(payload) {
+                    return AgentActionRequest(type: "calendar_create", args: ["title": parsed.title, "start": parsed.startSpec, "duration_min": "\(parsed.durationMin)"], reason: "Custom Shortcut")
+                }
+                return AgentActionRequest(type: "calendar_create", args: ["title": payload, "start": "in 30m"], reason: "Custom Shortcut")
+            case "whatsapp_send":
+                if let sep = payload.firstIndex(of: ":") {
+                    let contact = String(payload[..<sep]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let msg = String(payload[payload.index(after: sep)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return AgentActionRequest(type: "whatsapp_send", args: ["contact": contact, "message": msg], reason: "Custom Shortcut")
+                }
+                return AgentActionRequest(type: "whatsapp_open", args: ["contact": payload], reason: "Custom Shortcut")
+            case "safari_open":
+                return AgentActionRequest(type: "browser_control", args: ["browser": "Safari", "action": "open", "query": payload], reason: "Custom Shortcut")
+            case "safari_clip_notion":
+                return AgentActionRequest(type: "browser_control", args: ["browser": "Safari", "action": "clip_to_notion"], reason: "Custom Shortcut")
+            case "antigravity_mcp":
+                guard !payload.isEmpty else { return nil }
+                return AgentActionRequest(type: "antigravity_mcp", args: ["task": payload], reason: "Custom Shortcut")
+            case "open_url":
+                guard !payload.isEmpty else { return nil }
+                return AgentActionRequest(type: "open_url", args: ["url": payload], reason: "Custom Shortcut")
+            default:
+                continue
+            }
+        }
+        return nil
     }
 
     private func toggleVoiceMuteFromAnywhere() {
@@ -611,13 +688,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         muted nextMuted: Bool? = nil,
         tier nextTier: PilotTier? = nil,
         hud nextHud: Bool? = nil,
+        brainMode nextBrain: String? = nil,
+        language nextLang: String? = nil,
+        devAnnotations nextDev: Bool? = nil,
         showToast: Bool = true
     ) {
-        if let nextTier {
-            pilot.configure(tier: nextTier, localEnabled: localMode || active, hud: nextHud)
-        } else if let nextHud {
-            pilot.configure(tier: pilot.tier, localEnabled: localMode || active, hud: nextHud)
-        }
+        let langCode = (nextLang ?? voicePrefs.language).lowercased().hasPrefix("en") ? "en" : "id"
+        SkydiveOverlay.shared.languageCode = langCode
+        pilot.configure(
+            tier: nextTier ?? pilot.tier,
+            localEnabled: localMode || active,
+            hud: nextHud,
+            brainMode: nextBrain,
+            language: langCode,
+            developerAnnotations: nextDev
+        )
         let resolvedMode = nextMode ?? pilot.mode
         let resolvedMuted = active ? (nextMuted ?? pilot.micMuted) : false
         if active && voiceEngine.isListeningActive && !voiceEngine.isSkydiveContinuous {
@@ -625,14 +710,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             voiceEngine.cancelListening()
         }
         pilot.setSkydiveSession(active: active, mode: resolvedMode, muted: resolvedMuted)
+        let sttEng = voicePrefs.sttEngine == "auto" ? "apple" : voicePrefs.sttEngine
         if active {
-            voiceEngine.setSkydiveContinuous(true, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
+            voiceEngine.setSkydiveContinuous(true, locale: voicePrefs.sttLocale, sttEngine: sttEng)
             voiceEngine.setSkydiveMicMuted(resolvedMuted)
         } else {
-            voiceEngine.setSkydiveContinuous(false, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
+            voiceEngine.setSkydiveContinuous(false, locale: voicePrefs.sttLocale, sttEngine: sttEng)
         }
         skydiveMenuItem?.state = active ? .on : .off
-        skydiveMenuItem?.title = active ? "Stop Skydive Live (⌃⌥D)" : "Skydive Live Hands-Free (⌃⌥D)"
+        skydiveMenuItem?.title = active ? "Stop Live Co-Pilot (⌃⌥D)" : "Live Co-Pilot Hands-Free (⌃⌥D)"
         var petPayload: [String: Any] = [
             "skydive": [
                 "active": active,
@@ -641,8 +727,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             ]
         ]
         if showToast {
-            petPayload["pill"] = active ? "🪂 Skydive · \(pilot.mode.displayName)" : "Skydive Off"
-            petPayload["pillDuration"] = 1500
+            petPayload["pill"] = active ? "Live · \(pilot.mode.displayName)" : "Live Off"
+            petPayload["pillDuration"] = 1400
         }
         sendPetCommand(petPayload)
         sendGlassEvent([
@@ -717,9 +803,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         petPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         petPanel.ignoresMouseEvents = false
 
+        let devTools = ProcessInfo.processInfo.environment["VISIPET_DEVTOOLS"] == "1"
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "visiHost")
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.preferences.setValue(devTools, forKey: "developerExtrasEnabled")
 
         petWebView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: config)
         petWebView.autoresizingMask = [.width, .height]
@@ -746,9 +833,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         glassPanel.hidesOnDeactivate = false
         glassPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
+        let devTools = ProcessInfo.processInfo.environment["VISIPET_DEVTOOLS"] == "1"
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "visiHost")
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.preferences.setValue(devTools, forKey: "developerExtrasEnabled")
 
         glassWebView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: config)
         glassWebView.autoresizingMask = [.width, .height]
@@ -863,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let tab = tab {
                 sendGlassEvent(["type": "setTab", "tab": tab])
             }
-            if !localMode && activeProvider == "antigravity-cli" && !CliBridge.isAntigravityWarm() {
+            if !localMode && pilot.brainMode == "cloud" && activeProvider == "antigravity-cli" && !CliBridge.isAntigravityWarm() {
                 CliBridge.warmAntigravity(model: activeModel)
             }
             sendGlassEvent(["type": "studyState", "snapshot": studyEngine.snapshotDict()])
@@ -911,22 +999,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if self.voiceEngine.isSkydiveContinuous && (payload["isFinal"] as? Bool) == true {
                 return
             }
-            var ev = payload
-            ev["type"] = "stt"
-            self.sendGlassEvent(ev)
+            let isImportantStt = (payload["isFinal"] as? Bool) == true ||
+                (payload["cancelled"] as? Bool) == true ||
+                payload["error"] != nil ||
+                payload["text"] != nil
+            if self.isGlassOpen || isImportantStt {
+                var ev = payload
+                ev["type"] = "stt"
+                self.sendGlassEvent(ev)
+            }
         }
         voiceEngine.onSkydivePartial = { [weak self] partial in
             guard let self = self, self.pilot.skydiveActive else { return }
             let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            SkydiveOverlay.shared.updateLiveCaption("🎙 \(trimmed)", isActing: false)
-            self.sendGlassEvent(["type": "skydivePartial", "text": "🎙 \(trimmed)"])
+            SkydiveOverlay.shared.updateLiveCaption(trimmed, isActing: false)
+            if self.isGlassOpen {
+                self.sendGlassEvent(["type": "skydivePartial", "text": trimmed])
+            }
             self.pilot.speculativePreFocus(trimmed)
         }
         voiceEngine.onSkydiveBargeIn = { [weak self] in
             guard let self = self, self.pilot.skydiveActive else { return }
-            SkydiveOverlay.shared.updateLiveCaption("🎙 Mendengarkan instruksi baru…", isActing: false)
-            self.sendGlassEvent(["type": "skydivePartial", "text": "🎙 Mendengarkan instruksi baru…"])
+            let msg = self.voicePrefs.language.lowercased().hasPrefix("en") ? "Listening…" : "Mendengarkan…"
+            SkydiveOverlay.shared.updateLiveCaption(msg, isActing: false)
+            if self.isGlassOpen {
+                self.sendGlassEvent(["type": "skydivePartial", "text": msg])
+            }
         }
         voiceEngine.onSkydiveAutoSleep = { [weak self] in
             guard let self = self else { return }
@@ -937,8 +1036,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return }
             self.pilot.resetSpeculativeState()
-            SkydiveOverlay.shared.updateLiveCaption("⚡ \(clean)", isActing: true)
-            self.sendGlassEvent(["type": "skydivePartial", "text": "⚡ \(clean)"])
+            SkydiveOverlay.shared.updateLiveCaption(clean, isActing: true)
+            if self.isGlassOpen {
+                self.sendGlassEvent(["type": "skydivePartial", "text": clean])
+            }
             self.sendPetCommand(["activity": "working", "thinkingBar": String(clean.prefix(28))])
             self.pilot.steer(clean) { [weak self] reply, ok in
                 guard let self = self else { return }
@@ -953,17 +1054,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     "userText": clean,
                     "replyText": reply,
                     "mode": self.pilot.mode.rawValue,
-                    "localOnly": self.localMode,
+                    "localOnly": self.localMode || self.pilot.brainMode == "on-device",
                     "ephemeral": self.pilot.usedWindow
                 ])
-                self.sendGlassEvent(["type": "skydivePartial", "text": ""])
+                if self.isGlassOpen {
+                    self.sendGlassEvent(["type": "skydivePartial", "text": ""])
+                }
                 if self.pilot.skydiveActive {
-                    let idleCap = self.pilot.micMuted ? "🔇 Mic dijeda" : "🎙 Mendengarkan perintah…"
+                    let isEn = self.voicePrefs.language.lowercased().hasPrefix("en")
+                    let idleCap = self.pilot.micMuted
+                        ? (isEn ? "Mic paused" : "Mic dijeda")
+                        : (isEn ? "Listening…" : "Mendengarkan…")
                     SkydiveOverlay.shared.updateLiveCaption(idleCap, isActing: false)
                 }
-                if self.voicePrefs.autoSpeak && !reply.isEmpty && reply.count <= 170 && !reply.contains("\n") {
-                    self.speakAnnouncement(reply)
-                }
+                self.speakLiveReply(reply)
             }
         }
     }
@@ -989,11 +1093,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
         behaviorEngine.onAppContext = { [weak self] bundleId, appName, category in
+            guard let self = self else { return }
             let payload: [String: Any] = ["bundleId": bundleId, "appName": appName, "category": category]
-            self?.sendPetAppContext(payload)
-            var ev = payload
-            ev["type"] = "appContext"
-            self?.sendGlassEvent(ev)
+            self.sendPetAppContext(payload)
+            if self.isGlassOpen {
+                var ev = payload
+                ev["type"] = "appContext"
+                self.sendGlassEvent(ev)
+            }
         }
         behaviorEngine.onPageTarget = { [weak self] x, y in
             self?.sendPetCommand(["pageTarget": ["x": x, "y": y]])
@@ -1170,6 +1277,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         speakWithCurrentPrefs(text)
     }
 
+    private func speakLiveReply(_ rawReply: String) {
+        guard voicePrefs.autoSpeak, voicePrefs.liveTtsStyle != "silent" else { return }
+        let formatted: String
+        if voicePrefs.liveTtsStyle == "concise" {
+            formatted = LocalPilot.summarizeForSpeech(rawReply, maxChars: 170)
+        } else {
+            formatted = String(
+                rawReply
+                    .replacingOccurrences(of: "\n", with: ". ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(380)
+            )
+        }
+        guard !formatted.isEmpty else { return }
+        let local = AudioVoiceEngine.localVoiceAvailability()
+        let chosenEngine = voicePrefs.liveTtsEngine == "match" ? voicePrefs.engine : voicePrefs.liveTtsEngine
+        if (chosenEngine == "piper" && local["piper"] == true && voicePrefs.language.lowercased().hasPrefix("id")) ||
+           ((chosenEngine == "pocket" || chosenEngine == "turbo") && local[chosenEngine] == true && !voicePrefs.language.lowercased().hasPrefix("id")) ||
+           (chosenEngine == "omnivoice" && local["omnivoice"] == true) {
+            voiceEngine.speakLocalNeural(
+                engineName: chosenEngine,
+                text: formatted,
+                language: voicePrefs.language,
+                instruct: voicePrefs.omniInstruct,
+                fx: voicePrefs.fx,
+                refAudio: voicePrefs.refAudio,
+                refText: voicePrefs.refText,
+                refLang: voicePrefs.refLang,
+                volume: voicePrefs.volume
+            )
+        } else if chosenEngine == "openai" && !voicePrefs.openaiKey.isEmpty {
+            voiceEngine.speakOpenAI(
+                text: formatted,
+                apiKey: voicePrefs.openaiKey,
+                voice: voicePrefs.openaiVoice,
+                model: voicePrefs.openaiModel,
+                fx: voicePrefs.fx,
+                volume: voicePrefs.volume
+            )
+        } else {
+            voiceEngine.speakApple(
+                text: formatted,
+                voiceName: voicePrefs.appleVoice,
+                rateWpm: voicePrefs.liveTtsRateWpm,
+                fx: voicePrefs.fx,
+                volume: voicePrefs.volume,
+                language: voicePrefs.language
+            )
+        }
+    }
+
     private func formatAgentCue(kind: String) -> String {
         let isEn = voicePrefs.language.lowercased().hasPrefix("en") || voicePrefs.personaId.lowercased().hasPrefix("rocky")
         let p = voicePrefs.personaId.lowercased()
@@ -1285,7 +1443,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             DispatchQueue.main.async {
                 self.syncPetFrameForBottomHud(studyActive: isTimerActive)
             }
-            self.sendGlassEvent(["type": "studyState", "snapshot": snap])
+            if self.isGlassOpen {
+                self.sendGlassEvent(["type": "studyState", "snapshot": snap])
+            }
             self.sendPetCommand(["studyBar": self.studyBarPayload(from: snap)])
             self.updateStudyMenuBar(from: snap)
         }
@@ -1497,14 +1657,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let enabled = body["enabled"] as? Bool == true
             let nextTier = PilotTier(rawOrDefault: body["tier"] as? String)
             let hud = body["hud"] as? Bool
+            let brain = (body["brainMode"] as? String) ?? (enabled ? "on-device" : "cloud")
+            let lang = ((body["language"] as? String) ?? voicePrefs.language).lowercased().hasPrefix("en") ? "en" : "id"
+            let devAnn = body["developerAnnotations"] as? Bool
             if enabled != localMode {
-                pilot.cancel()
-                voiceEngine.cancelListening()
+                if !voiceEngine.isSkydiveContinuous {
+                    voiceEngine.cancelListening()
+                }
                 localMode = enabled
             }
-            pilot.configure(tier: nextTier, localEnabled: localMode, hud: hud)
-            // When downgrading to Eco while in Local mode, release idle MLX server if requested
-            if localMode && nextTier == .eco && body["releaseMlx"] as? Bool == true {
+            SkydiveOverlay.shared.languageCode = lang
+            pilot.configure(
+                tier: nextTier,
+                localEnabled: localMode || pilot.skydiveActive,
+                hud: hud,
+                brainMode: brain,
+                language: lang,
+                developerAnnotations: devAnn
+            )
+            if nextTier == .eco && body["releaseMlx"] as? Bool == true {
                 CliBridge.stopMlxServer { _ in }
             }
         case "toggleSkydive":
@@ -1514,7 +1685,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let nextMode = (body["mode"] as? String).map(SkydiveMode.init(rawOrDefault:))
             let nextTier = (body["tier"] as? String).map(PilotTier.init(rawOrDefault:))
             let nextHud = body["hud"] as? Bool
-            applySkydiveSession(active: active, mode: nextMode, muted: active ? false : false, tier: nextTier, hud: nextHud, showToast: true)
+            let nextBrain = body["brainMode"] as? String
+            let nextLang = body["language"] as? String
+            let nextDev = body["developerAnnotations"] as? Bool
+            applySkydiveSession(
+                active: active,
+                mode: nextMode,
+                muted: false,
+                tier: nextTier,
+                hud: nextHud,
+                brainMode: nextBrain,
+                language: nextLang,
+                devAnnotations: nextDev,
+                showToast: true
+            )
+        case "syncShortcuts":
+            syncedShortcuts = (body["shortcuts"] as? [[String: Any]]) ?? []
+        case "refreshConnectors":
+            let id = (body["id"] as? String) ?? ""
+            let policySnap = agentEngine.policy
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let snap = AgentControlEngine.connectorStatusSnapshot(policy: policySnap)
+                let mcps = (snap["mcps"] as? [[String: Any]]) ?? []
+                let cal = (snap["calendar"] as? [String: Any])?["calendars"] as? [String] ?? []
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": true,
+                    "connectors": snap,
+                    "antigravityMcps": mcps,
+                    "mcps": mcps,
+                    "calendars": cal
+                ])
+            }
         case "setSkydiveMode":
             let nextMode = SkydiveMode(rawOrDefault: body["mode"] as? String)
             pilot.setMode(nextMode)
@@ -1982,23 +2183,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 voicePrefs.volume = clamped
                 voiceEngine.volumeBoost = clamped
             }
-            // Zero-Waste Voice & STT RAM Policy:
-            //   - Never keep Python MLX worker alive when neither local TTS nor local STT needs it!
-            //   - Switching STT back to Apple immediately unloads Qwen3-ASR / Whisper from MLX GPU RAM!
+            if let lts = body["liveTtsStyle"] as? String, !lts.isEmpty {
+                voicePrefs.liveTtsStyle = lts
+            }
+            if let lte = body["liveTtsEngine"] as? String, !lte.isEmpty {
+                voicePrefs.liveTtsEngine = lte
+            }
+            if let ltr = intVal(body["liveTtsRateWpm"]) {
+                voicePrefs.liveTtsRateWpm = max(120, min(320, ltr))
+            }
+            let langShort = voicePrefs.language.lowercased().hasPrefix("en") ? "en" : "id"
+            SkydiveOverlay.shared.languageCode = langShort
+            pilot.configure(tier: pilot.tier, localEnabled: localMode || pilot.skydiveActive, language: langShort)
+            let contStt = voicePrefs.sttEngine == "auto" ? "apple" : voicePrefs.sttEngine
+            voiceEngine.updateSkydiveLocaleIfNeeded(locale: voicePrefs.sttLocale, sttEngine: contStt)
+
+            // Zero-Waste Voice & STT RAM Policy (preserves continuous Live mic when TTS is muted!):
+            let effectiveLiveTts = voicePrefs.liveTtsEngine == "match" ? voicePrefs.engine : voicePrefs.liveTtsEngine
             let needsLocalTts = (voicePrefs.autoSpeak || voicePrefs.agentVoiceCues) &&
-                (voicePrefs.engine == "piper" || voicePrefs.engine == "omnivoice" || voicePrefs.engine == "pocket" || voicePrefs.engine == "turbo")
-            let needsLocalStt = (voicePrefs.sttEngine == "qwen3-asr" || voicePrefs.sttEngine == "whisper-turbo")
+                (["piper", "omnivoice", "pocket", "turbo"].contains(voicePrefs.engine) ||
+                 ["piper", "omnivoice", "pocket", "turbo"].contains(effectiveLiveTts))
+            let needsLocalStt = (voicePrefs.sttEngine == "qwen3-asr" || voicePrefs.sttEngine == "whisper-turbo" || voicePrefs.sttEngine == "auto")
 
             if !voicePrefs.autoSpeak && !voicePrefs.agentVoiceCues && !needsLocalStt {
-                voiceEngine.powerDownForVoiceOff()
+                voiceEngine.powerDownForVoiceOff(keepSkydiveMic: true)
             } else if !needsLocalTts && !needsLocalStt {
                 voiceEngine.shutdownLocalWorker()
             } else {
                 if prevSttEngine != "apple" && !needsLocalStt {
                     voiceEngine.unloadLocalSttModels()
                 }
-                if (prevEngine == "piper" || prevEngine == "omnivoice" || prevEngine == "pocket" || prevEngine == "turbo") && !needsLocalTts {
-                    // Only unload TTS weights if worker stays alive for local STT
+                if (["piper", "omnivoice", "pocket", "turbo"].contains(prevEngine)) && !needsLocalTts {
                     if needsLocalStt {
                         voiceEngine.stopSpeaking()
                         voiceEngine.unloadLocalTtsModels()
@@ -2016,14 +2231,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             activeProvider = provider
             activeModel = model.isEmpty ? CliBridge.defaultAntigravityModel : model
-            if provider == "antigravity-cli" || pilot.skydiveActive {
+            if pilot.brainMode == "cloud" && provider == "antigravity-cli" {
                 if isGlassOpen || pilot.skydiveActive {
-                    CliBridge.warmAntigravity(model: provider == "antigravity-cli" ? activeModel : CliBridge.defaultAntigravityModel)
+                    CliBridge.warmAntigravity(model: activeModel)
                 }
             } else {
                 CliBridge.resetAntigravityWorker(rewarm: false)
             }
-            if provider != "mlx-local" {
+            let keepMlxForTurbo = (localMode || pilot.brainMode == "on-device") && pilot.tier == .turbo
+            if provider != "mlx-local" && !keepMlxForTurbo {
                 CliBridge.stopMlxServer { _ in }
             }
         case "mlxControl":
@@ -2095,7 +2311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let id = (body["id"] as? String) ?? ""
             CliBridge.resetAntigravityWorker(rewarm: false)
             CliBridge.stopMlxServer { _ in }
-            voiceEngine.powerDownForVoiceOff()
+            voiceEngine.powerDownForVoiceOff(keepSkydiveMic: pilot.skydiveActive)
             SystemMetricsBridge.cleanupStaleTempFiles()
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.40) { [weak self] in
                 guard let self = self else { return }
@@ -2309,10 +2525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if #available(macOS 26.0, *) { isLiquidGlass = true } else { isLiquidGlass = false }
             let perms = permissionsDict()
             let voices = voiceEngine.availableAppleVoices()
-            let skipProviders = localMode
+            let skipProviders = (localMode || pilot.brainMode == "on-device")
+            let policySnap = agentEngine.policy
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let agyEmail = skipProviders ? "" : CliBridge.antigravityAccountEmail()
-                let mcps = skipProviders ? [] : CliBridge.listAntigravityMcps()
+                let mcps = CliBridge.listAntigravityMcps()
+                let connectors = AgentControlEngine.connectorStatusSnapshot(policy: policySnap)
                 let savedAccs = SavedAccountsStore.loadAll()
                 let mlxModels = CliBridge.cachedMlxModels()
                 self?.resolveProxy(
@@ -2329,6 +2547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         "agyAccount": agyEmail,
                         "savedAccounts": savedAccs,
                         "mcps": mcps,
+                        "connectors": connectors,
                         "mlxInstalled": CliBridge.findMlxBinary() != nil,
                         "mlxModels": mlxModels,
                         "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,
