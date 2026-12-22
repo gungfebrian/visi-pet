@@ -1,8 +1,8 @@
-# VisiPet `v6.0.0` — Native macOS Liquid Glass AI Companion & Real-Time Skydive Engine
+# VisiPet `v7.0.0` — Native macOS Liquid Glass AI Companion & Live Co-Pilot
 
-A native macOS floating 3D AI companion and full-duplex real-time computer-use agent built for **Apple Silicon M5**, fusing **pre-warmed Antigravity / Gemini Cortex** with **M5 Native Spinal Reflexes** (`SCStream` pixel-diff + `AXUIElement` + `Vision` Set-of-Mark + `Qwen3-ASR` continuous duplex voice), genuine macOS `NSGlassEffectView` Liquid Glass, 2-panel Notch-safe Skydive HUD, and a 2-mode Timer HUD.
+A production-ready native macOS floating 3D AI companion and real-time computer-use co-pilot for **Apple Silicon M5**, combining [`visi-react`](https://github.com/joshkim456/visi) WebGL expressions, genuine `NSGlassEffectView` Liquid Glass, an off-`@MainActor` **Freefall/DeskDive-grade Live Co-Pilot** (`Drive` · `Guide` · `Ghost`), dynamic animated vector & SF Symbol icons (zero emoji clutter, zero `[1..N]` debug boxes on screen), a unified **Cloud LLM vs On-Device** brain, customizable **Live TTS**, and an instant **Connectors & Shortcuts Hub** (`Notion`, `Calendar`, `WhatsApp`, `Safari`, and **MCPs**).
 
-> **Current Version:** `v6.0.0` (`CFBundleVersion 600`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
+> **Current Version:** `v7.0.0` (`CFBundleVersion 700`) · See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ---
 

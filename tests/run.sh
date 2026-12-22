@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 node --test tests/persistence.test.mjs
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-swiftc macos/{SCStreamBuffer,SkydiveOverlay,LocalPilot,AgentControlEngine,CliBridge,CalendarEngine,AudioVoiceEngine}.swift tests/PilotTests.swift -o "$tmp/PilotTests"
+swiftc macos/{SCStreamBuffer,SkydiveOverlay,LocalPilot,AgentControlEngine,CliBridge,CalendarEngine,AudioVoiceEngine,UsageBridge,VoiceCommandRouter}.swift tests/PilotTests.swift -o "$tmp/PilotTests"
 if [[ "${1:-}" == "--leaks" ]]; then
   leaks --atExit -- "$tmp/PilotTests"
 else
