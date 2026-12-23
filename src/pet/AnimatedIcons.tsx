@@ -9,7 +9,6 @@ import {
   MessageCircle,
   MousePointer2,
   PlugZap,
-  Sparkles,
   Zap,
 } from "lucide-react";
 import type { SkydiveMode } from "./persistence";
@@ -199,12 +198,9 @@ export function BrainSourceIcon({
   return (
     <span className={`vp-brain-glyph ${onDevice ? "is-local" : "is-cloud"} ${active ? "is-active" : ""}`} aria-hidden="true">
       {onDevice ? (
-        <Cpu size={size} strokeWidth={1.75} className="vp-brain-svg" />
+        <Cpu size={size} strokeWidth={1.85} className="vp-brain-svg" />
       ) : (
-        <span className="vp-cloud-stack">
-          <Cloud size={size} strokeWidth={1.75} className="vp-brain-svg" />
-          <Sparkles size={Math.max(7, Math.round(size * 0.56))} strokeWidth={2} className="vp-cloud-spark" />
-        </span>
+        <Cloud size={size} strokeWidth={1.85} className="vp-brain-svg" />
       )}
     </span>
   );
