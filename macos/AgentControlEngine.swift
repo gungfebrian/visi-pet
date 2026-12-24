@@ -596,7 +596,7 @@ final class AgentControlEngine {
             case "antigravity_mcp":
                 let task = (req.args["task"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let model = req.args["model"]
-                CliBridge.runAntigravityAgentTask(task: task, model: model) { ok, out, err in
+                CliBridge.runAntigravityAgentTask(task: task, model: model, fullAccess: self.policy.permissionMode == "full") { ok, out, err in
                     completion(AgentActionOutcome(
                         ok: ok,
                         message: ok ? (out.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(out.prefix(1600))) : (err ?? "Antigravity MCP gagal."),
@@ -1712,7 +1712,7 @@ final class AgentControlEngine {
             parts.append("Timestamp: \(timestamp). Reply concisely with confirmation and the Notion page link.")
             let prompt = parts.joined(separator: "\n")
 
-            CliBridge.runAntigravityAgentTask(task: prompt) { ok, out, _ in
+            CliBridge.runAntigravityAgentTask(task: prompt, fullAccess: policy.permissionMode == "full") { ok, out, _ in
                 if ok && !out.isEmpty {
                     completion(AgentActionOutcome(
                         ok: true,
@@ -1904,7 +1904,7 @@ final class AgentControlEngine {
         let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         switch target {
         case "antigravity", "agy", "gemini-mcp":
-            CliBridge.runAntigravityAgentTask(task: cleanTask) { ok, out, err in
+            CliBridge.runAntigravityAgentTask(task: cleanTask, fullAccess: true) { ok, out, err in
                 completion(AgentActionOutcome(
                     ok: ok,
                     message: ok ? (out.isEmpty ? "Tugas Antigravity selesai, Gung." : String(out.prefix(700))) : (err ?? "Antigravity gagal."),

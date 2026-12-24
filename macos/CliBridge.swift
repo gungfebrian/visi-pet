@@ -524,6 +524,7 @@ enum CliBridge {
     static func runAntigravityAgentTask(
         task: String,
         model: String? = nil,
+        fullAccess: Bool = false,
         completion: @escaping (_ ok: Bool, _ output: String, _ error: String?) -> Void
     ) {
         guard let binPath = findBinary("agy") else {
@@ -539,13 +540,18 @@ enum CliBridge {
             env["NO_COLOR"] = "1"
         env["VISIPET_INTERNAL_AGY"] = "1"
             proc.environment = env
-            proc.arguments = [
-                "--model", effModel,
-                "--mode", "accept-edits",
+            var args = ["--model", effModel]
+            if fullAccess {
+                args.append("--dangerously-skip-permissions")
+            } else {
+                args.append(contentsOf: ["--mode", "accept-edits"])
+            }
+            args.append(contentsOf: [
                 "--print-timeout", "60s",
                 "--output-format", "text",
                 "--print=\(task)"
-            ]
+            ])
+            proc.arguments = args
             let outPipe = Pipe()
             let errPipe = Pipe()
             proc.standardOutput = outPipe
