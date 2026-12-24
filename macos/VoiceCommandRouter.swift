@@ -683,14 +683,32 @@ enum VoiceCommandRouter {
             }
         }
 
-        // 2b. GitHub Activity & Usage
-        if lower.contains("cek github") || lower.contains("check github") || lower.contains("commit hari ini") || lower.contains("kontribusi github") || lower.contains("streak github") {
-            let summary = UsageAndSystemBridge.quickGitHubSummary()
+        // 2b. GitHub Activity & Usage (renders rich inline GitHub Card right in Chat!)
+        let isGitHubQuery =
+            lower == "github" ||
+            lower.contains("cek github") ||
+            lower.contains("check github") ||
+            lower.contains("my github") ||
+            lower.contains("github status") ||
+            lower.contains("status github") ||
+            lower.contains("github saya") ||
+            lower.contains("github aku") ||
+            lower.contains("github ku") ||
+            lower.contains("githubku") ||
+            lower.contains("kontribusi github") ||
+            lower.contains("github contribution") ||
+            lower.contains("commit hari ini") ||
+            lower.contains("latest commit") ||
+            lower.contains("commit terakhir") ||
+            lower.contains("streak github") ||
+            lower.contains("aktivitas github") ||
+            lower.contains("github activity")
+        if isGitHubQuery {
+            let cardReply = UsageAndSystemBridge.quickGitHubChatCard()
             return VoiceCommandResult(
                 handled: true,
-                reply: summary,
-                visiCmd: ["feeling": "curious", "hold": 2.8, "accent": "soft-nod"],
-                openTab: "usage"
+                reply: cardReply,
+                visiCmd: ["feeling": "curious", "hold": 2.8, "accent": "soft-nod"]
             )
         }
 

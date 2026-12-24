@@ -99,6 +99,24 @@ enum UsageAndSystemBridge {
         return "GitHub \(user): hari ini \(today) kontribusi, 7 hari terakhir \(week), streak \(streak) hari."
     }
 
+    static func quickGitHubChatCard() -> String {
+        let gh = readGitHubUsage(forceRefresh: false)
+        guard (gh["available"] as? Bool) == true else {
+            return "Data GitHub belum tersedia. Pastikan `gh` CLI sudah login (`gh auth login`)."
+        }
+        let user = (gh["username"] as? String) ?? "GitHub"
+        let today = (gh["todayCommits"] as? Int) ?? 0
+        let week = (gh["weekCommits"] as? Int) ?? 0
+        let streak = (gh["streakDays"] as? Int) ?? 0
+        let summary = "Ini status GitHub **@\(user)** — hari ini **\(today)** kontribusi, 7 hari terakhir **\(week)**, streak **\(streak) hari**."
+
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: gh, options: []),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else {
+            return summary
+        }
+        return "\(summary)\n```github-card\n\(jsonStr)\n```"
+    }
+
     static func readGitHubUsage(forceRefresh: Bool) -> [String: Any] {
         cacheLock.lock()
         if !forceRefresh && !cachedGitHub.isEmpty && Date().timeIntervalSince(cachedGitHubAt) < 300 {
@@ -113,11 +131,15 @@ enum UsageAndSystemBridge {
             return ["available": false]
         }
 
+        let query = """
+        { viewer { login name url contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } } repositories(first: 4, orderBy: {field: PUSHED_AT, direction: DESC}, ownerAffiliations: OWNER) { nodes { name nameWithOwner url pushedAt primaryLanguage { name } defaultBranchRef { target { ... on Commit { messageHeadline committedDate } } } } } } }
+        """
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ghPath)
         proc.arguments = [
             "api", "graphql",
-            "-f", "query={ viewer { login contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } } } }"
+            "-f", "query=\(query)"
         ]
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
@@ -150,6 +172,8 @@ enum UsageAndSystemBridge {
         }
 
         let username = (viewer["login"] as? String) ?? ""
+        let displayName = (viewer["name"] as? String) ?? username
+        let profileUrl = (viewer["url"] as? String) ?? "https://github.com/\(username)"
         let totalYear = (calendar["totalContributions"] as? Int) ?? 0
 
         var days: [(date: String, count: Int)] = []
@@ -180,15 +204,49 @@ enum UsageAndSystemBridge {
         let last14: [[String: Any]] = days.suffix(14).map { d in
             ["date": d.date, "count": d.count]
         }
+        let last35: [[String: Any]] = days.suffix(35).map { d in
+            ["date": d.date, "count": d.count]
+        }
+
+        var recent: [[String: Any]] = []
+        if let reposObj = viewer["repositories"] as? [String: Any],
+           let nodes = reposObj["nodes"] as? [[String: Any]] {
+            for node in nodes.prefix(4) {
+                let repoName = (node["name"] as? String) ?? (node["nameWithOwner"] as? String) ?? "repo"
+                let repoUrl = (node["url"] as? String) ?? profileUrl
+                let pushedAt = (node["pushedAt"] as? String) ?? ""
+                let lang = ((node["primaryLanguage"] as? [String: Any])?["name"] as? String) ?? ""
+                var message = ""
+                var committedDate = pushedAt
+                if let branchRef = node["defaultBranchRef"] as? [String: Any],
+                   let target = branchRef["target"] as? [String: Any] {
+                    message = (target["messageHeadline"] as? String) ?? ""
+                    if let cd = target["committedDate"] as? String, !cd.isEmpty {
+                        committedDate = cd
+                    }
+                }
+                recent.append([
+                    "repo": repoName,
+                    "url": repoUrl,
+                    "message": message,
+                    "pushedAt": committedDate,
+                    "lang": lang
+                ])
+            }
+        }
 
         let out: [String: Any] = [
             "available": true,
             "username": username,
+            "name": displayName,
+            "profileUrl": profileUrl,
             "todayCommits": todayCommits,
             "weekCommits": weekCommits,
             "streakDays": streakDays,
             "totalYear": totalYear,
-            "last14": last14
+            "last14": last14,
+            "last35": last35,
+            "recent": recent
         ]
 
         cacheLock.lock()

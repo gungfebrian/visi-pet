@@ -1,7 +1,30 @@
 import { useState, type ReactNode } from "react";
+import { ExternalLink, Flame, GitBranch, GitCommitHorizontal } from "lucide-react";
 import { postHost } from "./llm";
 
+type GitHubDay = { date: string; count: number };
+type GitHubRecentItem = {
+  repo: string;
+  url?: string;
+  message?: string;
+  pushedAt?: string;
+  lang?: string;
+};
+type GitHubCardData = {
+  username: string;
+  name?: string;
+  profileUrl?: string;
+  todayCommits: number;
+  weekCommits: number;
+  streakDays: number;
+  totalYear: number;
+  last35?: GitHubDay[];
+  last14?: GitHubDay[];
+  recent?: GitHubRecentItem[];
+};
+
 type ParsedCard =
+  | { kind: "github"; data: GitHubCardData }
   | { kind: "map"; query: string; label: string; googleUrl: string; appleUrl: string }
   | { kind: "youtube"; videoId: string; title: string; url: string; thumbUrl: string }
   | { kind: "image"; alt: string; url: string }
@@ -63,6 +86,34 @@ function parseRichCards(raw: string): { cleanText: string; cards: ParsedCard[] }
   const cards: ParsedCard[] = [];
   const seenUrls = new Set<string>();
   let text = raw;
+
+  // 0. Explicit ```github-card ... ``` structured card block (parsed first so embedded URLs don't become duplicate link cards)
+  text = text.replace(/```github-card\s*\n([\s\S]*?)```/gi, (full, body: string) => {
+    try {
+      const parsed = JSON.parse(body.trim()) as Partial<GitHubCardData>;
+      if (parsed && typeof parsed.username === "string" && parsed.username.length > 0) {
+        cards.push({
+          kind: "github",
+          data: {
+            username: parsed.username,
+            name: typeof parsed.name === "string" ? parsed.name : undefined,
+            profileUrl: typeof parsed.profileUrl === "string" ? parsed.profileUrl : `https://github.com/${parsed.username}`,
+            todayCommits: Number(parsed.todayCommits ?? 0),
+            weekCommits: Number(parsed.weekCommits ?? 0),
+            streakDays: Number(parsed.streakDays ?? 0),
+            totalYear: Number(parsed.totalYear ?? 0),
+            last35: Array.isArray(parsed.last35) ? parsed.last35 : undefined,
+            last14: Array.isArray(parsed.last14) ? parsed.last14 : undefined,
+            recent: Array.isArray(parsed.recent) ? parsed.recent : undefined,
+          },
+        });
+        return "";
+      }
+    } catch {
+      // keep raw block if invalid JSON
+    }
+    return full;
+  });
 
   // 1. Explicit [[map:Place Name]] tag
   text = text.replace(/\[\[map:([^\]]+)\]\]/gi, (_, place: string) => {
@@ -200,6 +251,125 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   );
 }
 
+function relativeTimeShort(iso?: string): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  if (diffSec < 2592000) return `${Math.floor(diffSec / 86400)}d`;
+  return `${Math.floor(diffSec / 2592000)}mo`;
+}
+
+function ghLevel(count: number): number {
+  if (count <= 0) return 0;
+  if (count <= 2) return 1;
+  if (count <= 5) return 2;
+  if (count <= 9) return 3;
+  return 4;
+}
+
+function RichGitHubCard({ data }: { data: GitHubCardData }) {
+  const profileUrl = data.profileUrl || `https://github.com/${data.username}`;
+  const gridDays = (data.last35 && data.last35.length > 0 ? data.last35 : data.last14) ?? [];
+  const recent = (data.recent ?? []).slice(0, 3);
+
+  return (
+    <div className="rich-gh-card">
+      <div className="rich-gh-head">
+        <div className="rich-gh-ident">
+          <div className="rich-gh-badge" aria-hidden="true">
+            <GitBranch size={13} strokeWidth={2} />
+          </div>
+          <div className="rich-gh-titles">
+            <strong>@{data.username}</strong>
+            <span>{data.name && data.name !== data.username ? data.name : "GitHub Activity"}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="rich-gh-open"
+          onClick={() => postHost({ type: "openURL", url: profileUrl })}
+          title={`Open ${profileUrl}`}
+        >
+          <span>Profile</span>
+          <ExternalLink size={11} strokeWidth={2} />
+        </button>
+      </div>
+
+      <div className="rich-gh-stats">
+        <div className="rich-gh-stat">
+          <span className="rich-gh-stat-val">{data.todayCommits}</span>
+          <span className="rich-gh-stat-lbl">Today</span>
+        </div>
+        <div className="rich-gh-stat">
+          <span className="rich-gh-stat-val">
+            <Flame size={11} strokeWidth={2.2} className="rich-gh-flame" />
+            {data.streakDays}d
+          </span>
+          <span className="rich-gh-stat-lbl">Streak</span>
+        </div>
+        <div className="rich-gh-stat">
+          <span className="rich-gh-stat-val">{data.totalYear.toLocaleString()}</span>
+          <span className="rich-gh-stat-lbl">Year</span>
+        </div>
+      </div>
+
+      {gridDays.length > 0 && (
+        <div className="rich-gh-box">
+          <div className="rich-gh-box-head">
+            <span>Last {gridDays.length} days</span>
+            <div className="rich-gh-legend" aria-hidden="true">
+              <span>Less</span>
+              <i className="rich-gh-cell lv-0" />
+              <i className="rich-gh-cell lv-1" />
+              <i className="rich-gh-cell lv-2" />
+              <i className="rich-gh-cell lv-3" />
+              <i className="rich-gh-cell lv-4" />
+              <span>More</span>
+            </div>
+          </div>
+          <div className={`rich-gh-grid ${gridDays.length <= 14 ? "cols-14" : "cols-7"}`}>
+            {gridDays.map((d) => (
+              <span
+                key={d.date}
+                className={`rich-gh-cell lv-${ghLevel(d.count)}`}
+                title={`${d.date}: ${d.count} contribution${d.count === 1 ? "" : "s"}`}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {recent.length > 0 && (
+        <div className="rich-gh-recent">
+          <div className="rich-gh-recent-lbl">Latest Activity</div>
+          {recent.map((item, idx) => (
+            <button
+              key={`${item.repo}-${idx}`}
+              type="button"
+              className="rich-gh-commit"
+              onClick={() => postHost({ type: "openURL", url: item.url || profileUrl })}
+              title={item.message || item.repo}
+            >
+              <GitCommitHorizontal size={12} strokeWidth={2} className="rich-gh-commit-ico" />
+              <div className="rich-gh-commit-body">
+                <div className="rich-gh-commit-top">
+                  <strong>{item.repo}</strong>
+                  {item.pushedAt && <span className="rich-gh-age">{relativeTimeShort(item.pushedAt)}</span>}
+                </div>
+                {item.message && <span className="rich-gh-commit-msg">{item.message}</span>}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RichImageCard({ url, alt }: { url: string; alt: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return null;
@@ -292,6 +462,9 @@ export function RichChatBubble({
       {cards.length > 0 && (
         <div className="rich-cards">
           {cards.map((card, cIdx) => {
+            if (card.kind === "github") {
+              return <RichGitHubCard key={`gh-${cIdx}`} data={card.data} />;
+            }
             if (card.kind === "youtube") {
               return (
                 <button
