@@ -142,6 +142,85 @@ enum VoiceCommandRouter {
             }
         }
 
+        // 0-CONN-B2. Antigravity Connected MCPs & Plugins (Google Calendar, Google Drive, Google Docs, Notion Search, Canva, Generic MCP)
+        if cmdLow.contains("google calendar") || cmdLow.contains("gcalendar") || cmdLow.contains("kalender google") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menjalankan Google Calendar lewat Antigravity...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Google Calendar", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": "Use the gcalendar plugin/CLI to handle this user request concisely in Indonesian/English: \(cmdTrim)"],
+                    reason: "Google Calendar (Antigravity)"
+                )
+            )
+        }
+
+        if cmdLow.contains("google drive") || cmdLow.contains("gdrive") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mengecek Google Drive lewat Antigravity...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Google Drive", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": "Use the gdrive plugin/CLI to handle this user request concisely in Indonesian/English: \(cmdTrim)"],
+                    reason: "Google Drive (Antigravity)"
+                )
+            )
+        }
+
+        if cmdLow.contains("google docs") || cmdLow.contains("google doc") || cmdLow.contains("gdocs") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menjalankan Google Docs lewat Antigravity...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Google Docs", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": "Use the gdocs plugin/CLI to handle this user request concisely in Indonesian/English: \(cmdTrim)"],
+                    reason: "Google Docs (Antigravity)"
+                )
+            )
+        }
+
+        if cmdLow.contains("cari di notion") || cmdLow.contains("search notion") || cmdLow.contains("cek notion") || cmdLow.contains("baca notion") || cmdLow.contains("find in notion") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mencari di Notion lewat Antigravity MCP...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Notion MCP", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": "Use the Notion MCP tools to handle this user request concisely in Indonesian/English: \(cmdTrim)"],
+                    reason: "Notion MCP (Antigravity)"
+                )
+            )
+        }
+
+        if cmdLow.hasPrefix("canva ") || cmdLow.contains("di canva") || cmdLow.contains("canva design") || cmdLow.contains("desain canva") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menjalankan Canva lewat Antigravity MCP...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Canva MCP", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": "Use the Canva MCP tools to handle this user request concisely in Indonesian/English: \(cmdTrim)"],
+                    reason: "Canva MCP (Antigravity)"
+                )
+            )
+        }
+
+        if cmdLow.hasPrefix("pakai mcp ") || cmdLow.hasPrefix("use mcp ") || cmdLow.hasPrefix("jalankan mcp ") || cmdLow.hasPrefix("run mcp ") || cmdLow.hasPrefix("mcp ") {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menjalankan Antigravity MCP...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Antigravity MCP", "pillDuration": 2800],
+                agentAction: AgentActionRequest(
+                    type: "antigravity_mcp",
+                    args: ["task": cmdTrim],
+                    reason: "Antigravity MCP"
+                )
+            )
+        }
+
         // 0-CONN-C. Natural Indonesian + English Calendar Create & Delete
         if let rx = try? NSRegularExpression(pattern: #"^(?:catat\s+(?:di\s+)?(?:kalender|jadwal)|bikin\s+(?:kalender|jadwal)|tambah\s+(?:kalender|jadwal)|jadwalkan|schedule)[\s:,-]+(.+)$"#, options: [.caseInsensitive]),
            let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),

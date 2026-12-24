@@ -518,6 +518,33 @@ enum CliBridge {
             }
         }
 
+        // Also merge cached Antigravity MCP server directories from ~/.gemini/antigravity/mcp/
+        let mcpDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".gemini/antigravity/mcp", isDirectory: true)
+        if let entries = try? fm.contentsOfDirectory(atPath: mcpDir.path) {
+            for entry in entries.sorted() {
+                guard !entry.hasPrefix(".") else { continue }
+                var isDir: ObjCBool = false
+                let fullPath = mcpDir.appendingPathComponent(entry).path
+                guard fm.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue else { continue }
+                // Normalize "notion_notion" -> "notion", "canva_canva" -> "canva" for deduping
+                let parts = entry.split(separator: "_")
+                let canonical = (parts.count == 2 && parts[0].lowercased() == parts[1].lowercased())
+                    ? String(parts[0])
+                    : entry
+                let key = canonical.lowercased()
+                guard !seen.contains(key) && !seen.contains(entry.lowercased()) else { continue }
+                seen.insert(key)
+                seen.insert(entry.lowercased())
+                list.append([
+                    "name": canonical,
+                    "type": "mcp",
+                    "status": "connected",
+                    "source": "antigravity-mcp"
+                ])
+            }
+        }
+
         return list
     }
 
