@@ -4412,6 +4412,42 @@ button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 }
 
+.hue-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    #ff4d6d 0%,
+    #ff9f1c 17%,
+    #ffe66d 33%,
+    #34d399 50%,
+    #38bdf8 67%,
+    #818cf8 83%,
+    #ff4d6d 100%
+  ) !important;
+  outline: none;
+  cursor: pointer;
+}
+
+.hue-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+}
+
+.hue-slider:active::-webkit-slider-thumb {
+  cursor: grabbing;
+  transform: scale(1.12);
+}
+
 .chat-vibe-track {
   white-space: nowrap;
   overflow: hidden;

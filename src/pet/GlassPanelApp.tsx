@@ -5850,14 +5850,21 @@ export function GlassPanelApp() {
                     <span>Hue</span>
                     <input
                       type="range"
+                      className="hue-slider"
                       min={0}
                       max={360}
-                      step={5}
+                      step={1}
                       value={settings.hueTurn}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      onInput={(e) => {
+                        const v = Number((e.target as HTMLInputElement).value);
+                        sendVisi({ hueTurn: v });
+                        updateSettings({ hueTurn: v });
+                      }}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        updateSettings({ hueTurn: v });
                         sendVisi({ hueTurn: v });
+                        updateSettings({ hueTurn: v });
                       }}
                     />
                     <code>{settings.hueTurn}°</code>

@@ -617,7 +617,6 @@ body,
    ============================================================ */
 .pet-avatar-wrap {
   transform-origin: 50% 54%;
-  transition: filter 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pet-avatar-wrap.portal-depart,

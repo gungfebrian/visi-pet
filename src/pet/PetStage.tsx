@@ -560,24 +560,18 @@ export function PetStage() {
 
   const [storeConfig, setStoreConfig] = useState(() => ({
     ballWhileWorking: boot.ballWhileWorking,
-    hueTurn: boot.hueTurn,
     tint: boot.tint,
-    followPointer: boot.gazeMode === "mouse",
+    followPointer: true,
   }));
 
   const [visi, setVisi] = useState<VisiStore>(() => {
     setQualityTier(boot.quality);
-    const colours: Colours | undefined =
-      boot.hueTurn !== 0 || boot.tint
-        ? {
-            ...(boot.hueTurn !== 0 ? { turn: boot.hueTurn } : {}),
-            ...(boot.tint ? { tint: boot.tint } : {}),
-          }
-        : undefined;
+    // Only tint requires WebGL store palette baking; hueTurn runs live at 60 FPS on GPU with ZERO rebuild!
+    const colours: Colours | undefined = boot.tint ? { tint: boot.tint } : undefined;
     const initial = buildStore({
       head: avatar.head, body: avatar.body,
       ballWhileWorking: boot.ballWhileWorking,
-      followPointer: boot.gazeMode === "mouse",
+      followPointer: true,
       colours,
     });
     initial.setSpikiness(avatar.spikiness);
@@ -588,6 +582,7 @@ export function PetStage() {
   const express = useMemo(() => expressTool(visi), [visi]);
 
   const [framing, setFraming] = useState<"bust" | "face">(avatar.framing);
+  const [isBallForm, setIsBallForm] = useState<boolean>(avatar.form === "ball");
   const [still, setStill] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [aliveEnabled, setAliveEnabled] = useState(boot.aliveEnabled);
@@ -596,7 +591,10 @@ export function PetStage() {
   const [studyBar, setStudyBar] = useState<PetStudyBar | null>(null);
   const [thinkingBar, setThinkingBar] = useState<string | null>(null);
   const [portalPhase, setPortalPhase] = useState<"idle" | "depart" | "arrive">("idle");
+  const [hueTurnDeg, setHueTurnDeg] = useState<number>(boot.hueTurn);
   const [auraHueDeg, setAuraHueDeg] = useState(0);
+  const hueTurnRef = useRef<number>(boot.hueTurn);
+  const auraHueRef = useRef<number>(0);
   const [glassOpen, setGlassOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [petHovered, setPetHovered] = useState(false);
@@ -648,6 +646,27 @@ export function PetStage() {
   const storeConfigRef = useRef(storeConfig);
   const petSizeRef = useRef(boot.petSize);
   const framingRef = useRef(framing);
+  const isBallFormRef = useRef(isBallForm);
+  isBallFormRef.current = isBallForm;
+
+  // Keep isBallForm synced with live VisiStore (handles both manual Form->Ball AND work() auto-ball!)
+  useEffect(() => {
+    setIsBallForm(visi.state.form === "ball");
+    return visi.subscribe(() => {
+      const nextBall = visi.state.form === "ball";
+      if (nextBall !== isBallFormRef.current) {
+        isBallFormRef.current = nextBall;
+        setIsBallForm(nextBall);
+      }
+    });
+  }, [visi]);
+
+  function applyLiveHueFilter(hueDeg: number, auraDeg: number) {
+    const wrap = avatarWrapRef.current;
+    if (!wrap) return;
+    const total = ((hueDeg + auraDeg) % 360 + 360) % 360;
+    wrap.style.filter = total !== 0 ? `hue-rotate(${total}deg)` : "";
+  }
   const pillRef = useRef(pill);
   const personaIdRef = useRef(boot.personaId);
   const speakChoreoTimerRef = useRef<number | null>(null);
@@ -696,7 +715,7 @@ export function PetStage() {
     const w = rect.width || 160;
     const h = rect.height || 160;
     const unitPx = Math.min(h * 0.92, w * 1.15);
-    const lift = framingRef.current === "face" ? 0 : 0.15;
+    const lift = (isBallFormRef.current || framingRef.current === "face") ? 0 : 0.15;
     const cx = rect.left + w / 2;
     const cy = rect.top + h / 2 - lift * unitPx;
     const reach = Math.max(w, h) * 0.62;
@@ -706,7 +725,7 @@ export function PetStage() {
 
   useEffect(() => {
     syncGazeAnchor();
-  }, [gazeMode, framing]);
+  }, [gazeMode, framing, isBallForm]);
 
   function showPill(text: string | null, durationMs = 3000) {
     if (pillTimerRef.current) {
@@ -739,20 +758,14 @@ export function PetStage() {
     if (Object.entries(patch).every(([key, value]) => storeConfigRef.current[key as keyof typeof next] === value)) return;
     storeConfigRef.current = next;
     setStoreConfig(next);
-    const colours: Colours | undefined =
-      next.hueTurn !== 0 || next.tint
-        ? {
-            ...(next.hueTurn !== 0 ? { turn: next.hueTurn } : {}),
-            ...(next.tint ? { tint: next.tint } : {}),
-          }
-        : undefined;
+    const colours: Colours | undefined = next.tint ? { tint: next.tint } : undefined;
     setVisi((prev) =>
       buildStore(
         {
           head: prev.state.head,
           body: prev.state.body,
           ballWhileWorking: next.ballWhileWorking,
-          followPointer: next.followPointer,
+          followPointer: true,
           colours,
         },
         prev,
@@ -1279,22 +1292,30 @@ export function PetStage() {
         }
 
         if (typeof cmd.auraHueDeg === "number") {
+          auraHueRef.current = cmd.auraHueDeg;
+          applyLiveHueFilter(hueTurnRef.current, cmd.auraHueDeg);
           setAuraHueDeg(cmd.auraHueDeg);
         }
 
+        if (typeof cmd.hueTurn === "number") {
+          // 0ms live GPU hue rotation while scrubbing — NEVER destroys or rebuilds WebGL!
+          hueTurnRef.current = cmd.hueTurn;
+          applyLiveHueFilter(cmd.hueTurn, auraHueRef.current);
+          setHueTurnDeg(cmd.hueTurn);
+          if (Object.keys(cmd).length === 1) return;
+        }
+
         if (
-          typeof cmd.hueTurn === "number" ||
           typeof cmd.tint === "string" ||
           typeof cmd.ballWhileWorking === "boolean"
         ) {
           const patch = {
-            ...(typeof cmd.hueTurn === "number" ? { hueTurn: cmd.hueTurn } : {}),
             ...(typeof cmd.tint === "string" ? { tint: cmd.tint } : {}),
             ...(typeof cmd.ballWhileWorking === "boolean"
               ? { ballWhileWorking: cmd.ballWhileWorking }
               : {}),
           };
-          // Debounce WebGL rebuilds so Hue/Tint slider scrubbing never stalls frames!
+          // Debounce WebGL rebuilds only for tint/ballWhileWorking
           if (rebuildTimerRef.current) window.clearTimeout(rebuildTimerRef.current);
           Object.assign(pendingConfig, patch);
           rebuildTimerRef.current = window.setTimeout(() => {
@@ -1670,7 +1691,11 @@ export function PetStage() {
       <div
         ref={avatarWrapRef}
         className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${isVibing ? `is-vibing ${activeChoreo.cssClass}` : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
-        style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
+        style={
+          ((hueTurnDeg + auraHueDeg) % 360 + 360) % 360 !== 0
+            ? { filter: `hue-rotate(${(((hueTurnDeg + auraHueDeg) % 360) + 360) % 360}deg)` }
+            : undefined
+        }
         onPointerDown={onAvatarPointerDown}
         onPointerMove={onAvatarPointerMove}
         onPointerUp={onAvatarPointerUp}
@@ -1679,7 +1704,7 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
-        <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
+        <Visi visi={visi} framing={isBallForm ? "face" : framing} still={still} target={visiTarget} />
       </div>
       <button
         type="button"
