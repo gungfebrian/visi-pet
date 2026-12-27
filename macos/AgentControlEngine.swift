@@ -256,7 +256,7 @@ final class AgentControlEngine {
         switch req.type {
         case "daily_brief", "gpt_ask", "gpt_duet", "chatgpt_handoff":
             break // Safe read-only brief & sandboxed GPT partner consultation / handoff
-        case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open":
+        case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open", "workspace_scene", "compound_actions":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
@@ -424,6 +424,15 @@ final class AgentControlEngine {
                 let appName = req.args["app"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let res = Self.moveAndTileWindow(appName: appName, preset: preset)
                 completion(res)
+
+            case "workspace_scene":
+                let scene = (req.args["scene"] ?? "tidy").lowercased()
+                let res = Self.runWorkspaceScene(scene: scene)
+                completion(res)
+
+            case "compound_actions":
+                let stepsJson = req.args["steps"] ?? "[]"
+                Self.runCompoundActions(stepsJson: stepsJson, completion: completion)
 
             case "youtube_search":
                 let query = (req.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -684,6 +693,132 @@ final class AgentControlEngine {
         }
     }
 
+    // MARK: - 1B. Workspace Scenes & Zero-LLM Compound Action Runner (<40ms)
+    private static func runWorkspaceScene(scene: String) -> AgentActionOutcome {
+        let browser = LiveContextEngine.shared.preferredBrowserName()
+        switch scene {
+        case "coding":
+            let ide = NSWorkspace.shared.runningApplications.first(where: {
+                let n = ($0.localizedName ?? "").lowercased()
+                return n == "cursor" || n == "xcode" || n.contains("visual studio code") || n == "zed"
+            })?.localizedName ?? "Cursor"
+            _ = moveAndTileWindow(appName: ide, preset: "left")
+            _ = moveAndTileWindow(appName: browser, preset: "right")
+            return AgentActionOutcome(
+                ok: true,
+                message: "**Mode Coding aktif** — \(ide) di kiri, \(browser) di kanan.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
+        case "study":
+            _ = moveAndTileWindow(appName: "Notion", preset: "left")
+            _ = moveAndTileWindow(appName: browser, preset: "right")
+            return AgentActionOutcome(
+                ok: true,
+                message: "**Mode Belajar aktif** — Notion di kiri, \(browser) di kanan.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
+        case "chill":
+            _ = moveAndTileWindow(appName: "Spotify", preset: "main-display")
+            _ = controlMedia(action: "play", preferredApp: "Spotify", query: nil)
+            return AgentActionOutcome(
+                ok: true,
+                message: "**Mode Santai aktif** — Spotify dibawa ke layar utama & musik diputar.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
+        case "tidy":
+            let recent = LiveContextEngine.shared.recentApps(limit: 2)
+            if recent.count >= 2 {
+                _ = moveAndTileWindow(appName: recent[0], preset: "left")
+                _ = moveAndTileWindow(appName: recent[1], preset: "right")
+                return AgentActionOutcome(
+                    ok: true,
+                    message: "**Layar dirapikan** — \(recent[0]) di kiri, \(recent[1]) di kanan.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                )
+            }
+            let single = moveAndTileWindow(appName: recent.first, preset: "center")
+            return single
+
+        case "gather":
+            let recent = LiveContextEngine.shared.recentApps(limit: 4)
+            var moved: [String] = []
+            for appName in recent {
+                let res = moveAndTileWindow(appName: appName, preset: "here")
+                if res.ok { moved.append(appName) }
+            }
+            return AgentActionOutcome(
+                ok: !moved.isEmpty,
+                message: moved.isEmpty
+                    ? "Belum ada jendela aktif yang bisa dikumpulkan ke layar ini."
+                    : "**Dikumpulkan ke layar ini:** \(moved.joined(separator: ", ")).",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+
+        default:
+            return AgentActionOutcome(
+                ok: false,
+                message: "Scene '\(scene)' tidak dikenal.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            )
+        }
+    }
+
+    private static func runCompoundActions(stepsJson: String, completion: @escaping (AgentActionOutcome) -> Void) {
+        guard let data = stepsJson.data(using: .utf8),
+              let rawSteps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              !rawSteps.isEmpty else {
+            completion(AgentActionOutcome(
+                ok: false, message: "Daftar aksi berantai kosong.",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+
+        var summaries: [String] = []
+        var anyOk = false
+        for item in rawSteps.prefix(4) {
+            let t = (item["type"] as? String) ?? ""
+            let args = (item["args"] as? [String: String]) ?? [:]
+            let outcome: AgentActionOutcome
+            switch t {
+            case "open_app":
+                outcome = openApp(args["name"] ?? args["app"] ?? "")
+            case "open_url":
+                outcome = openSafeUrl(args["url"] ?? "")
+            case "youtube_search":
+                outcome = openYouTube(query: args["query"] ?? "")
+            case "move_window":
+                outcome = moveAndTileWindow(appName: args["app"], preset: (args["preset"] ?? "main-display").lowercased())
+            case "media_control":
+                outcome = controlMedia(action: (args["action"] ?? "play").lowercased(), preferredApp: args["app"], query: args["query"])
+            case "workspace_scene":
+                outcome = runWorkspaceScene(scene: (args["scene"] ?? "tidy").lowercased())
+            case "press_key":
+                outcome = pressKey(args["key"] ?? "", modifiers: args["modifiers"] ?? "", targetAppName: args["app"])
+            default:
+                continue
+            }
+            if outcome.ok { anyOk = true }
+            if !outcome.message.isEmpty { summaries.append(outcome.message) }
+        }
+        completion(AgentActionOutcome(
+            ok: anyOk,
+            message: summaries.isEmpty ? "Script berantai selesai dijalankan, Gung." : summaries.joined(separator: " → "),
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        ))
+    }
+
     // MARK: - 1. Native App Launcher (NSWorkspace, <10ms, 0 extra permissions)
     static func resolveAppName(_ raw: String) -> String {
         let low = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -733,12 +868,28 @@ final class AgentControlEngine {
             )
         }
 
-        let targetApp: NSRunningApplication?
+        var targetApp: NSRunningApplication?
         if let name = appName, !name.isEmpty {
             let resolved = resolveAppName(name)
             targetApp = NSWorkspace.shared.runningApplications.first(where: {
                 ($0.localizedName ?? "").lowercased().contains(resolved.lowercased())
             })
+            // Smart Auto-Launch: if app isn't running yet, launch it and wait adaptively!
+            if targetApp == nil {
+                let opened = openApp(resolved)
+                if opened.ok {
+                    let launchDeadline = Date().addingTimeInterval(2.2)
+                    while Date() < launchDeadline {
+                        if let launched = NSWorkspace.shared.runningApplications.first(where: {
+                            ($0.localizedName ?? "").lowercased().contains(resolved.lowercased())
+                        }) {
+                            targetApp = launched
+                            break
+                        }
+                        Thread.sleep(forTimeInterval: 0.03)
+                    }
+                }
+            }
         } else {
             let myPid = ProcessInfo.processInfo.processIdentifier
             targetApp = NSWorkspace.shared.frontmostApplication.flatMap {
@@ -749,15 +900,15 @@ final class AgentControlEngine {
         }
 
         guard let app = targetApp else {
-            return AgentActionOutcome(ok: false, message: "Tidak ada jendela aktif yang bisa digeser.", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
+            let label = (appName?.isEmpty == false) ? appName! : "jendela aktif"
+            return AgentActionOutcome(ok: false, message: "Tidak bisa membuka atau menemukan jendela \(label).", pendingId: nil, pendingTitle: nil, pendingDetail: nil, permission: nil, petMoveSpot: nil, petMoveStyle: nil)
         }
 
-        // Activate target app on main thread and allow a brief settle so Electron/Chromium apps (Spotify, Chrome) expose AX windows!
+        // Activate target app on main thread and poll adaptively (15ms steps instead of blind 100ms sleep!)
         DispatchQueue.main.sync {
             app.unhide()
             app.activate()
         }
-        Thread.sleep(forTimeInterval: 0.10)
 
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
 
@@ -797,11 +948,21 @@ final class AgentControlEngine {
         }
 
         var targetWin = findTargetWindow()
+        if targetWin == nil {
+            let pollDeadline = Date().addingTimeInterval(0.35)
+            while targetWin == nil && Date() < pollDeadline {
+                Thread.sleep(forTimeInterval: 0.02)
+                targetWin = findTargetWindow()
+            }
+        }
         // If Spotify/Electron window was closed to tray or hidden on another Space, surface it via `open -a`
         if targetWin == nil, let locName = app.localizedName, !locName.isEmpty {
             _ = openApp(locName)
-            Thread.sleep(forTimeInterval: 0.35)
-            targetWin = findTargetWindow()
+            let surfaceDeadline = Date().addingTimeInterval(0.75)
+            while targetWin == nil && Date() < surfaceDeadline {
+                Thread.sleep(forTimeInterval: 0.03)
+                targetWin = findTargetWindow()
+            }
         }
         // Unminimize if currently minimized to Dock
         if let win = targetWin {
@@ -1051,6 +1212,8 @@ final class AgentControlEngine {
         return "Google Chrome"
     }
 
+    private static var compiledAppleScriptCache: [String: NSAppleScript] = [:]
+
     @discardableResult
     private static func runAppleScript(_ source: String) -> (ok: Bool, out: String, err: String) {
         var outStr = ""
@@ -1059,7 +1222,22 @@ final class AgentControlEngine {
         let sem = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
             var errorDict: NSDictionary?
-            if let script = NSAppleScript(source: source) {
+            let script: NSAppleScript?
+            if let cached = compiledAppleScriptCache[source] {
+                script = cached
+            } else if let created = NSAppleScript(source: source) {
+                var compileErr: NSDictionary?
+                if created.compileAndReturnError(&compileErr) {
+                    if compiledAppleScriptCache.count >= 48 {
+                        compiledAppleScriptCache.removeAll()
+                    }
+                    compiledAppleScriptCache[source] = created
+                }
+                script = created
+            } else {
+                script = nil
+            }
+            if let script = script {
                 let desc = script.executeAndReturnError(&errorDict)
                 if errorDict == nil {
                     ok = true

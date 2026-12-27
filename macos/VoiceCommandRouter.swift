@@ -97,6 +97,115 @@ enum VoiceCommandRouter {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cmdLow = cmdTrim.lowercased()
 
+        // 0-CHAIN. Zero-LLM Compound Script Engine ("buka spotify lalu bawa ke layar utama terus putar musik")
+        let freeformPrefixes = [
+            "catat", "tulis", "write", "/notion", "/gpt", "/duet", "/chatgpt", "/mcp", "/docs",
+            "tanya ", "ask ", "minta bantu", "diskusi ", "second opinion", "kirim wa", "whatsapp",
+            "type ", "ketik ", "cari di google", "googling ", "/g ", "/search "
+        ]
+        let isFreeform = freeformPrefixes.contains { cmdLow.hasPrefix($0) }
+        if !isFreeform,
+           let sepRx = try? NSRegularExpression(pattern: #"(?:\s+(?:lalu|terus|kemudian|and\s+then)\s+|\s*;\s*)"#, options: [.caseInsensitive]),
+           sepRx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)) != nil {
+            let sentinel = "\u{001F}"
+            let marked = sepRx.stringByReplacingMatches(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim), withTemplate: sentinel)
+            let clauses = marked.components(separatedBy: sentinel)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if clauses.count >= 2 && clauses.count <= 4 {
+                var chainSteps: [[String: Any]] = []
+                var lastApp: String?
+                var allMatched = true
+                for clause in clauses {
+                    if let sub = tryHandleSingle(clause, deferSideEffects: true),
+                       let act = sub.agentAction {
+                        var args = act.args
+                        if act.type == "open_app", let app = args["name"], !app.isEmpty {
+                            lastApp = app
+                        } else if act.type == "move_window" {
+                            if (args["app"] ?? "").isEmpty, let inherited = lastApp {
+                                args["app"] = inherited
+                            } else if let explicit = args["app"], !explicit.isEmpty {
+                                lastApp = explicit
+                            }
+                        } else if act.type == "media_control", (args["app"] ?? "").isEmpty, let inherited = lastApp {
+                            args["app"] = inherited
+                        }
+                        chainSteps.append(["type": act.type, "args": args])
+                    } else {
+                        allMatched = false
+                        break
+                    }
+                }
+                if allMatched && chainSteps.count >= 2,
+                   let jsonData = try? JSONSerialization.data(withJSONObject: chainSteps),
+                   let jsonStr = String(data: jsonData, encoding: .utf8) {
+                    return VoiceCommandResult(
+                        handled: true,
+                        reply: "Menjalankan \(chainSteps.count) langkah cepat...",
+                        visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "Fast Chain", "pillDuration": 2000],
+                        agentAction: AgentActionRequest(type: "compound_actions", args: ["steps": jsonStr], reason: "Fast compound script")
+                    )
+                }
+            }
+        }
+
+        return tryHandleSingle(rawText, deferSideEffects: false)
+    }
+
+    private static func tryHandleSingle(_ rawText: String, deferSideEffects: Bool) -> VoiceCommandResult? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard !lower.isEmpty else { return nil }
+
+        // Strip optional polite wake prefixes once for all fast-path matchers (<1ms)
+        let cmdTrim = trimmed
+            .replacingOccurrences(of: #"^(?:hey\s+visi|visi|tolong|coba|please|can\s+you|bisa\s+tolong|bisa)\s*,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmdLow = cmdTrim.lowercased()
+
+        // 0-SCENE. 1-Word Instant Workspace Scenes (<40ms, Zero LLM!)
+        if cmdLow == "/coding" || cmdLow == "mode coding" || cmdLow == "coding mode" || cmdLow == "setup coding" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyiapkan Mode Coding, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "Mode Coding", "pillDuration": 2200],
+                agentAction: AgentActionRequest(type: "workspace_scene", args: ["scene": "coding"], reason: "Coding workspace scene")
+            )
+        }
+        if cmdLow == "/study" || cmdLow == "mode belajar" || cmdLow == "study mode" || cmdLow == "setup belajar" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyiapkan Mode Belajar, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "Mode Belajar", "pillDuration": 2200],
+                agentAction: AgentActionRequest(type: "workspace_scene", args: ["scene": "study"], reason: "Study workspace scene")
+            )
+        }
+        if cmdLow == "/chill" || cmdLow == "mode santai" || cmdLow == "mode chill" || cmdLow == "chill mode" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyiapkan Mode Santai, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "Mode Santai", "pillDuration": 2200],
+                agentAction: AgentActionRequest(type: "workspace_scene", args: ["scene": "chill"], reason: "Chill workspace scene")
+            )
+        }
+        if cmdLow == "/tidy" || cmdLow == "rapikan layar" || cmdLow == "rapiin layar" || cmdLow == "tidy screen" || cmdLow == "split screen" || cmdLow == "bagi layar" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Merapikan 2 jendela terakhir kiri–kanan, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod", "pill": "Rapikan Layar", "pillDuration": 2000],
+                agentAction: AgentActionRequest(type: "workspace_scene", args: ["scene": "tidy"], reason: "Tidy split screen")
+            )
+        }
+        if cmdLow == "/gather" || cmdLow == "bawa semua ke sini" || cmdLow == "bawa semua kesini" || cmdLow == "kumpulkan layar" || cmdLow == "gather windows" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mengumpulkan jendela ke layar ini, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod", "pill": "Gather", "pillDuration": 2000],
+                agentAction: AgentActionRequest(type: "workspace_scene", args: ["scene": "gather"], reason: "Gather windows to current screen")
+            )
+        }
+
         // 0-CONN. 1-Command Connectors Fast-Path (<15ms: Notion, Calendar, WhatsApp, Safari)
 
         // 0-CONN-A. Daily Cognitive-Load Slash & One-Shot Workflows (/brief, /clip, /clipnote, /yt, /g, /gh, /map, /docs, /mcp)
@@ -567,8 +676,8 @@ enum VoiceCommandRouter {
 
         // 0B. Instant Window & Multi-Display Move / Tile
         // Handles polite prefixes ("tolong pindahin spotify ke sini", "please move spotify to main screen", "move spotify to mi monitor", etc.)
-        let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ")
-        let mentionsDisplay = cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") || cmdLow.contains("mi monitor") || cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary screen") || cmdLow.contains("primary display") || cmdLow.contains("display 1") || cmdLow.contains("display 2") || cmdLow.contains("monitor 1") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 1") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("next display") || cmdLow.contains("other display") || cmdLow.contains("layar sebelah") || cmdLow.contains("monitor sebelah") || cmdLow.contains("display sebelah") || cmdLow.contains("layar kiri") || cmdLow.contains("layar kanan")
+        let isMoveVerb = cmdLow.hasPrefix("move ") || cmdLow.hasPrefix("pindah") || cmdLow.hasPrefix("geser ") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || cmdLow.hasPrefix("bawa ") || cmdLow.hasPrefix("tarik ") || cmdLow.hasPrefix("taruh ") || cmdLow.hasPrefix("letak") || cmdLow.hasPrefix("maximize ") || cmdLow.hasPrefix("center ")
+        let mentionsDisplay = cmdLow.contains("ke sini") || cmdLow.contains("kesini") || cmdLow.contains("to here") || cmdLow.hasSuffix(" here") || cmdLow.contains("layar ini") || cmdLow.contains("screen ini") || cmdLow.contains("this screen") || cmdLow.contains("this display") || cmdLow.contains("mi monitor") || cmdLow.contains("main screen") || cmdLow.contains("main display") || cmdLow.contains("layar utama") || cmdLow.contains("monitor utama") || cmdLow.contains("primary screen") || cmdLow.contains("primary display") || cmdLow.contains("display 1") || cmdLow.contains("display 2") || cmdLow.contains("monitor 1") || cmdLow.contains("monitor 2") || cmdLow.contains("layar 1") || cmdLow.contains("layar 2") || cmdLow.contains("external") || cmdLow.contains("next display") || cmdLow.contains("other display") || cmdLow.contains("layar sebelah") || cmdLow.contains("monitor sebelah") || cmdLow.contains("display sebelah") || cmdLow.contains("layar kiri") || cmdLow.contains("layar kanan") || cmdLow.contains(" kiri") || cmdLow.contains(" kanan") || cmdLow.contains(" tengah") || cmdLow.contains(" left") || cmdLow.contains(" right") || cmdLow.contains(" center") || cmdLow.contains(" full") || cmdLow.contains(" max") || cmdLow.hasPrefix("maximize ") || cmdLow.hasPrefix("center ")
         let isPetSelfMove = cmdLow.hasPrefix("move to ") || cmdLow.hasPrefix("pindah ke ") || cmdLow.hasPrefix("geser ke ") || cmdLow.hasPrefix("teleport")
         if (cmdLow.contains("jendela") || cmdLow.contains("window") || cmdLow.hasPrefix("tile ") || cmdLow.hasPrefix("snap ") || (isMoveVerb && mentionsDisplay && !isPetSelfMove)) {
             var preset = ""
@@ -596,7 +705,8 @@ enum VoiceCommandRouter {
             // Extract optional target app name (e.g. "pindahin spotify ke sini" or "move spotify here")
             var extractedApp = ""
             let appPatterns = [
-                #"^(?:move|pindah[a-z]*|geser|bawa|tarik|tile|snap)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28}?)\s+(?:to|ke|kesini|on|di|here)\b"#,
+                #"^(?:move|pindah[a-z]*|geser|bawa|tarik|taruh|letak[a-z]*|tile|snap)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28}?)\s+(?:to|ke|kesini|on|di|here|kiri|kanan|tengah|left|right|center|full|max)\b"#,
+                #"^(?:maximize|center)\s+(?:the\s+|aplikasi\s+|app\s+)?([a-z0-9 .+_-]{2,28})$"#,
             ]
             for pat in appPatterns {
                 if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
@@ -922,6 +1032,13 @@ enum VoiceCommandRouter {
             }
 
             if target == "notion" || target.contains("notion") {
+                if deferSideEffects {
+                    return VoiceCommandResult(
+                        handled: true,
+                        reply: "Membuka Notion.",
+                        agentAction: AgentActionRequest(type: "open_app", args: ["name": "Notion"], reason: "Open Notion")
+                    )
+                }
                 let openedApp = openApp(named: "Notion")
                 let ok = openedApp || openURL("https://www.notion.so")
                 return VoiceCommandResult(
@@ -961,6 +1078,13 @@ enum VoiceCommandRouter {
             ]
             for site in quickSites {
                 if site.keys.contains(target) {
+                    if deferSideEffects {
+                        return VoiceCommandResult(
+                            handled: true,
+                            reply: "Membuka \(site.label).",
+                            agentAction: AgentActionRequest(type: "open_url", args: ["url": site.url], reason: "Open \(site.label)")
+                        )
+                    }
                     let ok = openURL(site.url)
                     return VoiceCommandResult(
                         handled: true,
@@ -971,6 +1095,13 @@ enum VoiceCommandRouter {
             }
 
             if let appName = appAliases[target] ?? appAliases.first(where: { target.contains($0.key) })?.value {
+                if deferSideEffects {
+                    return VoiceCommandResult(
+                        handled: true,
+                        reply: "Membuka \(appName).",
+                        agentAction: AgentActionRequest(type: "open_app", args: ["name": appName], reason: "Open \(appName)")
+                    )
+                }
                 let ok = openApp(named: appName)
                 return VoiceCommandResult(
                     handled: true,

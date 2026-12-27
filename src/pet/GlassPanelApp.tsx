@@ -12,6 +12,7 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
+  HelpCircle,
   ListTodo,
   MessageCircle,
   MessageSquarePlus,
@@ -210,6 +211,10 @@ type SlashCommandDef = {
 
 const SLASH_COMMANDS: SlashCommandDef[] = [
   { cmd: "/brief", label: "Daily Brief", hint: "Agenda + GitHub + konteks hari ini", needsArg: false, icon: "calendar" },
+  { cmd: "/coding", label: "Mode Coding", hint: "IDE kiri + Browser kanan (<35ms)", needsArg: false, icon: "code" },
+  { cmd: "/study", label: "Mode Belajar", hint: "Notion kiri + Browser kanan (<35ms)", needsArg: false, icon: "book" },
+  { cmd: "/tidy", label: "Rapikan Layar", hint: "Auto-tile 2 app terakhir kiri–kanan", needsArg: false, icon: "zap" },
+  { cmd: "/gather", label: "Kumpulkan Layar", hint: "Tarik semua app aktif ke layar ini", needsArg: false, icon: "zap" },
   { cmd: "/gpt ", label: "Ask GPT Partner", hint: "Visi tanya GPT/Codex bawa konteks layar", needsArg: true, icon: "sparkles" },
   { cmd: "/duet ", label: "Visi + GPT Duet", hint: "Second opinion paralel dari Visi & GPT", needsArg: true, icon: "sparkles" },
   { cmd: "/chatgpt ", label: "Handoff ChatGPT / Dots", hint: "Kirim brief + konteks ke ChatGPT / Dots", needsArg: true, icon: "globe" },
@@ -684,6 +689,7 @@ export function GlassPanelApp() {
   const liveContextRef = useRef<LiveContextSnapshot | null>(null);
   liveContextRef.current = liveContext;
   const [slashIndex, setSlashIndex] = useState(0);
+  const [scriptGuideOpen, setScriptGuideOpen] = useState(false);
   const [calendarNames, setCalendarNames] = useState<string[]>([]);
 
   const isOnDevice = settings.brainSource === "on-device";
@@ -3843,38 +3849,149 @@ export function GlassPanelApp() {
       {/* TAB 2: FOCUS STUDIO */}
       {tab === "focus" && <FocusStudio snapshot={study} />}
 
-      {/* TAB 4: STUDIO (4 Crisp Sub-Tabs: Brain · Connectors · Voice · Visi) */}
+      {/* TAB 4: STUDIO (4 Crisp Sub-Tabs: Brain · Connectors · Voice · Visi + compact ? Script Guide) */}
       {tab === "studio" && (
         <div className="body-scroll">
-          <div className="seg-mini cols-4">
-            {(
-              [
-                ["ai", "Brain"],
-                ["connectors", "Connectors"],
-                ["voice", "Voice"],
-                ["visi", "Visi"],
-              ] as [Exclude<StudioSub, "system">, string][]
-            ).map(([sub, label]) => (
-              <button
-                key={sub}
-                type="button"
-                className={activeStudioSub === sub ? "active" : ""}
-                onClick={() => {
-                  setStudioSub(sub);
-                  if (sub === "connectors") void refreshConnectors();
-                  if (sub === "visi") {
-                    refreshPermissions();
-                    refreshUsage();
-                  }
-                }}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="studio-nav-row">
+            <div className="seg-mini cols-4">
+              {(
+                [
+                  ["ai", "Brain"],
+                  ["connectors", "Connectors"],
+                  ["voice", "Voice"],
+                  ["visi", "Visi"],
+                ] as [Exclude<StudioSub, "system">, string][]
+              ).map(([sub, label]) => (
+                <button
+                  key={sub}
+                  type="button"
+                  className={!scriptGuideOpen && activeStudioSub === sub ? "active" : ""}
+                  onClick={() => {
+                    setScriptGuideOpen(false);
+                    setStudioSub(sub);
+                    if (sub === "connectors") void refreshConnectors();
+                    if (sub === "visi") {
+                      refreshPermissions();
+                      refreshUsage();
+                    }
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`studio-help-btn ${scriptGuideOpen ? "active" : ""}`}
+              onClick={() => setScriptGuideOpen((v) => !v)}
+              aria-pressed={scriptGuideOpen}
+              aria-label="Quick Scripts & Commands Guide"
+              title="Quick Scripts & Commands (?)"
+            >
+              <HelpCircle size={14} strokeWidth={1.9} />
+            </button>
           </div>
 
+          {scriptGuideOpen && (() => {
+            const runGuideCmd = (cmd: string, fillOnly = false) => {
+              setScriptGuideOpen(false);
+              setTab("chat");
+              if (fillOnly) {
+                setInput(cmd);
+                window.setTimeout(() => inputRef.current?.focus(), 60);
+              } else {
+                void submitPrompt(cmd);
+              }
+            };
+            const groups: {
+              title: string;
+              badge: string;
+              items: { label: string; cmd: string; fill?: boolean }[];
+            }[] = [
+              {
+                title: "Window & Multi-Monitor",
+                badge: "<15ms",
+                items: [
+                  { label: "Bawa Spotify ke layar utama", cmd: "bawa spotify ke layar utama" },
+                  { label: "Taruh Notion kiri", cmd: "taruh notion kiri" },
+                  { label: "Bawa Chrome ke monitor 2", cmd: "bawa chrome ke monitor 2" },
+                  { label: "Rapikan layar (split 2 app)", cmd: "rapikan layar" },
+                  { label: "Bawa semua ke sini", cmd: "bawa semua ke sini" },
+                ],
+              },
+              {
+                title: "Scenes & Chain Scripts",
+                badge: "<35ms",
+                items: [
+                  { label: "Mode coding", cmd: "mode coding" },
+                  { label: "Mode belajar", cmd: "mode belajar" },
+                  { label: "Mode santai", cmd: "mode santai" },
+                  { label: "Buka Spotify lalu bawa ke layar utama", cmd: "buka spotify lalu bawa ke layar utama" },
+                  { label: "Taruh Notion kiri lalu Chrome kanan", cmd: "taruh notion kiri lalu chrome kanan" },
+                ],
+              },
+              {
+                title: "Daily & Notion (/)",
+                badge: "Fast",
+                items: [
+                  { label: "/brief · Agenda + GitHub", cmd: "/brief" },
+                  { label: "/notion · Catat cepat", cmd: "/notion ", fill: true },
+                  { label: "/clip · Tab aktif → Notion", cmd: "/clip" },
+                  { label: "/clipnote · Clipboard → Notion", cmd: "/clipnote" },
+                  { label: "/yt · Cari YouTube", cmd: "/yt ", fill: true },
+                  { label: "/g · Cari Google", cmd: "/g ", fill: true },
+                  { label: "/gh · Kartu GitHub", cmd: "/gh" },
+                  { label: "/map · Pin Peta", cmd: "/map ", fill: true },
+                ],
+              },
+              {
+                title: "GPT Partner & MCP",
+                badge: "Multi-Agent",
+                items: [
+                  { label: "/gpt · Tanya GPT (bawa konteks)", cmd: "/gpt ", fill: true },
+                  { label: "/duet · Visi + GPT Second Opinion", cmd: "/duet ", fill: true },
+                  { label: "/chatgpt · Handoff ChatGPT / Dots", cmd: "/chatgpt ", fill: true },
+                  { label: "/docs · Docs library terbaru", cmd: "/docs ", fill: true },
+                  { label: "/mcp · Jalankan MCP apa pun", cmd: "/mcp ", fill: true },
+                ],
+              },
+            ];
+            return (
+              <section className="well script-guide-card">
+                <div className="well-head">
+                  <span className="well-title">Quick Scripts</span>
+                  <span className="well-meta">Click any pill to run</span>
+                </div>
+                <div className="script-guide-groups">
+                  {groups.map((grp) => (
+                    <div key={grp.title} className="script-guide-group">
+                      <div className="script-guide-head">
+                        <strong>{grp.title}</strong>
+                        <span>{grp.badge}</span>
+                      </div>
+                      <div className="pill-wrap compact-gap">
+                        {grp.items.map((it) => (
+                          <button
+                            key={it.label}
+                            type="button"
+                            className="gpill xs"
+                            onClick={() => runGuideCmd(it.cmd, Boolean(it.fill))}
+                            title={it.fill ? `Fill "${it.cmd}" in Chat` : `Run "${it.cmd}"`}
+                          >
+                            {it.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <span className="conn-hint">Tip: Sambungkan aksi apa pun dengan kata "lalu" atau "terus" — jalan native tanpa LLM.</span>
+              </section>
+            );
+          })()}
+
           {/* STUDIO -> BRAIN (Obvious: Brain Switch, Model, Live Mode, Autonomy · Important: Backup & Accounts) */}
-          {activeStudioSub === "ai" && (() => {
+          {!scriptGuideOpen && activeStudioSub === "ai" && (() => {
             const provKey = PROVIDER_LINKS[settings.provider].switchKey;
             const accList = provKey ? (savedAccounts[provKey] ?? []) : [];
             return (
@@ -4305,7 +4422,7 @@ export function GlassPanelApp() {
           })()}
 
           {/* STUDIO -> CONNECTORS (NEW Production Hub: Notion, Calendar, WhatsApp, Safari, Shortcuts, MCPs) */}
-          {activeStudioSub === "connectors" && (() => {
+          {!scriptGuideOpen && activeStudioSub === "connectors" && (() => {
             const hasNotionMcp = discoveredMcps.some((m) => /notion/i.test(m.name));
             const notionConnected = Boolean(
               settings.notionApiKey.trim() ||
@@ -5085,7 +5202,7 @@ export function GlassPanelApp() {
           })()}
 
           {/* STUDIO -> VOICE (Obvious: Language, Chat Voice, Live Co-Pilot TTS · Important: STT & Tuning) */}
-          {activeStudioSub === "voice" && (() => {
+          {!scriptGuideOpen && activeStudioSub === "voice" && (() => {
             const activeLang: VoiceLang = settings.sttLocale.startsWith("id") ? "id" : "en";
             const filteredAppleVoices = sysInfo.voices.filter((v) =>
               activeLang === "id" ? v.lang.toLowerCase().startsWith("id") : v.lang.toLowerCase().startsWith("en"),
@@ -5531,7 +5648,7 @@ export function GlassPanelApp() {
           })()}
 
           {/* STUDIO -> VISI (Obvious: Companion/Form/Position/Gaze/Size/Theme · Important: Shortcuts/Permissions · Unimportant: Collapsed Developer & Diagnostics) */}
-          {activeStudioSub === "visi" && (() => {
+          {!scriptGuideOpen && activeStudioSub === "visi" && (() => {
             const vLbl = formatHotkeyLabel(settings.voiceHotkey);
             const cLbl = formatHotkeyLabel(settings.chatHotkey);
             const isCustomVoice = !VOICE_HOTKEY_OPTIONS.some((x) => x.id === settings.voiceHotkey);

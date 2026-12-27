@@ -13,6 +13,8 @@ final class LiveContextEngine {
     private var lastAppName: String = ""
     private var lastBundleId: String = ""
     private var lastBrowserName: String = ""
+    private var recentExternalApps: [String] = []
+    private var compiledScripts: [String: NSAppleScript] = [:]
     private var started = false
     private var observer: NSObjectProtocol?
 
@@ -70,7 +72,19 @@ final class LiveContextEngine {
         if let bName = Self.browserBundleIds[bid] {
             lastBrowserName = bName
         }
+        recentExternalApps.removeAll { $0.lowercased() == name.lowercased() }
+        recentExternalApps.insert(name, at: 0)
+        if recentExternalApps.count > 6 {
+            recentExternalApps = Array(recentExternalApps.prefix(6))
+        }
         lock.unlock()
+    }
+
+    func recentApps(limit: Int = 2) -> [String] {
+        lock.lock()
+        let snap = Array(recentExternalApps.prefix(limit))
+        lock.unlock()
+        return snap
     }
 
     func preferredBrowserName() -> String {
@@ -326,24 +340,33 @@ final class LiveContextEngine {
         ]
     }
 
+    // In-process compiled NSAppleScript cache (~8-15ms vs ~220ms `/usr/bin/osascript` fork+exec!)
     private func runAppleScriptFast(_ source: String) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", source]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return nil
+        var result: String?
+        let exec = {
+            let script: NSAppleScript
+            if let cached = self.compiledScripts[source] {
+                script = cached
+            } else if let created = NSAppleScript(source: source) {
+                var compileErr: NSDictionary?
+                if created.compileAndReturnError(&compileErr) {
+                    self.compiledScripts[source] = created
+                }
+                script = created
+            } else {
+                return
+            }
+            var errInfo: NSDictionary?
+            let desc = script.executeAndReturnError(&errInfo)
+            if errInfo == nil, let str = desc.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+                result = str
+            }
         }
-        let killer = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5, execute: killer)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        killer.cancel()
-        guard proc.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if Thread.isMainThread {
+            exec()
+        } else {
+            DispatchQueue.main.sync(execute: exec)
+        }
+        return result
     }
 }

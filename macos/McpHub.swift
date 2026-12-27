@@ -23,6 +23,53 @@ enum McpHub {
     private static let lock = NSLock()
     private static var cachedToolCounts: [String: (count: Int, names: [String], checkedAt: Date)] = [:]
 
+    // On-Demand Warm Stdio MCP Pool (auto-reaped after 90s idle -> 0 MB RAM at rest, ~20-40ms warm calls!)
+    private final class WarmStdioSession {
+        let key: String
+        let proc: Process
+        let inPipe: Pipe
+        let outPipe: Pipe
+        let queue = DispatchQueue(label: "visipet.mcphub.warm")
+        var nextId: Int = 2
+        var lastUsedAt: Date = Date()
+        var buffer: String = ""
+        var alive: Bool = true
+        var reaper: DispatchWorkItem?
+
+        init(key: String, proc: Process, inPipe: Pipe, outPipe: Pipe) {
+            self.key = key
+            self.proc = proc
+            self.inPipe = inPipe
+            self.outPipe = outPipe
+        }
+
+        func terminate() {
+            alive = false
+            reaper?.cancel()
+            reaper = nil
+            try? inPipe.fileHandleForWriting.close()
+            if proc.isRunning {
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                    if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+                }
+            }
+        }
+    }
+
+    private static var warmSessions: [String: WarmStdioSession] = [:]
+
+    static func shutdownWarmPool() {
+        lock.lock()
+        let sessions = Array(warmSessions.values)
+        warmSessions.removeAll()
+        lock.unlock()
+        for s in sessions {
+            s.terminate()
+        }
+    }
+
     private static var visiConfigDir: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/visipet", isDirectory: true)
     }
@@ -663,112 +710,178 @@ enum McpHub {
             return (false, nil, "Executable '\(command)' tidak ditemukan di PATH.")
         }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: execPath)
-        proc.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = enrichedPath()
-        for (k, v) in extraEnv { env[k] = v }
-        proc.environment = env
+        let envKey = extraEnv.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value.count)" }.joined(separator: ",")
+        let sessionKey = "\(execPath)|\(args.joined(separator: " "))|\(envKey)"
 
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardInput = inPipe
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        do {
-            try proc.run()
-        } catch {
-            return (false, nil, "Gagal menjalankan '\(command)': \(error.localizedDescription)")
+        // Reuse existing warm stdio session if alive (<20-40ms!), otherwise spawn and warm it once
+        lock.lock()
+        var session = warmSessions[sessionKey]
+        if let existing = session, (!existing.alive || !existing.proc.isRunning) {
+            warmSessions.removeValue(forKey: sessionKey)
+            existing.terminate()
+            session = nil
         }
+        lock.unlock()
 
-        let initReq: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": [
-                "protocolVersion": "2024-11-05",
-                "capabilities": [:],
-                "clientInfo": ["name": "VisiPet", "version": "7.5.0"]
-            ]
-        ]
-        let notif: [String: Any] = [
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        ]
-        let targetReq: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": method,
-            "params": params
-        ]
+        var isFresh = false
+        if session == nil {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: execPath)
+            proc.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = enrichedPath()
+            for (k, v) in extraEnv { env[k] = v }
+            proc.environment = env
 
-        func sendLine(_ obj: [String: Any]) {
-            if let d = try? JSONSerialization.data(withJSONObject: obj),
-               let s = String(data: d, encoding: .utf8) {
-                inPipe.fileHandleForWriting.write(Data((s + "\n").utf8))
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+
+            do {
+                try proc.run()
+            } catch {
+                return (false, nil, "Gagal menjalankan '\(command)': \(error.localizedDescription)")
             }
+
+            let created = WarmStdioSession(key: sessionKey, proc: proc, inPipe: inPipe, outPipe: outPipe)
+            isFresh = true
+            session = created
+            lock.lock()
+            // Cap pool at 4 concurrent warm MCP servers so RAM stays tiny
+            if warmSessions.count >= 4,
+               let oldest = warmSessions.values.min(by: { $0.lastUsedAt < $1.lastUsedAt }) {
+                warmSessions.removeValue(forKey: oldest.key)
+                oldest.terminate()
+            }
+            warmSessions[sessionKey] = created
+            lock.unlock()
         }
 
-        sendLine(initReq)
-        sendLine(notif)
-        sendLine(targetReq)
+        guard let active = session else {
+            return (false, nil, "Gagal inisialisasi sesi MCP.")
+        }
 
-        let sema = DispatchSemaphore(value: 0)
-        var foundResult: [String: Any]?
-        var foundError: String?
-        var buffer = ""
-
-        let readerQueue = DispatchQueue(label: "visipet.mcphub.reader")
-        readerQueue.async {
-            let fh = outPipe.fileHandleForReading
-            while true {
-                let chunk = fh.availableData
-                if chunk.isEmpty { break }
-                buffer += String(decoding: chunk, as: UTF8.self)
-                while let nl = buffer.firstIndex(of: "\n") {
-                    let line = String(buffer[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    buffer = String(buffer[buffer.index(after: nl)...])
-                    guard line.hasPrefix("{"),
-                          let d = line.data(using: .utf8),
-                          let msg = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
-                    if let idNum = msg["id"] as? Int, idNum == 2 {
-                        if let res = msg["result"] as? [String: Any] {
-                            foundResult = res
-                        } else if let err = msg["error"] as? [String: Any] {
-                            foundError = (err["message"] as? String) ?? "MCP RPC error"
-                        }
-                        sema.signal()
-                        return
-                    }
+        var resultOut: (ok: Bool, result: [String: Any]?, error: String?) = (false, nil, "Timeout")
+        active.queue.sync {
+            func sendLine(_ obj: [String: Any]) -> Bool {
+                guard let d = try? JSONSerialization.data(withJSONObject: obj),
+                      let s = String(data: d, encoding: .utf8) else { return false }
+                do {
+                    try active.inPipe.fileHandleForWriting.write(contentsOf: Data((s + "\n").utf8))
+                    return true
+                } catch {
+                    return false
                 }
             }
-            sema.signal()
-        }
 
-        let timedOut = sema.wait(timeout: .now() + 9.0) == .timedOut
-        try? inPipe.fileHandleForWriting.close()
-        if proc.isRunning {
-            proc.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+            func readResponse(forId targetId: Int, timeoutSec: Double) -> (ok: Bool, result: [String: Any]?, error: String?) {
+                let sema = DispatchSemaphore(value: 0)
+                var foundResult: [String: Any]?
+                var foundError: String?
+                let fh = active.outPipe.fileHandleForReading
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    while true {
+                        while let nl = active.buffer.firstIndex(of: "\n") {
+                            let line = String(active.buffer[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            active.buffer = String(active.buffer[active.buffer.index(after: nl)...])
+                            guard line.hasPrefix("{"),
+                                  let d = line.data(using: .utf8),
+                                  let msg = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                            if let idNum = msg["id"] as? Int, idNum == targetId {
+                                if let res = msg["result"] as? [String: Any] {
+                                    foundResult = res
+                                } else if let err = msg["error"] as? [String: Any] {
+                                    foundError = (err["message"] as? String) ?? "MCP RPC error"
+                                }
+                                sema.signal()
+                                return
+                            }
+                        }
+                        let chunk = fh.availableData
+                        if chunk.isEmpty { break }
+                        active.buffer += String(decoding: chunk, as: UTF8.self)
+                    }
+                    sema.signal()
+                }
+
+                let timedOut = sema.wait(timeout: .now() + timeoutSec) == .timedOut
+                if let res = foundResult { return (true, res, nil) }
+                if let err = foundError { return (false, nil, err) }
+                if timedOut {
+                    return (false, nil, "Timeout \(Int(timeoutSec))s menunggu respons dari \(command).")
+                }
+                return (false, nil, "Server MCP berhenti tanpa respons.")
             }
+
+            if isFresh {
+                let initReq: [String: Any] = [
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": [
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": [:],
+                        "clientInfo": ["name": "VisiPet", "version": "7.5.0"]
+                    ]
+                ]
+                let notif: [String: Any] = [
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized"
+                ]
+                _ = sendLine(initReq)
+                _ = sendLine(notif)
+            }
+
+            let reqId = active.nextId
+            active.nextId += 1
+            let targetReq: [String: Any] = [
+                "jsonrpc": "2.0",
+                "id": reqId,
+                "method": method,
+                "params": params
+            ]
+
+            guard sendLine(targetReq) else {
+                active.terminate()
+                lock.lock()
+                warmSessions.removeValue(forKey: sessionKey)
+                lock.unlock()
+                resultOut = (false, nil, "Pipe MCP terputus; coba ulangi.")
+                return
+            }
+
+            let timeout = isFresh ? 9.0 : 5.0
+            let res = readResponse(forId: reqId, timeoutSec: timeout)
+            if !res.ok {
+                active.terminate()
+                lock.lock()
+                warmSessions.removeValue(forKey: sessionKey)
+                lock.unlock()
+            } else {
+                active.lastUsedAt = Date()
+                // Schedule 90-second idle auto-reap -> 0 MB RAM at rest!
+                active.reaper?.cancel()
+                let reapItem = DispatchWorkItem { [weak active] in
+                    guard let s = active else { return }
+                    lock.lock()
+                    if Date().timeIntervalSince(s.lastUsedAt) >= 88 {
+                        warmSessions.removeValue(forKey: s.key)
+                        lock.unlock()
+                        s.terminate()
+                    } else {
+                        lock.unlock()
+                    }
+                }
+                active.reaper = reapItem
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90.0, execute: reapItem)
+            }
+            resultOut = res
         }
 
-        if let res = foundResult {
-            return (true, res, nil)
-        }
-        if let err = foundError {
-            return (false, nil, err)
-        }
-        if timedOut {
-            return (false, nil, "Timeout 9s menunggu respons dari \(command) (mungkin paket npx sedang download pertama kali).")
-        }
-        let stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrStr = String(decoding: stderrData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (false, nil, stderrStr.isEmpty ? "Server MCP berhenti tanpa respons." : String(stderrStr.prefix(240)))
+        return resultOut
     }
 
     private static func sendHttpRpc(

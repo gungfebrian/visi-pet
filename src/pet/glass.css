@@ -4270,6 +4270,73 @@ button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
   font-size: 10.5px;
 }
 
+.studio-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio-nav-row .seg-mini {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-help-btn {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.studio-help-btn:hover,
+.studio-help-btn.active {
+  background: rgba(110, 231, 183, 0.18);
+  border-color: rgba(110, 231, 183, 0.42);
+  color: #a7f3d0;
+}
+
+.script-guide-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.script-guide-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.script-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+}
+
+.script-guide-head strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.script-guide-head span {
+  font-size: 9.5px;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
 @keyframes vpSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

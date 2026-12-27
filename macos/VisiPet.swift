@@ -243,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         pilot.setSkydiveSession(active: false)
         voiceEngine.setSkydiveContinuous(false, locale: voicePrefs.sttLocale, sttEngine: voicePrefs.sttEngine)
         pilot.cancel()
+        McpHub.shutdownWarmPool()
         studyEngine.stop()
         behaviorEngine.stop()
         voiceEngine.stopSpeaking()
