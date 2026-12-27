@@ -630,6 +630,8 @@ export function PetStage() {
   const [manualGenre, setManualGenre] = useState<MusicGenreKey>("pop");
   const [manualBpm, setManualBpm] = useState(114);
   const [chatTyping, setChatTyping] = useState(false);
+  const [mouseIdleAlive, setMouseIdleAlive] = useState(true);
+  const mouseIdleTimerRef = useRef<number | null>(null);
   const sttListeningRef = useRef(false);
   const realSpeechActiveRef = useRef(false);
   const idleAnticActiveRef = useRef(false);
@@ -686,7 +688,7 @@ export function PetStage() {
     } else if (gazeModeRef.current === "page") {
       nx = Math.max(-1, Math.min(1, pageTargetRef.current.x + pageMicroRef.current.x));
       ny = Math.max(-1, Math.min(1, pageTargetRef.current.y + pageMicroRef.current.y));
-    } else if (gazeModeRef.current === "wander") {
+    } else if (gazeModeRef.current === "wander" || gazeModeRef.current === "mouse") {
       nx = Math.max(-1, Math.min(1, wanderTargetRef.current.x));
       ny = Math.max(-1, Math.min(1, wanderTargetRef.current.y));
     }
@@ -946,7 +948,7 @@ export function PetStage() {
             pageMicroRef.current = { x: side * (0.68 + Math.random() * 0.28), y: 0.52 + Math.random() * 0.3 };
             wanderTargetRef.current = { ...pageMicroRef.current };
             syncGazeAnchor();
-          } else if (gazeModeRef.current === "page" || gazeModeRef.current === "wander") {
+          } else if (gazeModeRef.current === "page" || gazeModeRef.current === "wander" || gazeModeRef.current === "mouse") {
             const roll = Math.random();
             if (roll < 0.24) {
               // Direct warm eye-contact with the user!
@@ -1085,10 +1087,15 @@ export function PetStage() {
       visiRef.current.voice(level);
     };
 
-    // Only responds when gazeMode === "mouse"
+    // Only responds when gazeMode === "mouse": follows cursor live, then seamlessly hands back to 3D alive saccades after 2.2s stillness!
     win.__visiGaze = (clientX, clientY) => {
       if (gazeModeRef.current !== "mouse") return;
       markAliveWake(1800);
+      setMouseIdleAlive(false);
+      if (mouseIdleTimerRef.current) window.clearTimeout(mouseIdleTimerRef.current);
+      mouseIdleTimerRef.current = window.setTimeout(() => {
+        setMouseIdleAlive(true);
+      }, 2200);
       window.dispatchEvent(
         new PointerEvent("pointermove", {
           clientX,
@@ -1431,7 +1438,7 @@ export function PetStage() {
     // Sync saved boot size to Swift immediately so window & canvas NEVER desync or crop!
     postHost({ type: "petReady", size: boot.petSize, gazeMode: boot.gazeMode });
     return () => {
-      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef, typingTimerRef]) {
+      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef, typingTimerRef, mouseIdleTimerRef]) {
         if (timer.current !== null) window.clearTimeout(timer.current);
       }
       if (speakChoreoTimerRef.current !== null) window.clearInterval(speakChoreoTimerRef.current);
@@ -1505,8 +1512,15 @@ export function PetStage() {
     }
   }
 
-  // In page/wander mode OR while vibing to music: pass DOM RefObject (unlocks 120Hz spring head-sway + natural blinking!)
-  const visiTarget = gazeMode === "page" || gazeMode === "wander" || isVibing ? gazeAnchorRef : null;
+  // Unlock full 120Hz spring head-turns & alive saccades in page, wander, vibing, typing, OR whenever cursor rests in mouse mode!
+  const visiTarget =
+    gazeMode === "page" ||
+    gazeMode === "wander" ||
+    isVibing ||
+    chatTyping ||
+    (gazeMode === "mouse" && mouseIdleAlive)
+      ? gazeAnchorRef
+      : null;
 
   const studyPct =
     studyBar && studyBar.totalSec > 0
