@@ -982,7 +982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func startNowPlayingWatcher() {
         nowPlayingTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             guard let self, !self.isSnoozed, self.petPanel.isVisible else { return }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let np = LiveContextEngine.shared.detectNowPlaying()
@@ -1007,7 +1007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             }
         }
-        timer.tolerance = 0.5
+        timer.tolerance = 1.0
         nowPlayingTimer = timer
     }
 
@@ -1594,7 +1594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 return
             }
             if self.gazeTimer != nil { return }
-            self.gazeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+            self.gazeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 16.0, repeats: true) { [weak self] _ in
                 guard let self = self,
                       self.petPanel.isVisible,
                       !self.isDragging,

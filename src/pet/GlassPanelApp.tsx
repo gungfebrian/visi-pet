@@ -212,6 +212,7 @@ type SlashCommandDef = {
 
 const SLASH_COMMANDS: SlashCommandDef[] = [
   { cmd: "/brief", label: "Daily Brief", hint: "Agenda + GitHub + konteks hari ini", needsArg: false, icon: "calendar" },
+  { cmd: "/perf", label: "Mac Performance", hint: "Cek Unified Memory, CPU & RAM live", needsArg: false, icon: "zap" },
   { cmd: "/coding", label: "Mode Coding", hint: "IDE kiri + Browser kanan (<35ms)", needsArg: false, icon: "code" },
   { cmd: "/study", label: "Mode Belajar", hint: "Notion kiri + Browser kanan (<35ms)", needsArg: false, icon: "book" },
   { cmd: "/tidy", label: "Rapikan Layar", hint: "Auto-tile 2 app terakhir kiri–kanan", needsArg: false, icon: "zap" },
@@ -2990,7 +2991,7 @@ export function GlassPanelApp() {
                     <>
                       {" · "}
                       {pet.fps} fps
-                      {metrics ? ` · ${metrics.appRamMB}MB` : ""}
+                      {metrics ? ` · ${metrics.appRamMB}MB · Mac ${metrics.macMemPct}%` : ""}
                     </>
                   )}
                 </>
@@ -4020,6 +4021,7 @@ export function GlassPanelApp() {
                 badge: "Fast",
                 items: [
                   { label: "/brief · Agenda + GitHub", cmd: "/brief" },
+                  { label: "/perf · Mac Performance", cmd: "/perf" },
                   { label: "/notion · Catat cepat", cmd: "/notion ", fill: true },
                   { label: "/clip · Tab aktif → Notion", cmd: "/clip" },
                   { label: "/clipnote · Clipboard → Notion", cmd: "/clipnote" },

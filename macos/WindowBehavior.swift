@@ -109,21 +109,21 @@ final class WindowBehaviorEngine {
     }
 
     private func updateMotionRate(active: Bool) {
-        let interval = 1.0 / (active ? 60.0 : 12.0)
+        let interval = 1.0 / (active ? 60.0 : 8.0)
         guard !suspended, fastMotion != active else { return }
         fastMotion = active
         motionTimer?.invalidate()
         motionTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.tickMotion()
         }
-        motionTimer?.tolerance = interval * 0.12
+        motionTimer?.tolerance = active ? (interval * 0.12) : 0.035
     }
 
     private func startTimers() {
         guard !suspended else { return }
-        updateMotionRate(active: true)
+        updateMotionRate(active: false)
 
-        windowTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+        windowTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self = self, !self.isPausedByInteraction() else { return }
             if self.config.moveMode == "perch" || self.config.gazeMode == "page" {
                 self.syncActiveWindowAsync()
@@ -131,7 +131,7 @@ final class WindowBehaviorEngine {
                 self.updateNotchTarget()
             }
         }
-        windowTimer?.tolerance = 0.15
+        windowTimer?.tolerance = 0.45
     }
 
     func stop() {
@@ -270,7 +270,12 @@ final class WindowBehaviorEngine {
     }
 
     func updateNotchTarget() {
-        targetOrigin = computeNotchOrigin(for: getPetFrame())
+        let current = getPetFrame()
+        let dest = computeNotchOrigin(for: current)
+        // Avoid spinning motionTimer to 60Hz when Visi is already settled at the notch!
+        if hypot(dest.x - current.origin.x, dest.y - current.origin.y) > 1.5 {
+            targetOrigin = dest
+        }
     }
 
     private func handleFrontmostApp(_ app: NSRunningApplication) {

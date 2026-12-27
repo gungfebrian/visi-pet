@@ -1009,7 +1009,7 @@ export function PetStage() {
           v.state.activity === "idle" &&
           v.state.form === "figure"
         ) {
-          boostFps(2600);
+          // Stay at cinema-smooth 24Hz during passive idle antics (no unnecessary 60Hz GPU spikes!)
           const roll = Math.random();
           if (roll < 0.28) {
             // Curious head-tilt + uneven inquiring eyes + real WebGL `tilt` accent!

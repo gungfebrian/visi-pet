@@ -616,9 +616,15 @@ body,
    Singularity Warp Portal FX (Black-Hole Suction -> White-Hole Pop)
    ============================================================ */
 .pet-avatar-wrap {
-  will-change: transform, opacity, filter;
   transform-origin: 50% 54%;
   transition: filter 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-avatar-wrap.portal-depart,
+.pet-avatar-wrap.portal-arrive,
+.pet-avatar-wrap.is-vibing,
+.pet-avatar-wrap.is-typing-react {
+  will-change: transform;
 }
 
 .pet-avatar-wrap.portal-depart {
@@ -632,8 +638,9 @@ body,
 /* ============================================================
    Organic Alive Breathing Float, Chat Typing Lean & Music Groove
    ============================================================ */
+/* Idle breathing is already rendered natively inside WebGL shader (uBreath) -> zero extra 60Hz CSS compositing! */
 .pet-avatar-wrap.is-alive-float {
-  animation: visiAliveFloat 4.8s ease-in-out infinite;
+  animation: none;
 }
 
 .pet-avatar-wrap.is-typing-react {

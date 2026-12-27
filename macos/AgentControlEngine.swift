@@ -254,7 +254,7 @@ final class AgentControlEngine {
 
         // Category permission checks (Full Access unlocks ALL capabilities cleanly whenever Gung commands it!)
         switch req.type {
-        case "daily_brief", "gpt_ask", "gpt_duet", "chatgpt_handoff":
+        case "daily_brief", "gpt_ask", "gpt_duet", "chatgpt_handoff", "mac_perf":
             break // Safe read-only brief & sandboxed GPT partner consultation / handoff
         case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open", "workspace_scene", "compound_actions":
             guard isFullAccess || p.allowAppsAndWindows else {
@@ -491,6 +491,42 @@ final class AgentControlEngine {
 
             case "daily_brief":
                 Self.buildDailyBrief(completion: completion)
+
+            case "mac_perf":
+                SystemMetricsBridge.collectMetrics(
+                    agyPid: CliBridge.antigravityWorkerPid(),
+                    ttsPid: nil,
+                    mlxPid: CliBridge.mlxWorkerPid()
+                ) { snap in
+                    let appRam = (snap["appRamMB"] as? Int) ?? 0
+                    let appCpu = (snap["appCpuPct"] as? Double) ?? 0
+                    let usedGB = (snap["macUsedGB"] as? Double) ?? 0
+                    let totalGB = (snap["macTotalGB"] as? Double) ?? 0
+                    let memPct = (snap["macMemPct"] as? Int) ?? 0
+                    let agyOn = (snap["agyRunning"] as? Bool) == true
+                    let agyRam = (snap["agyRamMB"] as? Int) ?? 0
+                    let mlxOn = (snap["mlxRunning"] as? Bool) == true
+                    let mlxRam = (snap["mlxRamMB"] as? Int) ?? 0
+                    let ollamaOn = (snap["ollamaRunning"] as? Bool) == true
+                    let ollamaRam = (snap["ollamaRamMB"] as? Int) ?? 0
+                    let workers = [
+                        agyOn ? "Agy \(agyRam)MB" : "Agy Off",
+                        mlxOn ? "MLX \(mlxRam)MB" : "MLX 0MB",
+                        ollamaOn ? "Ollama \(ollamaRam)MB" : "Ollama Off"
+                    ].joined(separator: " · ")
+                    let msg = """
+                    **Mac Performance**
+                    - **Unified Memory:** \(String(format: "%.1f", usedGB)) / \(String(format: "%.0f", totalGB)) GB (\(memPct)%)
+                    - **VisiPet App:** \(appRam) MB RAM · \(String(format: "%.1f", appCpu))% CPU
+                    - **AI Workers:** \(workers)
+                    """
+                    completion(AgentActionOutcome(
+                        ok: true,
+                        message: msg,
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                }
 
             case "gpt_ask":
                 let task = (req.args["task"] ?? req.args["query"] ?? req.reason).trimmingCharacters(in: .whitespacesAndNewlines)

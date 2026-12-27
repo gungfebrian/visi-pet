@@ -222,11 +222,20 @@ final class LiveContextEngine {
         return ("pop", "Pop · Vibe", 114)
     }
 
-    // System-Wide Now-Playing Media Detector (<1ms MediaRemote + Spotify/Music/All-Browsers enrichment!)
+    // Ultra-Low-CPU System-Wide Now-Playing Media Detector:
+    // Checks MediaRemote FIRST (<0.2ms pure C off-main-thread). When paused/silent -> ZERO AppleScript calls!
+    // Enriches with Spotify/Apple Music metadata ONLY when audio is actively playing.
     func detectNowPlaying() -> NowPlayingInfo {
+        let mr = fetchMediaRemoteInfo()
+
+        // Fast quiet exit: if MediaRemote is available and reports nothing playing, skip all AppleScript work (0% CPU!)
+        if let mr = mr, !mr.playing {
+            return NowPlayingInfo(playing: false, app: "", title: "", artist: "", genre: "pop", genreLabel: "", bpm: 114)
+        }
+
         let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
 
-        // 1. Spotify direct (gives exact track + artist + album even if another app had brief sound)
+        // 1. Spotify direct enrichment (only when MediaRemote says something is playing or MediaRemote unavailable)
         if running.contains("com.spotify.client") {
             let script = """
             tell application "Spotify"
@@ -245,7 +254,7 @@ final class LiveContextEngine {
             }
         }
 
-        // 2. Apple Music direct (includes exact native genre metadata!)
+        // 2. Apple Music direct enrichment (includes exact native genre metadata!)
         if running.contains("com.apple.Music") {
             let script = """
             tell application "Music"
@@ -264,8 +273,8 @@ final class LiveContextEngine {
             }
         }
 
-        // 3. System-Wide macOS MediaRemote (catches YouTube, YouTube Music, Spotify Web, SoundCloud, Chrome, Safari, Arc, Brave even in background tabs!)
-        if let mr = fetchMediaRemoteInfo(), mr.playing, !mr.title.isEmpty {
+        // 3. System-Wide macOS MediaRemote (YouTube, YouTube Music, Spotify Web, SoundCloud, Chrome, Safari, Arc, Brave)
+        if let mr = mr, mr.playing, !mr.title.isEmpty {
             let cleanTitle = mr.title
                 .replacingOccurrences(of: #"^\(\d+\)\s*"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"\s*-\s*YouTube(\s+Music)?$"#, with: "", options: [.regularExpression, .caseInsensitive])

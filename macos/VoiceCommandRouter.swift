@@ -240,7 +240,16 @@ enum VoiceCommandRouter {
 
         // 0-CONN. 1-Command Connectors Fast-Path (<15ms: Notion, Calendar, WhatsApp, Safari)
 
-        // 0-CONN-A. Daily Cognitive-Load Slash & One-Shot Workflows (/brief, /clip, /clipnote, /yt, /g, /gh, /map, /docs, /mcp)
+        // 0-CONN-A. Daily Cognitive-Load Slash & One-Shot Workflows (/brief, /perf, /clip, /clipnote, /yt, /g, /gh, /map, /docs, /mcp)
+        if cmdLow == "/perf" || cmdLow == "cek performa" || cmdLow == "cek performa mac" || cmdLow == "performa mac" || cmdLow == "mac performance" || cmdLow == "cek ram" || cmdLow == "cek cpu" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mengecek performa Mac kamu, Gung...",
+                visiCmd: ["feeling": "curious", "hold": 2.0, "accent": "soft-nod", "pill": "Mac Perf", "pillDuration": 1800],
+                agentAction: AgentActionRequest(type: "mac_perf", args: [:], reason: "Check Mac performance")
+            )
+        }
+
         if cmdLow == "/brief" || cmdLow == "brief hari ini" || cmdLow == "daily brief" || cmdLow == "morning brief" || cmdLow == "ringkasan hari ini" || cmdLow == "briefing hari ini" {
             return VoiceCommandResult(
                 handled: true,
