@@ -443,7 +443,17 @@ export function PetStage() {
     mode: "drive",
     muted: false,
   });
+  const [nowPlaying, setNowPlaying] = useState<{ playing: boolean; app: string; title: string; artist: string }>({
+    playing: false,
+    app: "",
+    title: "",
+    artist: "",
+  });
+  const [manualGroove, setManualGroove] = useState(false);
+  const [chatTyping, setChatTyping] = useState(false);
   const sttListeningRef = useRef(false);
+  const typingTimerRef = useRef<number | null>(null);
+  const grooveStepRef = useRef(0);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
   const gazeAnchorRef = useRef<HTMLDivElement>(null);
@@ -574,6 +584,56 @@ export function PetStage() {
     const timer = window.setInterval(publish, 500);
     return () => window.clearInterval(timer);
   }, [glassOpen, paused]);
+
+  const isVibing = (nowPlaying.playing || manualGroove) && !paused && !dragging && !sttListening;
+
+  // Music Groove Choreography: organic 3D head sway ("geleng-geleng menikmati lagu") + rhythmic accents!
+  useEffect(() => {
+    if (!isVibing) return;
+    markAliveWake(4000);
+    const v = visiRef.current;
+    if (v.state.activity === "idle" && v.state.form === "figure") {
+      v.feel("delighted", { hold: 2.6, over: 0.4 });
+      v.accent("up-nod");
+    }
+
+    // Rhythmic figure-8 gaze anchor sway (~116 BPM half-beat) drives visi-react's 120Hz spring head tracking!
+    const swayPattern = [
+      { x: -0.52, y: 0.14 },
+      { x: 0.0, y: -0.18 },
+      { x: 0.52, y: 0.14 },
+      { x: 0.0, y: -0.14 },
+    ];
+    const swayTimer = window.setInterval(() => {
+      if (sleepingRef.current) return;
+      boostFps(1500);
+      const step = grooveStepRef.current % swayPattern.length;
+      grooveStepRef.current += 1;
+      const pt = swayPattern[step];
+      pageMicroRef.current = { x: pt.x, y: pt.y };
+      wanderTargetRef.current = { x: pt.x, y: pt.y };
+      syncGazeAnchor();
+    }, 520);
+
+    // Occasional expressive head-tilt / nod while vibing (never interrupts active speech/thinking!)
+    const accentCycle: AccentName[] = ["tilt", "soft-nod", "up-nod", "tilt"];
+    let accentIdx = 0;
+    const accentTimer = window.setInterval(() => {
+      const curr = visiRef.current;
+      if (curr.state.activity === "idle" && curr.state.form === "figure" && !sleepingRef.current) {
+        curr.feel(accentIdx % 2 === 0 ? "delighted" : "warm", { hold: 2.4, over: 0.45 });
+        curr.accent(accentCycle[accentIdx % accentCycle.length]);
+        accentIdx += 1;
+      }
+    }, 2400);
+
+    return () => {
+      window.clearInterval(swayTimer);
+      window.clearInterval(accentTimer);
+      pageMicroRef.current = { x: 0, y: 0 };
+      syncGazeAnchor();
+    };
+  }, [isVibing]);
 
   // 3-Tier Organic Alive Engine (ZERO React re-renders on gaze ticks!)
   useEffect(() => {
@@ -717,6 +777,44 @@ export function PetStage() {
           muted: typeof s.muted === "boolean" ? s.muted : prev.muted,
         }));
         if (s.active === true) markAliveWake(2400);
+        if (Object.keys(cmd).length === 1) return;
+      }
+
+      if (cmd.nowPlaying && typeof cmd.nowPlaying === "object") {
+        const np = cmd.nowPlaying as Record<string, unknown>;
+        const nextPlaying = Boolean(np.playing);
+        const nextTitle = typeof np.title === "string" ? np.title : "";
+        const nextArtist = typeof np.artist === "string" ? np.artist : "";
+        const nextApp = typeof np.app === "string" ? np.app : "";
+        setNowPlaying((prev) => {
+          if (nextPlaying && (!prev.playing || prev.title !== nextTitle) && nextTitle) {
+            const shortSong = nextTitle.length > 18 ? `${nextTitle.slice(0, 17)}…` : nextTitle;
+            showPill(`Vibing · ${shortSong}`, 2800);
+          }
+          return { playing: nextPlaying, app: nextApp, title: nextTitle, artist: nextArtist };
+        });
+        if (nextPlaying) markAliveWake(3000);
+        if (Object.keys(cmd).length === 1) return;
+      }
+
+      if (typeof cmd.musicGroove === "boolean") {
+        setManualGroove(cmd.musicGroove);
+        if (cmd.musicGroove) markAliveWake(3000);
+      }
+
+      if (typeof cmd.chatTyping === "boolean") {
+        if (typingTimerRef.current) {
+          window.clearTimeout(typingTimerRef.current);
+          typingTimerRef.current = null;
+        }
+        setChatTyping(cmd.chatTyping);
+        if (cmd.chatTyping) {
+          markAliveWake(2200);
+          if (v.state.activity === "idle" && v.state.form === "figure") {
+            v.feel("curious", { hold: 1.8, over: 0.35 });
+          }
+          typingTimerRef.current = window.setTimeout(() => setChatTyping(false), 1800);
+        }
         if (Object.keys(cmd).length === 1) return;
       }
       markAliveWake(2400);
@@ -912,7 +1010,7 @@ export function PetStage() {
     // Sync saved boot size to Swift immediately so window & canvas NEVER desync or crop!
     postHost({ type: "petReady", size: boot.petSize, gazeMode: boot.gazeMode });
     return () => {
-      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef]) {
+      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef, typingTimerRef]) {
         if (timer.current !== null) window.clearTimeout(timer.current);
       }
       if (speakChoreoTimerRef.current !== null) window.clearInterval(speakChoreoTimerRef.current);
@@ -977,9 +1075,8 @@ export function PetStage() {
     }
   }
 
-  // In page/wander mode: pass DOM RefObject (unlocks 120Hz spring smoothing + natural blinking, 100% cursor-free!)
-  // In mouse/still mode: pass null (mouse uses followPointer; still looks calmly ahead while still blinking!)
-  const visiTarget = gazeMode === "page" || gazeMode === "wander" ? gazeAnchorRef : null;
+  // In page/wander mode OR while vibing to music: pass DOM RefObject (unlocks 120Hz spring head-sway + natural blinking!)
+  const visiTarget = gazeMode === "page" || gazeMode === "wander" || isVibing ? gazeAnchorRef : null;
 
   const studyPct =
     studyBar && studyBar.totalSec > 0
@@ -1093,8 +1190,21 @@ export function PetStage() {
         </div>
       ) : null}
       {portalPhase !== "idle" && <TeleportParticles phase={portalPhase} />}
+      {isVibing && (
+        <div className="visi-music-notes" aria-hidden="true">
+          <svg className="vnote vnote-1" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+          <svg className="vnote vnote-2" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 18V5l10-2v11" />
+            <circle cx="6" cy="18" r="3" />
+          </svg>
+        </div>
+      )}
       <div
-        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""}`}
+        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${isVibing ? "is-vibing" : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
         style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
         onPointerDown={onAvatarPointerDown}
         onPointerMove={onAvatarPointerMove}

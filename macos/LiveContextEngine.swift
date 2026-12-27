@@ -87,6 +87,60 @@ final class LiveContextEngine {
         return snap
     }
 
+    // Ultra-lightweight Now-Playing Music Detector (0.01ms when no music app is running; ~8ms cached NSAppleScript when playing)
+    func detectNowPlaying() -> (playing: Bool, app: String, title: String, artist: String) {
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
+
+        if running.contains("com.spotify.client") {
+            let script = """
+            tell application "Spotify"
+                if player state is playing then
+                    return (name of current track) & "|||" & (artist of current track)
+                end if
+            end tell
+            """
+            if let raw = runAppleScriptFast(script), !raw.isEmpty {
+                let parts = raw.components(separatedBy: "|||")
+                let title = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Spotify"
+                let artist = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                return (true, "Spotify", title, artist)
+            }
+        }
+
+        if running.contains("com.apple.Music") {
+            let script = """
+            tell application "Music"
+                if player state is playing then
+                    return (name of current track) & "|||" & (artist of current track)
+                end if
+            end tell
+            """
+            if let raw = runAppleScriptFast(script), !raw.isEmpty {
+                let parts = raw.components(separatedBy: "|||")
+                let title = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Apple Music"
+                let artist = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                return (true, "Apple Music", title, artist)
+            }
+        }
+
+        // Also detect YouTube Music / Spotify Web / YouTube watch if active browser tab is playing music
+        lock.lock()
+        let lastBid = lastBundleId
+        lock.unlock()
+        if let bName = Self.browserBundleIds[lastBid], let tab = activeBrowserTab(preferred: bName) {
+            let lowUrl = tab.url.lowercased()
+            if lowUrl.contains("music.youtube.com") || lowUrl.contains("open.spotify.com") || lowUrl.contains("soundcloud.com") || (lowUrl.contains("youtube.com/watch") && (tab.title.lowercased().contains("music") || tab.title.lowercased().contains("lofi") || tab.title.lowercased().contains("lo-fi") || tab.title.lowercased().contains("beats") || tab.title.lowercased().contains("playlist") || tab.title.lowercased().contains("song") || tab.title.lowercased().contains("official") || tab.title.lowercased().contains("mix") || tab.title.lowercased().contains("live"))) {
+                let cleanTitle = tab.title
+                    .replacingOccurrences(of: #"^\(\d+\)\s*"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"\s*-\s*YouTube(\s+Music)?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return (true, lowUrl.contains("spotify") ? "Spotify Web" : "YouTube", cleanTitle.isEmpty ? "Music" : cleanTitle, "")
+            }
+        }
+
+        return (false, "", "", "")
+    }
+
     func preferredBrowserName() -> String {
         lock.lock()
         let remembered = lastBrowserName

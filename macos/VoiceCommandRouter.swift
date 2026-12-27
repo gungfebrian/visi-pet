@@ -206,6 +206,22 @@ enum VoiceCommandRouter {
             )
         }
 
+        // 0-VIBE. Instant Music Groove / Dance Reactivity ("joget", "nikmatin lagu", "vibe mode")
+        if cmdLow == "joget" || cmdLow == "visi joget" || cmdLow == "dance" || cmdLow == "vibe" || cmdLow == "vibe mode" || cmdLow == "mode musik" || cmdLow == "nikmatin lagu" || cmdLow == "enjoy lagu" || cmdLow == "geleng geleng" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Ayo vibing bareng, Gung! Aku siap menikmati lagunya.",
+                visiCmd: ["musicGroove": true, "feeling": "delighted", "hold": 4.0, "accent": "up-nod", "pill": "Vibing", "pillDuration": 2400]
+            )
+        }
+        if cmdLow == "berhenti joget" || cmdLow == "stop joget" || cmdLow == "stop dance" || cmdLow == "stop vibe" || cmdLow == "diam joget" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Oke, aku tenang lagi ya, Gung.",
+                visiCmd: ["musicGroove": false, "feeling": "calm", "hold": 2.0, "pill": "Calm", "pillDuration": 1600]
+            )
+        }
+
         // 0-CONN. 1-Command Connectors Fast-Path (<15ms: Notion, Calendar, WhatsApp, Safari)
 
         // 0-CONN-A. Daily Cognitive-Load Slash & One-Shot Workflows (/brief, /clip, /clipnote, /yt, /g, /gh, /map, /docs, /mcp)

@@ -629,6 +629,86 @@ body,
   animation: portalArrive 0.34s cubic-bezier(0.18, 1.18, 0.32, 1) forwards;
 }
 
+/* ============================================================
+   Organic Alive Breathing Float, Chat Typing Lean & Music Groove
+   ============================================================ */
+.pet-avatar-wrap.is-alive-float {
+  animation: visiAliveFloat 4.8s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.is-typing-react {
+  animation: visiTypingLean 1.4s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.is-vibing {
+  animation: visiMusicGroove 1.04s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@keyframes visiAliveFloat {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(0, -3.5px, 0) rotate(0.7deg); }
+}
+
+@keyframes visiTypingLean {
+  0%, 100% { transform: translate3d(0, -1px, 0) scale(1.02) rotate(-1.4deg); }
+  50% { transform: translate3d(0, -3px, 0) scale(1.035) rotate(1.2deg); }
+}
+
+/* Joyful rhythmic head-sway & buoyant bounce when enjoying a song! */
+@keyframes visiMusicGroove {
+  0%   { transform: translate3d(0, 0px, 0) rotate(-4.2deg) scale(1.0); }
+  25%  { transform: translate3d(0, -5.5px, 0) rotate(0deg) scale(1.03, 0.985); }
+  50%  { transform: translate3d(0, 0px, 0) rotate(4.2deg) scale(1.0); }
+  75%  { transform: translate3d(0, -5px, 0) rotate(0deg) scale(1.03, 0.985); }
+  100% { transform: translate3d(0, 0px, 0) rotate(-4.2deg) scale(1.0); }
+}
+
+.visi-music-notes {
+  position: absolute;
+  top: 24px;
+  right: 16px;
+  width: 28px;
+  height: 36px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.visi-music-notes .vnote {
+  position: absolute;
+  color: #a7f3d0;
+  filter: drop-shadow(0 0 6px rgba(52, 211, 153, 0.65));
+  opacity: 0;
+}
+
+.visi-music-notes .vnote-1 {
+  right: 2px;
+  bottom: 4px;
+  animation: visiNoteRise 2.1s ease-out infinite;
+}
+
+.visi-music-notes .vnote-2 {
+  right: 14px;
+  bottom: 0;
+  color: rgba(255, 255, 255, 0.92);
+  animation: visiNoteRise 2.1s ease-out 1.05s infinite;
+}
+
+@keyframes visiNoteRise {
+  0%   { opacity: 0; transform: translate3d(0, 8px, 0) rotate(-10deg) scale(0.72); }
+  20%  { opacity: 0.95; }
+  75%  { opacity: 0.75; }
+  100% { opacity: 0; transform: translate3d(6px, -22px, 0) rotate(14deg) scale(1.06); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-avatar-wrap.is-alive-float,
+  .pet-avatar-wrap.is-typing-react,
+  .pet-avatar-wrap.is-vibing,
+  .visi-music-notes .vnote {
+    animation: none !important;
+  }
+}
+
 @keyframes portalDepart {
   0% {
     transform: scale(1, 1) rotate(0deg);

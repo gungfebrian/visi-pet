@@ -4337,6 +4337,84 @@ button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
   font-variant-numeric: tabular-nums;
 }
 
+/* Alive Chat Header Companion Emblem & Music Vibe Equalizer */
+.brand-alive-btn {
+  appearance: none;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.2s ease;
+}
+
+.brand-alive-btn.is-breathing {
+  animation: chatOrbBreathe 3.8s ease-in-out infinite;
+}
+
+.brand-alive-btn.is-thinking {
+  animation: chatOrbThink 1.1s ease-in-out infinite;
+}
+
+.brand-alive-btn.is-vibing {
+  animation: chatOrbGroove 1.04s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.42);
+}
+
+@keyframes chatOrbBreathe {
+  0%, 100% { transform: scale(1) translateY(0); }
+  50% { transform: scale(1.045) translateY(-1px); }
+}
+
+@keyframes chatOrbThink {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.07) rotate(6deg); }
+}
+
+@keyframes chatOrbGroove {
+  0%   { transform: translateY(0) rotate(-7deg) scale(1); }
+  25%  { transform: translateY(-2.5px) rotate(0deg) scale(1.08); }
+  50%  { transform: translateY(0) rotate(7deg) scale(1); }
+  75%  { transform: translateY(-2px) rotate(0deg) scale(1.08); }
+  100% { transform: translateY(0) rotate(-7deg) scale(1); }
+}
+
+.chat-vibe-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #a7f3d0;
+  max-width: 195px;
+}
+
+.chat-vibe-track {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-vibe-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 9px;
+  flex-shrink: 0;
+}
+
+.chat-vibe-eq i {
+  display: block;
+  width: 2px;
+  border-radius: 99px;
+  background: #6ee7b7;
+  animation: chatEqDance 0.72s ease-in-out infinite alternate;
+}
+
+.chat-vibe-eq i:nth-child(1) { height: 4px; animation-delay: 0s; }
+.chat-vibe-eq i:nth-child(2) { height: 9px; animation-delay: 0.18s; }
+.chat-vibe-eq i:nth-child(3) { height: 6px; animation-delay: 0.34s; }
+
+@keyframes chatEqDance {
+  0% { height: 2.5px; opacity: 0.65; }
+  100% { height: 9px; opacity: 1; }
+}
+
 @keyframes vpSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

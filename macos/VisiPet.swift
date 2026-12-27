@@ -63,6 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastMousePoint: NSPoint = .zero
     private var gazeTimer: Timer?
     private var idleSweepTimer: Timer?
+    private var nowPlayingTimer: Timer?
+    private var lastNowPlayingKey: String = ""
+    private var currentNowPlayingPayload: [String: Any] = ["playing": false, "app": "", "title": "", "artist": ""]
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private var stillThinkingTimer: Timer?
     private var lastThinkingCueAt: Date = .distantPast
@@ -205,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         startLocalServerAndLoad()
         syncGazeTimer()
+        startNowPlayingWatcher()
         SystemMetricsBridge.cleanupStaleTempFiles()
         // Tight Zero-Waste Idle Reaper:
         //   - Local Python STT/TTS (Qwen3-ASR / Whisper / Pocket / Turbo / Piper): auto-reap to 0 MB after 2 min idle!
@@ -237,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let obs = workspaceActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
         gazeTimer?.invalidate()
         idleSweepTimer?.invalidate()
+        nowPlayingTimer?.invalidate()
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         stillThinkingTimer?.invalidate()
@@ -961,7 +966,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let snap = LiveContextEngine.shared.captureSnapshot(includeClipboard: true)
                 DispatchQueue.main.async {
-                    self?.sendGlassEvent(["type": "liveContext", "context": snap])
+                    guard let self else { return }
+                    self.sendGlassEvent(["type": "liveContext", "context": snap])
+                    self.sendGlassEvent(["type": "nowPlaying", "nowPlaying": self.currentNowPlayingPayload])
                 }
             }
         } else {
@@ -969,6 +976,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             // Notify GlassPanel so 3s RAM/CPU metrics polling halts immediately when closed!
             sendGlassEvent(["type": "closed"])
         }
+    }
+
+    private func startNowPlayingWatcher() {
+        nowPlayingTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: true) { [weak self] _ in
+            guard let self, !self.isSnoozed, self.petPanel.isVisible else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let np = LiveContextEngine.shared.detectNowPlaying()
+                let key = "\(np.playing)|\(np.app)|\(np.title)|\(np.artist)"
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, key != self.lastNowPlayingKey else { return }
+                    self.lastNowPlayingKey = key
+                    let payload: [String: Any] = [
+                        "playing": np.playing,
+                        "app": np.app,
+                        "title": np.title,
+                        "artist": np.artist
+                    ]
+                    self.currentNowPlayingPayload = payload
+                    self.sendPetCommand(["nowPlaying": payload])
+                    if self.isGlassOpen {
+                        self.sendGlassEvent(["type": "nowPlaying", "nowPlaying": payload])
+                    }
+                }
+            }
+        }
+        timer.tolerance = 0.7
+        nowPlayingTimer = timer
     }
 
     // MARK: - Wiring Voice & Spatial Behavior Engines

@@ -690,6 +690,14 @@ export function GlassPanelApp() {
   liveContextRef.current = liveContext;
   const [slashIndex, setSlashIndex] = useState(0);
   const [scriptGuideOpen, setScriptGuideOpen] = useState(false);
+  const [nowPlaying, setNowPlaying] = useState<{ playing: boolean; app: string; title: string; artist: string }>({
+    playing: false,
+    app: "",
+    title: "",
+    artist: "",
+  });
+  const [manualGroove, setManualGroove] = useState(false);
+  const typingSignalRef = useRef(0);
   const [calendarNames, setCalendarNames] = useState<string[]>([]);
 
   const isOnDevice = settings.brainSource === "on-device";
@@ -1758,6 +1766,14 @@ export function GlassPanelApp() {
       } else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
       else if (t === "liveContext" && ev.context && typeof ev.context === "object") {
         setLiveContext(ev.context as LiveContextSnapshot);
+      } else if (t === "nowPlaying" && ev.nowPlaying && typeof ev.nowPlaying === "object") {
+        const np = ev.nowPlaying as Record<string, unknown>;
+        setNowPlaying({
+          playing: Boolean(np.playing),
+          app: typeof np.app === "string" ? np.app : "",
+          title: typeof np.title === "string" ? np.title : "",
+          artist: typeof np.artist === "string" ? np.artist : "",
+        });
       }
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
@@ -2861,15 +2877,35 @@ export function GlassPanelApp() {
 
   const activeStudioSub: Exclude<StudioSub, "system"> =
     studioSub === "system" ? "visi" : studioSub;
+  const isVibingNow = nowPlaying.playing || manualGroove;
+
+  function toggleManualGroove() {
+    const next = !manualGroove;
+    setManualGroove(next);
+    sendVisi({
+      musicGroove: next,
+      feeling: next ? "delighted" : "calm",
+      hold: next ? 3.5 : 1.5,
+      accent: next ? "up-nod" : "soft-nod",
+      pill: next ? "Vibing" : null,
+      pillDuration: 2000,
+    });
+  }
 
   return (
     <div className="glass-shell" onPointerDown={() => postHost({ type: "focusGlass" })}>
       {/* Clean 52px Liquid Glass Header — Unified Brain Pill + Animated Icon Controls */}
       <header className="header v7-header">
         <div className="brand">
-          <div className="brand-mark emblem" title="Click companion name to rename">
+          <button
+            type="button"
+            className={`brand-mark emblem brand-alive-btn ${isVibingNow ? "is-vibing" : busy ? "is-thinking" : "is-breathing"}`}
+            onClick={toggleManualGroove}
+            title={isVibingNow ? "Visi is vibing! Click to calm down" : "Click to make Visi vibe & groove"}
+            aria-label={isVibingNow ? "Stop Visi groove" : "Start Visi groove"}
+          >
             <VisiMark />
-          </div>
+          </button>
           <div className="brand-text">
             <div className="brand-row">
               {renamingName ? (
@@ -2916,12 +2952,27 @@ export function GlassPanelApp() {
               </button>
             </div>
             <span className="brand-sub">
-              {humanStatus}
-              {settings.showDiagnostics && (
+              {isVibingNow ? (
+                <span className="chat-vibe-status">
+                  <span className="chat-vibe-eq" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="chat-vibe-track">
+                    {nowPlaying.title ? `Vibing · ${nowPlaying.title}` : "Vibing"}
+                  </span>
+                </span>
+              ) : (
                 <>
-                  {" · "}
-                  {pet.fps} fps
-                  {metrics ? ` · ${metrics.appRamMB}MB` : ""}
+                  {humanStatus}
+                  {settings.showDiagnostics && (
+                    <>
+                      {" · "}
+                      {pet.fps} fps
+                      {metrics ? ` · ${metrics.appRamMB}MB` : ""}
+                    </>
+                  )}
                 </>
               )}
             </span>
@@ -3752,8 +3803,21 @@ export function GlassPanelApp() {
                 const el = e.target;
                 el.style.height = "auto";
                 el.style.height = `${Math.min(104, Math.max(36, el.scrollHeight))}px`;
-                if (e.target.value.length > 0 && pet.activity === "idle") sendVisi({ activity: "listening" });
-                else if (e.target.value.length === 0 && pet.activity === "listening") sendVisi({ activity: "idle" });
+                const nowMs = Date.now();
+                if (e.target.value.length > 0) {
+                  if (nowMs - typingSignalRef.current > 650) {
+                    typingSignalRef.current = nowMs;
+                    sendVisi({
+                      chatTyping: true,
+                      ...(pet.activity === "idle" ? { activity: "listening" } : {}),
+                    });
+                  }
+                } else {
+                  sendVisi({
+                    chatTyping: false,
+                    ...(pet.activity === "listening" ? { activity: "idle" } : {}),
+                  });
+                }
               }}
               onKeyDown={(e) => {
                 if (input.startsWith("/") && !input.includes(" ")) {
@@ -3926,6 +3990,7 @@ export function GlassPanelApp() {
                   { label: "Mode coding", cmd: "mode coding" },
                   { label: "Mode belajar", cmd: "mode belajar" },
                   { label: "Mode santai", cmd: "mode santai" },
+                  { label: "Visi joget / vibe", cmd: "visi joget" },
                   { label: "Buka Spotify lalu bawa ke layar utama", cmd: "buka spotify lalu bawa ke layar utama" },
                   { label: "Taruh Notion kiri lalu Chrome kanan", cmd: "taruh notion kiri lalu chrome kanan" },
                 ],
