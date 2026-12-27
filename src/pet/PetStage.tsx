@@ -628,6 +628,14 @@ export function PetStage() {
   const [manualGenre, setManualGenre] = useState<MusicGenreKey>("pop");
   const [manualBpm, setManualBpm] = useState(114);
   const [chatTyping, setChatTyping] = useState(false);
+  const [roamState, setRoamState] = useState<
+    "idle" | "look-left" | "look-right" | "move-left" | "move-right" | "hop-left" | "hop-right" | "land"
+  >("idle");
+  const [roamHopTick, setRoamHopTick] = useState(0);
+  const roamResetTimerRef = useRef<number | null>(null);
+  const isVibingRef = useRef(false);
+  const chatTypingRef = useRef(false);
+  chatTypingRef.current = chatTyping;
   const [mouseIdleAlive, setMouseIdleAlive] = useState(true);
   const mouseIdleTimerRef = useRef<number | null>(null);
   const sttListeningRef = useRef(false);
@@ -795,6 +803,7 @@ export function PetStage() {
   }, [glassOpen, paused]);
 
   const isVibing = (nowPlaying.playing || manualGroove) && !paused && !dragging && !sttListening;
+  isVibingRef.current = isVibing;
   const activeGenre: MusicGenreKey = nowPlaying.playing ? nowPlaying.genre : manualGenre;
   const activeBpm: number = nowPlaying.playing ? nowPlaying.bpm : manualBpm;
   const activeChoreo = GENRE_CHOREO[activeGenre] ?? GENRE_CHOREO.pop;
@@ -1225,6 +1234,79 @@ export function PetStage() {
         if (cmd.musicGroove) markAliveWake(3000);
       }
 
+      if (cmd.roamCue && typeof cmd.roamCue === "object") {
+        const rc = cmd.roamCue as Record<string, unknown>;
+        const phase = typeof rc.phase === "string" ? rc.phase : "";
+        const dir = typeof rc.dir === "number" ? rc.dir : 1;
+        const style = typeof rc.style === "string" ? rc.style : "swoop";
+        if (roamResetTimerRef.current) {
+          window.clearTimeout(roamResetTimerRef.current);
+          roamResetTimerRef.current = null;
+        }
+        if (phase === "look") {
+          boostFps(1700);
+          setRoamState(dir < 0 ? "look-left" : "look-right");
+          directGazeRef.current = { x: dir < 0 ? -0.95 : 0.95, y: style === "swoop" ? 0.22 : 0.08 };
+          syncGazeAnchor();
+          if (v.state.activity === "idle" && v.state.form === "figure") {
+            v.feel(
+              style === "peek"
+                ? { pleasure: 0.9, arousal: 0.64, dominance: -0.68 }
+                : { pleasure: 0.92, arousal: 0.56, dominance: -0.48 },
+              { hold: 1.4, over: 0.26 },
+            );
+          }
+        } else if (phase === "hop") {
+          boostFps(1400);
+          setRoamState(dir < 0 ? "hop-left" : "hop-right");
+          setRoamHopTick((t) => t + 1);
+          directGazeRef.current = { x: dir < 0 ? -0.84 : 0.84, y: 0.26 };
+          syncGazeAnchor();
+          if (v.state.activity === "idle" && v.state.form === "figure") {
+            v.feel({ pleasure: 0.96, arousal: 0.68, dominance: 0.55 }, { hold: 1.6, over: 0.24 });
+          }
+        } else if (phase === "move") {
+          boostFps(2600);
+          setRoamState(dir < 0 ? "move-left" : "move-right");
+          directGazeRef.current = {
+            x: dir < 0 ? -0.84 : 0.84,
+            y: style === "swoop" ? 0.26 : -0.02,
+          };
+          syncGazeAnchor();
+          if (v.state.activity === "idle" && v.state.form === "figure") {
+            v.feel(
+              style === "peek"
+                ? { pleasure: 0.85, arousal: 0.48, dominance: -0.35 }
+                : { pleasure: 0.92, arousal: 0.52, dominance: 0.45 },
+              { hold: 2.2, over: 0.32 },
+            );
+          }
+        } else if (phase === "arrive") {
+          setRoamState(dir !== 0 ? "land" : "idle");
+          if (dir !== 0) {
+            // Warmly glance back toward user/screen center right after soft landing!
+            directGazeRef.current = { x: dir < 0 ? 0.22 : -0.22, y: 0.12 };
+            syncGazeAnchor();
+            if (v.state.activity === "idle" && v.state.form === "figure") {
+              v.feel(style === "peek" ? "curious" : "warm", { hold: 1.9, over: 0.38 });
+            }
+            roamResetTimerRef.current = window.setTimeout(() => {
+              setRoamState("idle");
+              if (!isVibingRef.current && !chatTypingRef.current && !realSpeechActiveRef.current) {
+                directGazeRef.current = null;
+                syncGazeAnchor();
+              }
+            }, 640);
+          } else {
+            if (!isVibingRef.current && !chatTypingRef.current && !realSpeechActiveRef.current) {
+              directGazeRef.current = null;
+              syncGazeAnchor();
+            }
+          }
+        }
+        if (Object.keys(cmd).length === 1) return;
+      }
+
       if (typeof cmd.chatTyping === "boolean") {
         if (typingTimerRef.current) {
           window.clearTimeout(typingTimerRef.current);
@@ -1459,7 +1541,7 @@ export function PetStage() {
     // Sync saved boot size to Swift immediately so window & canvas NEVER desync or crop!
     postHost({ type: "petReady", size: boot.petSize, gazeMode: boot.gazeMode });
     return () => {
-      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef, typingTimerRef, mouseIdleTimerRef]) {
+      for (const timer of [pillTimerRef, portalTimerRef, rebuildTimerRef, speakEndTimerRef, clickTimerRef, typingTimerRef, mouseIdleTimerRef, roamResetTimerRef]) {
         if (timer.current !== null) window.clearTimeout(timer.current);
       }
       if (speakChoreoTimerRef.current !== null) window.clearInterval(speakChoreoTimerRef.current);
@@ -1533,12 +1615,13 @@ export function PetStage() {
     }
   }
 
-  // Unlock full 120Hz spring head-turns & alive saccades in page, wander, vibing, typing, OR whenever cursor rests in mouse mode!
+  // Unlock full 120Hz spring head-turns & alive saccades in page, wander, vibing, typing, roaming, OR whenever cursor rests in mouse mode!
   const visiTarget =
     gazeMode === "page" ||
     gazeMode === "wander" ||
     isVibing ||
     chatTyping ||
+    roamState !== "idle" ||
     (gazeMode === "mouse" && mouseIdleAlive)
       ? gazeAnchorRef
       : null;
@@ -1690,7 +1773,7 @@ export function PetStage() {
       )}
       <div
         ref={avatarWrapRef}
-        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${isVibing ? `is-vibing ${activeChoreo.cssClass}` : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
+        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${roamState === "idle" ? "" : roamState === "hop-left" || roamState === "hop-right" ? `roam-${roamState}${roamHopTick % 2 === 1 ? "-b" : ""}` : `roam-${roamState}`} ${isVibing ? `is-vibing ${activeChoreo.cssClass}` : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
         style={
           ((hueTurnDeg + auraHueDeg) % 360 + 360) % 360 !== 0
             ? { filter: `hue-rotate(${(((hueTurnDeg + auraHueDeg) % 360) + 360) % 360}deg)` }

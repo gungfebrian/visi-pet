@@ -32,6 +32,7 @@ final class WindowBehaviorEngine {
     var onDodgeReaction: (() -> Void)?
     var onPortalFx: ((_ phase: String) -> Void)?
     var onHoverChanged: ((_ hovered: Bool) -> Void)?
+    var onRoamCue: ((_ phase: String, _ dir: Int, _ style: String) -> Void)?
     var hasLeftTimer: Bool = false
     var leftTimerInset: CGFloat = 172
 
@@ -42,7 +43,31 @@ final class WindowBehaviorEngine {
         let duration: CFTimeInterval
     }
 
+    private enum RoamStyle: String {
+        case hop
+        case swoop
+        case peek
+    }
+
+    private struct RoamFlight {
+        let style: RoamStyle
+        let from: NSPoint
+        let control: NSPoint       // quadratic Bezier apex for organic 2D arcs
+        let to: NSPoint
+        let dir: Int               // -1 left, +1 right
+        let anticipateEnd: CFTimeInterval
+        let moveStart: CFTimeInterval
+        let duration: CFTimeInterval
+        let hops: Int              // 2..3 playful gravity hops for .hop style
+        let hopHeight: CGFloat
+        var lastHopIndex: Int
+        var moveNotified: Bool
+    }
+
     private var activeGlide: GlideAnim?
+    private var roamFlight: RoamFlight?
+    private var nextRoamAt: CFTimeInterval = 0
+    private var lastRoamDir: Int = 1
     private var isTeleporting = false
     private var lastFrameOrigin: NSPoint = NSPoint(x: -9999, y: -9999)
     private var suspended = false
@@ -54,9 +79,6 @@ final class WindowBehaviorEngine {
     private var motionTimer: Timer?
     private var windowTimer: Timer?
     private var targetOrigin: NSPoint?
-    private var roamVelocity: CGFloat = 0.55
-    private var roamNextPause: Date = Date().addingTimeInterval(6)
-    private var roamResumeAt: Date = .distantPast
     private var hoverStart: Date?
     private var lastDodgeAt: Date = .distantPast
     private var currentAlpha: CGFloat = 1.0
@@ -146,7 +168,15 @@ final class WindowBehaviorEngine {
     func applyConfig(_ next: BehaviorConfig) {
         let prevMode = config.moveMode
         config = next
-        if prevMode != next.moveMode { activeGlide = nil }
+        if prevMode != next.moveMode {
+            activeGlide = nil
+            roamFlight = nil
+            if next.moveMode == "roam" {
+                nextRoamAt = CACurrentMediaTime() + 0.9
+            } else if prevMode == "roam" {
+                onRoamCue?("arrive", 0, "idle")
+            }
+        }
         if next.moveMode == "notch" {
             let dest = computeNotchOrigin(for: getPetFrame())
             if prevMode != "notch" {
@@ -183,6 +213,11 @@ final class WindowBehaviorEngine {
 
         targetOrigin = nil
         activeGlide = nil
+        if roamFlight != nil {
+            roamFlight = nil
+            onRoamCue?("arrive", 0, "idle")
+            nextRoamAt = CACurrentMediaTime() + 4.0
+        }
 
         if style == "teleport" {
             guard !isTeleporting else { return }
@@ -468,7 +503,7 @@ final class WindowBehaviorEngine {
         let paused = isPausedByInteraction()
         if isTeleporting { return }
 
-        let isAnimating = (activeGlide != nil) || (targetOrigin != nil) || (config.moveMode == "roam") || (currentAlpha < 0.995)
+        let isAnimating = (activeGlide != nil) || (targetOrigin != nil) || (roamFlight != nil) || (currentAlpha < 0.995)
         updateMotionRate(active: currentAlpha < 0.995 || (!paused && isAnimating))
 
         let frame = getPetFrame()
@@ -476,6 +511,13 @@ final class WindowBehaviorEngine {
 
         // Always keep transparent margins, top study bar & Ghost Click-Through responsive!
         updateMousePassthrough(frame: frame, mouse: mouse, paused: paused)
+
+        // If user grabs/drags Visi or opens the panel mid-roam, cancel flight immediately so she NEVER snaps back!
+        if paused && roamFlight != nil {
+            roamFlight = nil
+            onRoamCue?("arrive", 0, "idle")
+            nextRoamAt = CACurrentMediaTime() + 3.2
+        }
 
         if paused && currentAlpha >= 0.995 { return }
 
@@ -554,30 +596,182 @@ final class WindowBehaviorEngine {
             return
         }
 
-        // 3. Gentle 60Hz Screen-Edge Roam
-        if config.moveMode == "roam", let screen = NSScreen.main?.visibleFrame {
-            if distToCenter < frame.width * 0.85 { return }
-            let now = Date()
-            if now < roamResumeAt { return }
-            if now >= roamNextPause {
-                roamResumeAt = now.addingTimeInterval(Double.random(in: 2.5...5.5))
-                roamNextPause = roamResumeAt.addingTimeInterval(Double.random(in: 5.0...11.0))
-                if Bool.random() { roamVelocity = -roamVelocity }
+        // 4. Organic 2D Waypoint Roam (Eye-Lead Anticipation -> Hop / 2D Bezier Swoop / Curious Peek -> Soft Landing -> 8Hz Rest!)
+        if config.moveMode == "roam" {
+            let screens = NSScreen.screens
+            let activeScreen = screens.first(where: { $0.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) }) ?? NSScreen.main ?? screens.first
+            guard let vis = activeScreen?.visibleFrame else { return }
+
+            let now = CACurrentMediaTime()
+
+            // If user hovers right over Visi while she is resting, stay politely still to greet them
+            if roamFlight == nil && distToCenter < frame.width * 0.72 {
+                nextRoamAt = max(nextRoamAt, now + 1.8)
                 return
             }
-            var nextX = frame.origin.x + roamVelocity * 0.55
-            let minX = screen.minX + 18
-            let maxX = screen.maxX - frame.width - 18
-            if nextX <= minX {
-                nextX = minX
-                roamVelocity = abs(roamVelocity)
-            } else if nextX >= maxX {
-                nextX = maxX
-                roamVelocity = -abs(roamVelocity)
+
+            if var flight = roamFlight {
+                // Phase A: Anticipation (eyes & head turn toward destination FIRST before body lifts off!)
+                if now < flight.anticipateEnd {
+                    return
+                }
+                if !flight.moveNotified {
+                    flight.moveNotified = true
+                    roamFlight = flight
+                    onRoamCue?(flight.style == .hop ? "hop" : "move", flight.dir, flight.style.rawValue)
+                }
+
+                // Phase B: Self-Propelled Motion Curve (distinct Hop cadence vs 2D Bezier Swoop vs Curious Peek)
+                let rawT = min(1.0, max(0.0, (now - flight.moveStart) / flight.duration))
+                var nextX: CGFloat
+                var nextY: CGFloat
+
+                switch flight.style {
+                case .hop:
+                    let count = max(1, flight.hops)
+                    let scaled = rawT * Double(count)
+                    let hopIdx = min(count - 1, Int(floor(scaled)))
+                    let localT = min(1.0, max(0.0, scaled - Double(hopIdx)))
+
+                    // Trigger crisp push-off bounce cue at the start of each subsequent hop!
+                    if hopIdx > flight.lastHopIndex && rawT < 0.98 {
+                        flight.lastHopIndex = hopIdx
+                        roamFlight = flight
+                        onRoamCue?("hop", flight.dir, "hop")
+                    }
+
+                    // Per-hop ease: brief plant at each touch-down, airy spring through apex (feels self-propelled!)
+                    let hopProgress = (Double(hopIdx) + (localT < 0.5
+                        ? 2.0 * localT * localT
+                        : 1.0 - pow(-2.0 * localT + 2.0, 2.0) / 2.0)) / Double(count)
+                    nextX = flight.from.x + (flight.to.x - flight.from.x) * CGFloat(hopProgress)
+                    let groundY = flight.from.y + (flight.to.y - flight.from.y) * CGFloat(hopProgress)
+                    // Pure parabolic gravity jump: 4 * u * (1 - u) peaks sharply at apex and lands briskly
+                    let parabola = CGFloat(4.0 * localT * (1.0 - localT))
+                    nextY = groundY + parabola * flight.hopHeight
+
+                case .swoop:
+                    // Quintic smoothstep along a genuine 2D quadratic Bezier curve + subtle air-current float
+                    let e = rawT < 0.5
+                        ? 16.0 * rawT * rawT * rawT * rawT * rawT
+                        : 1.0 - pow(-2.0 * rawT + 2.0, 5.0) / 2.0
+                    let u = CGFloat(1.0 - e)
+                    let t = CGFloat(e)
+                    nextX = u * u * flight.from.x + 2.0 * u * t * flight.control.x + t * t * flight.to.x
+                    let airDrift = sin(e * .pi * 2.0) * 6.0 * sin(e * .pi)
+                    nextY = u * u * flight.from.y + 2.0 * u * t * flight.control.y + t * t * flight.to.y + CGFloat(airDrift)
+
+                case .peek:
+                    // Gentle curious scoot with single buoyant drift lift
+                    let e = rawT < 0.5
+                        ? 8.0 * rawT * rawT * rawT * rawT
+                        : 1.0 - pow(-2.0 * rawT + 2.0, 4.0) / 2.0
+                    nextX = flight.from.x + (flight.to.x - flight.from.x) * CGFloat(e)
+                    let baseY = flight.from.y + (flight.to.y - flight.from.y) * CGFloat(e)
+                    nextY = baseY + CGFloat(sin(e * .pi)) * flight.hopHeight
+                }
+
+                let nextPt = NSPoint(
+                    x: max(vis.minX + 14, min(nextX, vis.maxX - frame.width - 14)),
+                    y: max(vis.minY + 12, min(nextY, vis.maxY - frame.height - 16))
+                )
+                setPetOrigin(nextPt)
+                lastFrameOrigin = nextPt
+
+                if rawT >= 1.0 {
+                    let finishedStyle = flight.style
+                    roamFlight = nil
+                    onRoamCue?("arrive", flight.dir, finishedStyle.rawValue)
+                    // Curious peeks rest briefly before looking again; bigger swoops/hops enjoy calm 8Hz rests!
+                    nextRoamAt = now + (finishedStyle == .peek
+                        ? Double.random(in: 2.4...4.6)
+                        : Double.random(in: 4.2...8.8))
+                }
+                return
             }
-            let homeY = screen.minY + 18
-            let nextY = frame.origin.y + (homeY - frame.origin.y) * 0.03
-            setPetOrigin(NSPoint(x: nextX, y: nextY))
+
+            // Phase C: Choose next natural 2D destination & movement personality
+            if now >= nextRoamAt {
+                let minX = vis.minX + 22
+                let maxX = max(minX + 40, vis.maxX - frame.width - 22)
+                let spanX = maxX - minX
+                let minY = vis.minY + 14
+                let maxSwoopY = min(vis.maxY - frame.height - 40, vis.minY + max(95, vis.height * 0.28))
+
+                let roll = Double.random(in: 0..<1)
+                let style: RoamStyle = roll < 0.42 ? .hop : (roll < 0.80 ? .swoop : .peek)
+
+                // Natural directional flow with curious turn-arounds (never bounces robotically off walls!)
+                var dir = Bool.random() ? lastRoamDir : -lastRoamDir
+                if frame.origin.x < minX + spanX * 0.16 { dir = 1 }
+                else if frame.origin.x > maxX - spanX * 0.16 { dir = -1 }
+
+                let stepDist: CGFloat
+                let destY: CGFloat
+                switch style {
+                case .hop:
+                    stepDist = CGFloat.random(in: min(170, spanX * 0.22)...min(390, max(190, spanX * 0.44)))
+                    // Hops land gently along the lower desktop zone
+                    destY = minY + CGFloat.random(in: 2...30)
+                case .swoop:
+                    stepDist = CGFloat.random(in: min(210, spanX * 0.26)...min(520, max(240, spanX * 0.56)))
+                    // Swoops float freely in 2D! If already high, swoop gracefully back down; if low, rise & explore!
+                    let currentlyHigh = frame.origin.y > (minY + 75)
+                    destY = currentlyHigh
+                        ? (minY + CGFloat.random(in: 4...46))
+                        : CGFloat.random(in: (minY + 26)...max(minY + 54, maxSwoopY))
+                case .peek:
+                    stepDist = CGFloat.random(in: 85...min(185, max(100, spanX * 0.22)))
+                    destY = max(minY, min(maxSwoopY, frame.origin.y + CGFloat.random(in: -26...38)))
+                }
+
+                let destX = max(minX, min(maxX, frame.origin.x + CGFloat(dir) * stepDist))
+                let actualDist = hypot(destX - frame.origin.x, destY - frame.origin.y)
+                guard actualDist >= 55 else {
+                    nextRoamAt = now + 1.8
+                    return
+                }
+
+                let actualDir = destX >= frame.origin.x ? 1 : -1
+                lastRoamDir = actualDir
+
+                let midX = (frame.origin.x + destX) * 0.5 + CGFloat(actualDir) * CGFloat.random(in: -24...36)
+                let arcLift = CGFloat.random(in: 44...108)
+                let controlY = min(vis.maxY - frame.height - 24, max(frame.origin.y, destY) + arcLift)
+
+                let anticipateDur = style == .peek
+                    ? Double.random(in: 0.34...0.48)
+                    : Double.random(in: 0.28...0.40)
+
+                let hopCount = style == .hop ? (actualDist > 265 ? 3 : 2) : 1
+                let travelDur: Double
+                switch style {
+                case .hop:
+                    travelDur = Double(hopCount) * Double.random(in: 0.44...0.56)
+                case .swoop:
+                    travelDur = min(2.45, max(1.25, Double(actualDist) / Double.random(in: 210...275)))
+                case .peek:
+                    travelDur = min(1.25, max(0.72, Double(actualDist) / Double.random(in: 135...180)))
+                }
+
+                let flight = RoamFlight(
+                    style: style,
+                    from: frame.origin,
+                    control: NSPoint(x: midX, y: controlY),
+                    to: NSPoint(x: destX, y: destY),
+                    dir: actualDir,
+                    anticipateEnd: now + anticipateDur,
+                    moveStart: now + anticipateDur,
+                    duration: travelDur,
+                    hops: hopCount,
+                    hopHeight: style == .hop ? CGFloat.random(in: 26...46) : CGFloat.random(in: 14...24),
+                    lastHopIndex: 0,
+                    moveNotified: false
+                )
+                roamFlight = flight
+                updateMotionRate(active: true)
+                onRoamCue?("look", actualDir, style.rawValue)
+            }
         }
     }
 }

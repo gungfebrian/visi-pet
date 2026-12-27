@@ -617,13 +617,111 @@ body,
    ============================================================ */
 .pet-avatar-wrap {
   transform-origin: 50% 54%;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-avatar-wrap.dragging {
+  transition: none;
 }
 
 .pet-avatar-wrap.portal-depart,
 .pet-avatar-wrap.portal-arrive,
 .pet-avatar-wrap.is-vibing,
-.pet-avatar-wrap.is-typing-react {
+.pet-avatar-wrap.is-typing-react,
+.pet-avatar-wrap.roam-move-left,
+.pet-avatar-wrap.roam-move-right,
+.pet-avatar-wrap.roam-hop-left,
+.pet-avatar-wrap.roam-hop-left-b,
+.pet-avatar-wrap.roam-hop-right,
+.pet-avatar-wrap.roam-hop-right-b,
+.pet-avatar-wrap.roam-land {
   will-change: transform;
+}
+
+/* Organic Roam: anticipation crouch, buoyant aerodynamic swoop, spring hops & soft landing */
+.pet-avatar-wrap.roam-look-left {
+  transform: translate3d(0, 3px, 0) scale(1.045, 0.955) rotate(-2.4deg);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-avatar-wrap.roam-look-right {
+  transform: translate3d(0, 3px, 0) scale(1.045, 0.955) rotate(2.4deg);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-avatar-wrap.roam-move-left {
+  animation: visiRoamGlideLeft 1.25s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.roam-move-right {
+  animation: visiRoamGlideRight 1.25s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.roam-hop-left {
+  animation: visiRoamHopLeft 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pet-avatar-wrap.roam-hop-left-b {
+  animation: visiRoamHopLeftB 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pet-avatar-wrap.roam-hop-right {
+  animation: visiRoamHopRight 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pet-avatar-wrap.roam-hop-right-b {
+  animation: visiRoamHopRightB 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pet-avatar-wrap.roam-land {
+  animation: visiRoamLand 0.54s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes visiRoamGlideLeft {
+  0%   { transform: translate3d(0, -1px, 0) rotate(-4.2deg) scale(0.99, 1.02); }
+  50%  { transform: translate3d(0, -4.5px, 0) rotate(-6.4deg) scale(0.975, 1.035); }
+  100% { transform: translate3d(0, -1px, 0) rotate(-4.2deg) scale(0.99, 1.02); }
+}
+
+@keyframes visiRoamGlideRight {
+  0%   { transform: translate3d(0, -1px, 0) rotate(4.2deg) scale(0.99, 1.02); }
+  50%  { transform: translate3d(0, -4.5px, 0) rotate(6.4deg) scale(0.975, 1.035); }
+  100% { transform: translate3d(0, -1px, 0) rotate(4.2deg) scale(0.99, 1.02); }
+}
+
+@keyframes visiRoamHopLeft {
+  0%   { transform: translate3d(0, 4px, 0) scale(1.07, 0.91) rotate(-3deg); }
+  28%  { transform: translate3d(0, -5px, 0) scale(0.94, 1.07) rotate(-6.8deg); }
+  70%  { transform: translate3d(0, -2px, 0) scale(0.98, 1.02) rotate(-3.5deg); }
+  100% { transform: translate3d(0, 3px, 0) scale(1.05, 0.94) rotate(-1.5deg); }
+}
+
+@keyframes visiRoamHopLeftB {
+  0%   { transform: translate3d(0, 4px, 0) scale(1.07, 0.91) rotate(-3deg); }
+  28%  { transform: translate3d(0, -5px, 0) scale(0.94, 1.07) rotate(-6.8deg); }
+  70%  { transform: translate3d(0, -2px, 0) scale(0.98, 1.02) rotate(-3.5deg); }
+  100% { transform: translate3d(0, 3px, 0) scale(1.05, 0.94) rotate(-1.5deg); }
+}
+
+@keyframes visiRoamHopRight {
+  0%   { transform: translate3d(0, 4px, 0) scale(1.07, 0.91) rotate(3deg); }
+  28%  { transform: translate3d(0, -5px, 0) scale(0.94, 1.07) rotate(6.8deg); }
+  70%  { transform: translate3d(0, -2px, 0) scale(0.98, 1.02) rotate(3.5deg); }
+  100% { transform: translate3d(0, 3px, 0) scale(1.05, 0.94) rotate(1.5deg); }
+}
+
+@keyframes visiRoamHopRightB {
+  0%   { transform: translate3d(0, 4px, 0) scale(1.07, 0.91) rotate(3deg); }
+  28%  { transform: translate3d(0, -5px, 0) scale(0.94, 1.07) rotate(6.8deg); }
+  70%  { transform: translate3d(0, -2px, 0) scale(0.98, 1.02) rotate(3.5deg); }
+  100% { transform: translate3d(0, 3px, 0) scale(1.05, 0.94) rotate(1.5deg); }
+}
+
+@keyframes visiRoamLand {
+  0%   { transform: translate3d(0, -3px, 0) scale(0.97, 1.03); }
+  36%  { transform: translate3d(0, 4.5px, 0) scale(1.065, 0.925); }
+  70%  { transform: translate3d(0, -2px, 0) scale(0.985, 1.02); }
+  100% { transform: translate3d(0, 0, 0) scale(1, 1); }
 }
 
 .pet-avatar-wrap.portal-depart {

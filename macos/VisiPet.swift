@@ -1166,6 +1166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         behaviorEngine.onPortalFx = { [weak self] phase in
             self?.sendPetCommand(["portalFx": phase])
         }
+        behaviorEngine.onRoamCue = { [weak self] phase, dir, style in
+            self?.sendPetCommand(["roamCue": ["phase": phase, "dir": dir, "style": style]])
+        }
         behaviorEngine.onPinnedDestination = { [weak self] origin in
             self?.savePinnedPosition(origin)
             self?.sendGlassEvent(["type": "moveModeChanged", "moveMode": "pinned"])
