@@ -252,8 +252,8 @@ final class AgentControlEngine {
 
         // Category permission checks (Full Access unlocks ALL capabilities cleanly whenever Gung commands it!)
         switch req.type {
-        case "daily_brief":
-            break // Safe read-only daily overview (calendar + GitHub + active context)
+        case "daily_brief", "gpt_ask", "gpt_duet", "chatgpt_handoff":
+            break // Safe read-only brief & sandboxed GPT partner consultation / handoff
         case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
@@ -480,6 +480,20 @@ final class AgentControlEngine {
 
             case "daily_brief":
                 Self.buildDailyBrief(completion: completion)
+
+            case "gpt_ask":
+                let task = (req.args["task"] ?? req.args["query"] ?? req.reason).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (req.args["partner"] ?? "GPT Partner").trimmingCharacters(in: .whitespacesAndNewlines)
+                Self.askGptPartner(task: task, partnerLabel: label.isEmpty ? "GPT Partner" : label, completion: completion)
+
+            case "gpt_duet":
+                let topic = (req.args["task"] ?? req.args["topic"] ?? req.reason).trimmingCharacters(in: .whitespacesAndNewlines)
+                Self.runVisiGptDuet(topic: topic, completion: completion)
+
+            case "chatgpt_handoff":
+                let task = (req.args["task"] ?? req.args["query"] ?? req.reason).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (req.args["partner"] ?? "ChatGPT / Dots").trimmingCharacters(in: .whitespacesAndNewlines)
+                Self.handoffToChatGPT(task: task, targetLabel: label, completion: completion)
 
             case "whatsapp_send", "whatsapp_open":
                 let contact = (req.args["contact"] ?? req.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2004,6 +2018,213 @@ final class AgentControlEngine {
             "mcps": mcps,
             "mcpPresets": McpHub.presetCatalog()
         ]
+    }
+
+    // MARK: - 3D-2. Visi-Led GPT Partner Engine (Direct Codex Ask, Parallel Visi+GPT Duet, ChatGPT/Dots Handoff)
+    private static func buildPartnerContextBlock(for task: String) -> String {
+        let ctx = LiveContextEngine.shared.captureSnapshot(includeClipboard: true)
+        var lines: [String] = []
+        if let tabUrl = ctx["tabUrl"] as? String, !tabUrl.isEmpty,
+           let tabTitle = ctx["tabTitle"] as? String {
+            let app = (ctx["appName"] as? String) ?? "Browser"
+            lines.append("Active Browser (\(app)): \(tabTitle) (\(tabUrl))")
+        } else if let app = ctx["appName"] as? String, !app.isEmpty {
+            lines.append("Active App: \(app)")
+        }
+        let low = task.lowercased()
+        let wantsClip = low.contains("clipboard") || low.contains("error") || low.contains("ini") || low.contains("code") || low.contains("kode") || low.contains("bug") || low.contains("fix") || low.contains("review")
+        if wantsClip {
+            let clip = LiveContextEngine.shared.safeClipboardText(maxLength: 1400)
+            if !clip.full.isEmpty {
+                lines.append("Clipboard (\(clip.kind)):\n\(clip.full)")
+            }
+        }
+        return lines.isEmpty ? "" : "\n\n[User Desktop Context]\n" + lines.joined(separator: "\n")
+    }
+
+    private static func askGptPartner(
+        task: String,
+        partnerLabel: String,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTask.isEmpty else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Mau tanya apa ke \(partnerLabel), Gung? Contoh: `/gpt jelasin error di clipboard`",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+
+        let ctxBlock = buildPartnerContextBlock(for: cleanTask)
+        let prompt = """
+        You are collaborating as a specialist GPT partner assisting Visi (the user Gung's primary desktop companion).
+        Answer concisely, directly, and practically in the same language the user used (Indonesian or English). Use crisp bullet points if helpful. No fluff.
+
+        User request: \(cleanTask)\(ctxBlock)
+        """
+
+        CliBridge.runCliTimed(cli: "codex", prompt: prompt, model: nil, includeScreen: false) { ok, out, err, ms in
+            if ok && !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let sec = String(format: "%.1fs", Double(ms) / 1000.0)
+                let body = String(out.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2200))
+                let msg = "**\(partnerLabel)** *(\(sec))*\n\n\(body)"
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: msg,
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            } else {
+                // Graceful fallback: open ChatGPT with query ready
+                let encoded = cleanTask.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                let urlStr = encoded.isEmpty ? "https://chatgpt.com/" : "https://chatgpt.com/?q=\(encoded)"
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "\(partnerLabel) CLI sedang tidak merespons (\(err ?? "offline")). Kamu bisa lanjut langsung di [ChatGPT](\(urlStr)).",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+            }
+        }
+    }
+
+    private static func runVisiGptDuet(
+        topic: String,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTopic.isEmpty else {
+            completion(AgentActionOutcome(
+                ok: false,
+                message: "Kasih topik untuk didiskusikan Visi + GPT ya, Gung. Contoh: `/duet mending pakai Swift atau Rust untuk daemon ini?`",
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+            return
+        }
+
+        let ctxBlock = buildPartnerContextBlock(for: cleanTopic)
+        let visiPrompt = """
+        You are Visi (primary desktop partner for Gung). Give your sharp, concise recommendation (max 3 short bullets, Indonesian/English matching the user) for:
+        \(cleanTopic)\(ctxBlock)
+        """
+        let gptPrompt = """
+        You are GPT Partner giving a sharp second opinion & blind-spot check alongside Visi for Gung (max 3 short bullets, Indonesian/English matching the user) for:
+        \(cleanTopic)\(ctxBlock)
+        """
+
+        let group = DispatchGroup()
+        var visiOut = ""
+        var gptOut = ""
+        let outLock = NSLock()
+
+        if CliBridge.findBinary("agy") != nil {
+            group.enter()
+            CliBridge.runCliTimed(cli: "antigravity", prompt: visiPrompt, model: CliBridge.defaultAntigravityModel, includeScreen: false) { ok, out, _, _ in
+                if ok {
+                    outLock.lock()
+                    visiOut = out.trimmingCharacters(in: .whitespacesAndNewlines)
+                    outLock.unlock()
+                }
+                group.leave()
+            }
+        }
+
+        if CliBridge.findBinary("codex") != nil {
+            group.enter()
+            CliBridge.runCliTimed(cli: "codex", prompt: gptPrompt, model: nil, includeScreen: false) { ok, out, _, _ in
+                if ok {
+                    outLock.lock()
+                    gptOut = out.trimmingCharacters(in: .whitespacesAndNewlines)
+                    outLock.unlock()
+                }
+                group.leave()
+            }
+        }
+
+        group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+            outLock.lock()
+            let vText = visiOut
+            let gText = gptOut
+            outLock.unlock()
+
+            if vText.isEmpty && gText.isEmpty {
+                completion(AgentActionOutcome(
+                    ok: false,
+                    message: "Kedua otak (Visi & GPT) sedang offline. Cek koneksi atau login CLI dulu ya, Gung.",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+            if vText.isEmpty {
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: "**Visi + GPT Duet** *(via GPT Partner)*\n\n\(String(gText.prefix(2000)))",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+            if gText.isEmpty {
+                completion(AgentActionOutcome(
+                    ok: true,
+                    message: "**Visi + GPT Duet** *(GPT offline, dijawab Visi)*\n\n\(String(vText.prefix(2000)))",
+                    pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                    permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                ))
+                return
+            }
+
+            let combined = """
+            **Visi + GPT Second Opinion**
+
+            **Visi (Primary)**
+            \(String(vText.prefix(1000)))
+
+            **GPT Partner (Second Angle)**
+            \(String(gText.prefix(1000)))
+            """
+            completion(AgentActionOutcome(
+                ok: true,
+                message: combined,
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+        }
+    }
+
+    private static func handoffToChatGPT(
+        task: String,
+        targetLabel: String,
+        completion: @escaping (AgentActionOutcome) -> Void
+    ) {
+        let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ctxBlock = buildPartnerContextBlock(for: cleanTask)
+        let fullBrief = cleanTask.isEmpty ? ctxBlock.trimmingCharacters(in: .whitespacesAndNewlines) : "\(cleanTask)\(ctxBlock)"
+
+        if !fullBrief.isEmpty {
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(fullBrief, forType: .string)
+            }
+        }
+
+        let shortQ = String(fullBrief.prefix(1200))
+        let encoded = shortQ.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let urlStr = encoded.isEmpty ? "https://chatgpt.com/" : "https://chatgpt.com/?q=\(encoded)"
+        if let url = URL(string: urlStr) {
+            DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+        }
+        completion(AgentActionOutcome(
+            ok: true,
+            message: "Brief + konteks sudah disiapkan & disalin ke clipboard (tinggal ⌘V kalau mau paste ke thread **\(targetLabel)**): [Buka ChatGPT](\(urlStr))",
+            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+        ))
     }
 
     // MARK: - 3D. Cross-App AI Delegation (Antigravity MCP, Codex CLI, Gemini Web, ChatGPT Web)

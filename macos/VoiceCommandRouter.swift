@@ -259,6 +259,49 @@ enum VoiceCommandRouter {
             }
         }
 
+        // Instant Visi ↔ GPT Partner Commands (/gpt, /duet, /chatgpt + natural Indonesian/English!)
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/duet|duet|second\s+opinion|diskusi\s+(?:sama|dengan)\s+(?:gpt|chatgpt|doritos|dots)|kolaborasi\s+(?:sama|dengan)\s+(?:gpt|chatgpt|doritos|dots)|visi\s*\+\s*gpt|tanya\s+berdua)[\s:,-]+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rT = Range(m.range(at: 1), in: cmdTrim) {
+            let topic = String(cmdTrim[rT]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !topic.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Visi & GPT sedang diskusi bareng untuk kamu, Gung...",
+                    visiCmd: ["activity": "working", "feeling": "curious", "pill": "Visi + GPT", "pillDuration": 3200],
+                    agentAction: AgentActionRequest(type: "gpt_duet", args: ["topic": topic], reason: "Visi + GPT Duet")
+                )
+            }
+        }
+
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/chatgpt|lempar\s+ke\s+(?:chatgpt|dots|doritos)|kirim\s+ke\s+(?:chatgpt|dots|doritos)|handoff\s+(?:chatgpt|dots|doritos))[\s:,-]*(.*)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rT = Range(m.range(at: 1), in: cmdTrim) {
+            let task = String(cmdTrim[rT]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetLabel = cmdLow.contains("doritos") ? "Doritos" : (cmdLow.contains("dots") ? "Dots" : "ChatGPT / Dots")
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyiapkan handoff konteks ke \(targetLabel)...",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": targetLabel, "pillDuration": 2200],
+                agentAction: AgentActionRequest(type: "chatgpt_handoff", args: ["task": task, "partner": targetLabel], reason: "Handoff to \(targetLabel)")
+            )
+        }
+
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/gpt|tanya\s+(?:gpt|chatgpt|codex|doritos|dots)|ask\s+(?:gpt|chatgpt|codex|doritos|dots)|minta\s+bantu\s+(?:gpt|chatgpt|codex|doritos|dots)|suruh\s+(?:gpt|codex|doritos|dots)|gpt)[\s:,-]+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rT = Range(m.range(at: 1), in: cmdTrim) {
+            let task = String(cmdTrim[rT]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !task.isEmpty {
+                let partnerLabel = cmdLow.contains("doritos") ? "GPT · Doritos" : (cmdLow.contains("dots") ? "GPT · Dots" : "GPT Partner")
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Visi sedang menghubungi \(partnerLabel)...",
+                    visiCmd: ["activity": "working", "feeling": "curious", "pill": partnerLabel, "pillDuration": 3000],
+                    agentAction: AgentActionRequest(type: "gpt_ask", args: ["task": task, "partner": partnerLabel], reason: "Ask \(partnerLabel)")
+                )
+            }
+        }
+
         // Instant Generic MCP Slash ("/mcp <task>")
         if cmdLow.hasPrefix("/mcp ") {
             let task = String(cmdTrim.dropFirst("/mcp ".count)).trimmingCharacters(in: .whitespacesAndNewlines)

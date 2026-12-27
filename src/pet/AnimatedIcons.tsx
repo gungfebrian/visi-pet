@@ -9,6 +9,7 @@ import {
   MessageCircle,
   MousePointer2,
   PlugZap,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import type { SkydiveMode } from "./persistence";
@@ -249,6 +250,7 @@ export type ConnectorKind =
   | "calendar"
   | "whatsapp"
   | "safari"
+  | "gpt"
   | "mcp"
   | "shortcut";
 
@@ -280,6 +282,8 @@ export function ConnectorGlyph({
         return <MessageCircle size={size} strokeWidth={1.75} />;
       case "safari":
         return <Compass size={size} strokeWidth={1.75} />;
+      case "gpt":
+        return <Sparkles size={size} strokeWidth={1.75} />;
       case "mcp":
         return <PlugZap size={size} strokeWidth={1.75} />;
       case "shortcut":

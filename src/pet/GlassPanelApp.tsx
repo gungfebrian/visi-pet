@@ -187,6 +187,8 @@ const SHORTCUT_TARGETS: { id: ShortcutTarget; label: string; placeholder: string
 
 const BUILTIN_VOICE_HINTS = [
   { label: "/brief · Daily Brief", target: "Calendar + GitHub" },
+  { label: "/gpt · Tanya GPT Partner", target: "Codex / GPT" },
+  { label: "/duet · Visi + GPT Second Opinion", target: "Dual Brain" },
   { label: "Catat di Notion: …", target: "Notion" },
   { label: "/clip · Simpan tab ke Notion", target: "Any Browser" },
   { label: "/clipnote · Clipboard → Notion", target: "Notion" },
@@ -208,6 +210,9 @@ type SlashCommandDef = {
 
 const SLASH_COMMANDS: SlashCommandDef[] = [
   { cmd: "/brief", label: "Daily Brief", hint: "Agenda + GitHub + konteks hari ini", needsArg: false, icon: "calendar" },
+  { cmd: "/gpt ", label: "Ask GPT Partner", hint: "Visi tanya GPT/Codex bawa konteks layar", needsArg: true, icon: "sparkles" },
+  { cmd: "/duet ", label: "Visi + GPT Duet", hint: "Second opinion paralel dari Visi & GPT", needsArg: true, icon: "sparkles" },
+  { cmd: "/chatgpt ", label: "Handoff ChatGPT / Dots", hint: "Kirim brief + konteks ke ChatGPT / Dots", needsArg: true, icon: "globe" },
   { cmd: "/notion ", label: "Note to Notion", hint: "Catat cepat langsung ke Notion", needsArg: true, icon: "book" },
   { cmd: "/clip", label: "Clip Active Tab", hint: "Simpan halaman browser aktif ke Notion", needsArg: false, icon: "book" },
   { cmd: "/clipnote", label: "Save Clipboard", hint: "Simpan isi clipboard ke Notion", needsArg: false, icon: "book" },
@@ -4661,7 +4666,57 @@ export function GlassPanelApp() {
                           </button>
                         </div>
                         {connFeedback.safari && <span className="conn-feedback">{connFeedback.safari}</span>}
-                        <span className="conn-hint">Voice: "Simpan Safari ke Notion"</span>
+                        <span className="conn-hint">Voice: "Simpan tab ini ke Notion"</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5. GPT Partner (Codex CLI + ChatGPT / Dots Handoff) */}
+                  <div className={`conn-item ${expandedConn === "gpt" ? "is-open" : ""}`}>
+                    <button type="button" className="conn-row" onClick={() => toggleConn("gpt")}>
+                      <ConnectorGlyph
+                        kind="gpt"
+                        connected={Boolean(sysInfo.clis.codex)}
+                        statusTone={sysInfo.clis.codex ? "emerald" : "amber"}
+                      />
+                      <div className="conn-info">
+                        <strong>GPT Partner</strong>
+                        <span>Codex · Second Opinion · ChatGPT / Dots</span>
+                      </div>
+                      <span className={`conn-badge ${sysInfo.clis.codex ? "is-on" : ""}`}>
+                        {sysInfo.clis.codex ? "Connected" : "Web Only"}
+                      </span>
+                      <ChevronDown size={13} className={`conn-chev ${expandedConn === "gpt" ? "open" : ""}`} />
+                    </button>
+                    {expandedConn === "gpt" && (
+                      <div className="conn-drawer">
+                        <div className="pill-wrap compact-gap">
+                          <button
+                            type="button"
+                            className="gpill xs emerald"
+                            disabled={connBusy === "gpt"}
+                            onClick={() =>
+                              void runConnectorTest(
+                                "gpt",
+                                "gpt_ask",
+                                { task: "Say hello briefly in 1 short sentence confirming Visi + GPT Partner link is ready." },
+                                "Test GPT Partner",
+                              )
+                            }
+                          >
+                            {connBusy === "gpt" ? "Testing..." : "Test GPT"}
+                          </button>
+                          <button
+                            type="button"
+                            className="gpill xs"
+                            onClick={() => postHost({ type: "openURL", url: "https://chatgpt.com/" })}
+                          >
+                            <span>Open ChatGPT</span>
+                            <ExternalLink size={10} strokeWidth={1.9} />
+                          </button>
+                        </div>
+                        {connFeedback.gpt && <span className="conn-feedback">{connFeedback.gpt}</span>}
+                        <span className="conn-hint">Chat: /gpt … · /duet … · /chatgpt …</span>
                       </div>
                     )}
                   </div>
