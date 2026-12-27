@@ -103,6 +103,7 @@ import {
   ModeMotionIcon,
   type ConnectorKind,
 } from "./AnimatedIcons";
+import { BrandIcon } from "./BrandAssets";
 import {
   loadChat,
   loadPanel,
@@ -690,11 +691,22 @@ export function GlassPanelApp() {
   liveContextRef.current = liveContext;
   const [slashIndex, setSlashIndex] = useState(0);
   const [scriptGuideOpen, setScriptGuideOpen] = useState(false);
-  const [nowPlaying, setNowPlaying] = useState<{ playing: boolean; app: string; title: string; artist: string }>({
+  const [nowPlaying, setNowPlaying] = useState<{
+    playing: boolean;
+    app: string;
+    title: string;
+    artist: string;
+    genre: string;
+    genreLabel: string;
+    bpm: number;
+  }>({
     playing: false,
     app: "",
     title: "",
     artist: "",
+    genre: "pop",
+    genreLabel: "",
+    bpm: 114,
   });
   const [manualGroove, setManualGroove] = useState(false);
   const typingSignalRef = useRef(0);
@@ -1773,6 +1785,9 @@ export function GlassPanelApp() {
           app: typeof np.app === "string" ? np.app : "",
           title: typeof np.title === "string" ? np.title : "",
           artist: typeof np.artist === "string" ? np.artist : "",
+          genre: typeof np.genre === "string" ? np.genre : "pop",
+          genreLabel: typeof np.genreLabel === "string" ? np.genreLabel : "",
+          bpm: typeof np.bpm === "number" ? np.bpm : 114,
         });
       }
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
@@ -2954,13 +2969,18 @@ export function GlassPanelApp() {
             <span className="brand-sub">
               {isVibingNow ? (
                 <span className="chat-vibe-status">
+                  {nowPlaying.app && (
+                    <BrandIcon name={nowPlaying.app} size={13} className="chat-vibe-brand" />
+                  )}
                   <span className="chat-vibe-eq" aria-hidden="true">
                     <i />
                     <i />
                     <i />
                   </span>
                   <span className="chat-vibe-track">
-                    {nowPlaying.title ? `Vibing · ${nowPlaying.title}` : "Vibing"}
+                    {nowPlaying.title
+                      ? `${nowPlaying.genreLabel ? `${nowPlaying.genreLabel} · ` : ""}${nowPlaying.title}`
+                      : "Vibing"}
                   </span>
                 </span>
               ) : (
@@ -3563,7 +3583,7 @@ export function GlassPanelApp() {
                     className="welcome-chip"
                     onClick={() => void submitPrompt("/brief")}
                   >
-                    <Calendar size={12} strokeWidth={1.75} />
+                    <BrandIcon name="calendar" size={14} />
                     <span>Daily Brief</span>
                   </button>
                   <button
@@ -3571,7 +3591,7 @@ export function GlassPanelApp() {
                     className="welcome-chip"
                     onClick={() => void submitPrompt("my github")}
                   >
-                    <GitBranch size={12} strokeWidth={1.75} />
+                    <BrandIcon name="github" size={14} preferNative={false} />
                     <span>My GitHub</span>
                   </button>
                   <button
@@ -3586,7 +3606,7 @@ export function GlassPanelApp() {
                       }
                     }}
                   >
-                    <BookOpen size={12} strokeWidth={1.75} />
+                    <BrandIcon name="notion" size={14} />
                     <span>{liveContext?.tabUrl ? "Clip Tab → Notion" : "Note to Notion"}</span>
                   </button>
                 </div>
@@ -5038,7 +5058,7 @@ export function GlassPanelApp() {
                           const ok = m.enabled !== false && /ok|ready|connected|active|enabled|installed/i.test(m.status);
                           return (
                             <div key={`${m.name}-${m.source || m.type}`} className="mcp-row">
-                              <ConnectorGlyph kind="mcp" connected={ok} statusTone={ok ? "emerald" : "amber"} size={13} />
+                              <ConnectorGlyph kind="mcp" brandName={m.name} connected={ok} statusTone={ok ? "emerald" : "amber"} size={18} />
                               <div className="shortcut-info">
                                 <strong>{m.name}</strong>
                                 <span>
@@ -5112,7 +5132,7 @@ export function GlassPanelApp() {
                                     }
                                   }}
                                 >
-                                  <Plus size={10} strokeWidth={2.2} />
+                                  <BrandIcon name={preset.id} size={13} />
                                   <span>{preset.name}</span>
                                 </button>
                               ))}

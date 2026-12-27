@@ -1,18 +1,13 @@
 import {
-  BookOpen,
-  Calendar,
   Cloud,
-  Compass,
   Cpu,
   Crosshair,
   Layers,
-  MessageCircle,
   MousePointer2,
-  PlugZap,
-  Sparkles,
   Zap,
 } from "lucide-react";
 import type { SkydiveMode } from "./persistence";
+import { BrandIcon } from "./BrandAssets";
 
 export type LivePulseIconProps = {
   active: boolean;
@@ -256,44 +251,32 @@ export type ConnectorKind =
 
 export type ConnectorGlyphProps = {
   kind: ConnectorKind;
+  brandName?: string;
   connected?: boolean;
   statusTone?: "emerald" | "amber" | "muted";
   size?: number;
 };
 
 /**
- * Crisp Apple-native connector icon tile with breathing emerald/amber status dot.
+ * Authentic macOS App Icon / Official Full-Color Brand tile with breathing emerald/amber status dot.
  */
 export function ConnectorGlyph({
   kind,
+  brandName,
   connected = false,
   statusTone,
-  size = 15,
+  size = 20,
 }: ConnectorGlyphProps) {
   const tone = statusTone ?? (connected ? "emerald" : "muted");
-
-  const renderGlyph = () => {
-    switch (kind) {
-      case "notion":
-        return <BookOpen size={size} strokeWidth={1.75} />;
-      case "calendar":
-        return <Calendar size={size} strokeWidth={1.75} />;
-      case "whatsapp":
-        return <MessageCircle size={size} strokeWidth={1.75} />;
-      case "safari":
-        return <Compass size={size} strokeWidth={1.75} />;
-      case "gpt":
-        return <Sparkles size={size} strokeWidth={1.75} />;
-      case "mcp":
-        return <PlugZap size={size} strokeWidth={1.75} />;
-      case "shortcut":
-        return <Zap size={size} strokeWidth={1.75} />;
-    }
-  };
+  const resolved = brandName || kind;
 
   return (
     <span className={`vp-conn-glyph kind-${kind} ${connected ? "is-connected" : ""}`} aria-hidden="true">
-      {renderGlyph()}
+      {kind === "shortcut" ? (
+        <Zap size={Math.min(size, 15)} strokeWidth={1.85} />
+      ) : (
+        <BrandIcon name={resolved} size={size} />
+      )}
       <span className={`vp-conn-dot tone-${tone}`} />
     </span>
   );

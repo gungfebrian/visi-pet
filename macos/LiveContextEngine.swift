@@ -87,15 +87,151 @@ final class LiveContextEngine {
         return snap
     }
 
-    // Ultra-lightweight Now-Playing Music Detector (0.01ms when no music app is running; ~8ms cached NSAppleScript when playing)
-    func detectNowPlaying() -> (playing: Bool, app: String, title: String, artist: String) {
+    struct NowPlayingInfo {
+        let playing: Bool
+        let app: String
+        let title: String
+        let artist: String
+        let genre: String      // "lofi" | "pop" | "hiphop" | "edm" | "rock" | "classical" | "talk"
+        let genreLabel: String // Human-readable tag e.g. "Lo-Fi", "EDM", "Rock", "Listening"
+        let bpm: Int
+    }
+
+    private static var mediaRemoteBundle: CFBundle? = {
+        let url = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/MediaRemote.framework") as CFURL
+        return CFBundleCreate(kCFAllocatorDefault, url)
+    }()
+
+    private func fetchMediaRemoteInfo() -> (playing: Bool, title: String, artist: String, album: String, genre: String, duration: Double)? {
+        guard let bundle = Self.mediaRemoteBundle,
+              let infoPtr = CFBundleGetFunctionPointerForName(bundle, "MRMediaRemoteGetNowPlayingInfo" as CFString) else {
+            return nil
+        }
+        typealias GetInfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]?) -> Void) -> Void
+        let getInfo = unsafeBitCast(infoPtr, to: GetInfoFn.self)
+
+        let sema = DispatchSemaphore(value: 0)
+        var rawInfo: [String: Any]?
+        getInfo(DispatchQueue.global(qos: .utility)) { dict in
+            rawInfo = dict
+            sema.signal()
+        }
+        guard sema.wait(timeout: .now() + 0.6) == .success, let info = rawInfo, !info.isEmpty else {
+            return nil
+        }
+
+        let rate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? Double)
+            ?? Double((info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? Int) ?? 0)
+        let title = (info["kMRMediaRemoteNowPlayingInfoTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artist = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let album = (info["kMRMediaRemoteNowPlayingInfoAlbum"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let genre = (info["kMRMediaRemoteNowPlayingInfoGenre"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let duration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? Double) ?? 0
+
+        // Also check MRMediaRemoteGetNowPlayingApplicationIsPlaying when playbackRate is omitted
+        var isPlaying = rate > 0.01
+        if !isPlaying && info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] == nil,
+           let playPtr = CFBundleGetFunctionPointerForName(bundle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying" as CFString) {
+            typealias IsPlayingFn = @convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void
+            let checkPlaying = unsafeBitCast(playPtr, to: IsPlayingFn.self)
+            let pSema = DispatchSemaphore(value: 0)
+            checkPlaying(DispatchQueue.global(qos: .utility)) { flag in
+                isPlaying = flag
+                pSema.signal()
+            }
+            _ = pSema.wait(timeout: .now() + 0.3)
+        }
+
+        return (isPlaying, title, artist, album, genre, duration)
+    }
+
+    static func classifyMediaGenre(title: String, artist: String, album: String, rawGenre: String, app: String, duration: Double = 0) -> (genre: String, label: String, bpm: Int) {
+        let blob = "\(rawGenre) \(title) \(artist) \(album)".lowercased()
+        let appLow = app.lowercased()
+
+        // 1. Spoken / Tutorial / Podcast / Coding videos (especially on YouTube) -> attentive listening instead of wild dancing!
+        let talkKeywords = [
+            "podcast", "episode", "ep.", "interview", "tutorial", "course", "lecture", "keynote",
+            "explained", "review", "unboxing", "vlog", "coding", "programming", "swift", "react",
+            "python", "rust", "typescript", "news", "berita", "analisis", "documentary", "talk",
+            "ted ", "audiobook", "how to ", "cara ", "belajar ", "kuliah", "webinar", "standup", "comedy"
+        ]
+        if talkKeywords.contains(where: { blob.contains($0) }) && !blob.contains("music") && !blob.contains("song") && !blob.contains("lofi") && !blob.contains("beat") {
+            return ("talk", "Listening", 72)
+        }
+
+        // 2. Rock / Metal / Punk / Anime OP / Phonk
+        let rockKeywords = [
+            "rock", "metal", "punk", "grunge", "phonk", "hardcore", "metalcore", "alternative",
+            "guitar solo", "linkin park", "metallica", "nirvana", "green day", "foo fighters",
+            "muse", "slipknot", "bring me the horizon", "my chemical", "one ok rock", "radwimps",
+            "yoasobi", "ado", "lisa", "opening", "anime op", "heavy", "distortion", "riff"
+        ]
+        if rockKeywords.contains(where: { blob.contains($0) }) {
+            return ("rock", "Rock", 136)
+        }
+
+        // 3. EDM / Electronic / House / Techno / DnB / Dubstep / Synthwave
+        let edmKeywords = [
+            "edm", "house", "techno", "trance", "dubstep", "dnb", "drum and bass", "electronic",
+            "electro", "synthwave", "retrowave", "cyberpunk", "club", "rave", "remix", "dj ",
+            "nightcore", "hyperpop", "hardstyle", "future bass", "fred again", "avicii", "daft punk",
+            "skrillex", "calvin harris", "martin garrix", "marshmello", "alan walker", "kygo", "zedd", "illenium"
+        ]
+        if edmKeywords.contains(where: { blob.contains($0) }) {
+            return ("edm", "EDM", 128)
+        }
+
+        // 4. Hip-Hop / Rap / Trap / Boom Bap
+        let hiphopKeywords = [
+            "hip hop", "hip-hop", "hiphop", "rap", "trap", "boom bap", "drill", "freestyle",
+            "kendrick", "drake", "travis scott", "kanye", "ye ", "eminem", "j. cole", "metro boomin",
+            "playboi carti", "future", "21 savage", "snoop", "tupac", "biggie", "rich brian", "nwa", "cypher"
+        ]
+        if hiphopKeywords.contains(where: { blob.contains($0) }) {
+            return ("hiphop", "Hip-Hop", 94)
+        }
+
+        // 5. Classical / Piano / Orchestral / Soundtrack / Ambient
+        let classicalKeywords = [
+            "classical", "piano", "orchestra", "symphony", "concerto", "sonata", "violin", "cello",
+            "chopin", "beethoven", "mozart", "bach", "debussy", "hans zimmer", "joe hisaishi",
+            "ghibli", "soundtrack", "ost", "ambient", "meditation", "rain sounds", "sleep", "instrumental"
+        ]
+        if classicalKeywords.contains(where: { blob.contains($0) }) {
+            return ("classical", "Classical", 72)
+        }
+
+        // 6. Lo-Fi / Chill / Jazz / Acoustic / R&B / Soul / Indie Folk
+        let lofiKeywords = [
+            "lofi", "lo-fi", "chill", "study beats", "jazz", "bossa", "acoustic", "r&b", "rnb",
+            "soul", "neo-soul", "ballad", "mellow", "relax", "coffee", "cafe", "nujabes", "joji",
+            "frank ocean", "daniel caesar", "laufey", "niki", "keshi", "tulus", "hindia", "pamungkas",
+            "fiersa", "payung teduh", "fourtwnty", "feast", "sheila on 7", "sza", "the weeknd", "billie eilish"
+        ]
+        if lofiKeywords.contains(where: { blob.contains($0) }) {
+            return ("lofi", "Lo-Fi · Chill", 80)
+        }
+
+        // 7. Long non-music YouTube video (> 18 min with no music signal) -> treat as talk/watching
+        if (appLow.contains("youtube") || appLow.contains("safari") || appLow.contains("chrome") || appLow.contains("arc") || appLow.contains("brave")) && duration > 1080 && !blob.contains("mix") && !blob.contains("playlist") && !blob.contains("album") && !blob.contains("concert") && !blob.contains("live set") {
+            return ("talk", "Watching", 72)
+        }
+
+        // Default upbeat musical groove (Pop / Indie / General)
+        return ("pop", "Pop · Vibe", 114)
+    }
+
+    // System-Wide Now-Playing Media Detector (<1ms MediaRemote + Spotify/Music/All-Browsers enrichment!)
+    func detectNowPlaying() -> NowPlayingInfo {
         let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
 
+        // 1. Spotify direct (gives exact track + artist + album even if another app had brief sound)
         if running.contains("com.spotify.client") {
             let script = """
             tell application "Spotify"
                 if player state is playing then
-                    return (name of current track) & "|||" & (artist of current track)
+                    return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track)
                 end if
             end tell
             """
@@ -103,15 +239,18 @@ final class LiveContextEngine {
                 let parts = raw.components(separatedBy: "|||")
                 let title = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Spotify"
                 let artist = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                return (true, "Spotify", title, artist)
+                let album = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                let g = Self.classifyMediaGenre(title: title, artist: artist, album: album, rawGenre: "", app: "Spotify")
+                return NowPlayingInfo(playing: true, app: "Spotify", title: title, artist: artist, genre: g.genre, genreLabel: g.label, bpm: g.bpm)
             }
         }
 
+        // 2. Apple Music direct (includes exact native genre metadata!)
         if running.contains("com.apple.Music") {
             let script = """
             tell application "Music"
                 if player state is playing then
-                    return (name of current track) & "|||" & (artist of current track)
+                    return (name of current track) & "|||" & (artist of current track) & "|||" & (genre of current track)
                 end if
             end tell
             """
@@ -119,26 +258,32 @@ final class LiveContextEngine {
                 let parts = raw.components(separatedBy: "|||")
                 let title = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Apple Music"
                 let artist = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                return (true, "Apple Music", title, artist)
+                let rawGenre = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                let g = Self.classifyMediaGenre(title: title, artist: artist, album: "", rawGenre: rawGenre, app: "Apple Music")
+                return NowPlayingInfo(playing: true, app: "Apple Music", title: title, artist: artist, genre: g.genre, genreLabel: g.label, bpm: g.bpm)
             }
         }
 
-        // Also detect YouTube Music / Spotify Web / YouTube watch if active browser tab is playing music
-        lock.lock()
-        let lastBid = lastBundleId
-        lock.unlock()
-        if let bName = Self.browserBundleIds[lastBid], let tab = activeBrowserTab(preferred: bName) {
-            let lowUrl = tab.url.lowercased()
-            if lowUrl.contains("music.youtube.com") || lowUrl.contains("open.spotify.com") || lowUrl.contains("soundcloud.com") || (lowUrl.contains("youtube.com/watch") && (tab.title.lowercased().contains("music") || tab.title.lowercased().contains("lofi") || tab.title.lowercased().contains("lo-fi") || tab.title.lowercased().contains("beats") || tab.title.lowercased().contains("playlist") || tab.title.lowercased().contains("song") || tab.title.lowercased().contains("official") || tab.title.lowercased().contains("mix") || tab.title.lowercased().contains("live"))) {
-                let cleanTitle = tab.title
-                    .replacingOccurrences(of: #"^\(\d+\)\s*"#, with: "", options: .regularExpression)
-                    .replacingOccurrences(of: #"\s*-\s*YouTube(\s+Music)?$"#, with: "", options: [.regularExpression, .caseInsensitive])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return (true, lowUrl.contains("spotify") ? "Spotify Web" : "YouTube", cleanTitle.isEmpty ? "Music" : cleanTitle, "")
+        // 3. System-Wide macOS MediaRemote (catches YouTube, YouTube Music, Spotify Web, SoundCloud, Chrome, Safari, Arc, Brave even in background tabs!)
+        if let mr = fetchMediaRemoteInfo(), mr.playing, !mr.title.isEmpty {
+            let cleanTitle = mr.title
+                .replacingOccurrences(of: #"^\(\d+\)\s*"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s*-\s*YouTube(\s+Music)?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowAll = "\(mr.title) \(mr.album) \(mr.artist)".lowercased()
+            let inferredApp: String
+            if lowAll.contains("youtube") || mr.artist.isEmpty {
+                inferredApp = "YouTube"
+            } else if lowAll.contains("spotify") {
+                inferredApp = "Spotify"
+            } else {
+                inferredApp = "Media"
             }
+            let g = Self.classifyMediaGenre(title: cleanTitle, artist: mr.artist, album: mr.album, rawGenre: mr.genre, app: inferredApp, duration: mr.duration)
+            return NowPlayingInfo(playing: true, app: inferredApp, title: cleanTitle, artist: mr.artist, genre: g.genre, genreLabel: g.label, bpm: g.bpm)
         }
 
-        return (false, "", "", "")
+        return NowPlayingInfo(playing: false, app: "", title: "", artist: "", genre: "pop", genreLabel: "", bpm: 114)
     }
 
     func preferredBrowserName() -> String {

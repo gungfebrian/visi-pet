@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { ExternalLink, Flame, GitBranch, GitCommitHorizontal } from "lucide-react";
+import { ExternalLink, Flame, GitCommitHorizontal } from "lucide-react";
+import { BrandIcon } from "./BrandAssets";
 import { postHost } from "./llm";
 
 type GitHubDay = { date: string; count: number };
@@ -281,7 +282,7 @@ function RichGitHubCard({ data }: { data: GitHubCardData }) {
       <div className="rich-gh-head">
         <div className="rich-gh-ident">
           <div className="rich-gh-badge" aria-hidden="true">
-            <GitBranch size={13} strokeWidth={2} />
+            <BrandIcon name="github" size={20} preferNative={false} />
           </div>
           <div className="rich-gh-titles">
             <strong>@{data.username}</strong>

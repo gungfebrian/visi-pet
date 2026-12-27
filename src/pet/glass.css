@@ -4381,7 +4381,35 @@ button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
   align-items: center;
   gap: 5px;
   color: #a7f3d0;
-  max-width: 195px;
+  max-width: 215px;
+}
+
+.chat-vibe-brand {
+  border-radius: 3.5px;
+  flex-shrink: 0;
+}
+
+.brand-asset-img,
+.brand-asset-svg {
+  display: block;
+  object-fit: contain;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.brand-asset-wrap {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.vp-conn-glyph {
+  padding: 2px;
+}
+
+.vp-conn-glyph .brand-asset-img {
+  border-radius: 6px;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 }
 
 .chat-vibe-track {

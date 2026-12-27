@@ -599,13 +599,13 @@ body,
   cursor: grabbing;
 }
 
-/* Invisible DOM gaze anchor (opacity 0.01 passes visi-react checkVisibility!) */
+/* Invisible fixed viewport gaze anchor (opacity 0.01 passes visi-react checkVisibility, zero CSS transform skew!) */
 .gaze-anchor {
-  position: absolute;
-  width: 2px;
-  height: 2px;
+  position: fixed;
+  width: 4px;
+  height: 4px;
   left: 50%;
-  top: 44%;
+  top: 38%;
   opacity: 0.01;
   background: transparent;
   pointer-events: none;
@@ -644,23 +644,89 @@ body,
   animation: visiMusicGroove 1.04s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
+.pet-avatar-wrap.is-vibing.vibe-lofi {
+  animation: visiVibeLofi 1.5s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-pop {
+  animation: visiMusicGroove 1.04s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-hiphop {
+  animation: visiVibeHipHop 0.64s cubic-bezier(0.25, 0.8, 0.3, 1) infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-edm {
+  animation: visiVibeEdm 0.47s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-rock {
+  animation: visiVibeRock 0.44s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-classical {
+  animation: visiVibeClassical 2.2s ease-in-out infinite;
+}
+
+.pet-avatar-wrap.is-vibing.vibe-talk {
+  animation: visiVibeTalk 3.2s ease-in-out infinite;
+}
+
 @keyframes visiAliveFloat {
-  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
-  50% { transform: translate3d(0, -3.5px, 0) rotate(0.7deg); }
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-0.6deg); }
+  50% { transform: translate3d(0, -4.5px, 0) rotate(1.1deg); }
 }
 
 @keyframes visiTypingLean {
-  0%, 100% { transform: translate3d(0, -1px, 0) scale(1.02) rotate(-1.4deg); }
-  50% { transform: translate3d(0, -3px, 0) scale(1.035) rotate(1.2deg); }
+  0%, 100% { transform: translate3d(0, -1px, 0) scale(1.025) rotate(-1.8deg); }
+  50% { transform: translate3d(0, -3.5px, 0) scale(1.04) rotate(1.8deg); }
 }
 
-/* Joyful rhythmic head-sway & buoyant bounce when enjoying a song! */
+/* Pop / Upbeat: joyful rhythmic head-sway & buoyant bounce */
 @keyframes visiMusicGroove {
-  0%   { transform: translate3d(0, 0px, 0) rotate(-4.2deg) scale(1.0); }
-  25%  { transform: translate3d(0, -5.5px, 0) rotate(0deg) scale(1.03, 0.985); }
-  50%  { transform: translate3d(0, 0px, 0) rotate(4.2deg) scale(1.0); }
-  75%  { transform: translate3d(0, -5px, 0) rotate(0deg) scale(1.03, 0.985); }
-  100% { transform: translate3d(0, 0px, 0) rotate(-4.2deg) scale(1.0); }
+  0%   { transform: translate3d(0, 0px, 0) rotate(-4.5deg) scale(1.0); }
+  25%  { transform: translate3d(0, -6px, 0) rotate(0deg) scale(1.035, 0.98); }
+  50%  { transform: translate3d(0, 0px, 0) rotate(4.5deg) scale(1.0); }
+  75%  { transform: translate3d(0, -5.5px, 0) rotate(0deg) scale(1.035, 0.98); }
+  100% { transform: translate3d(0, 0px, 0) rotate(-4.5deg) scale(1.0); }
+}
+
+/* Lo-Fi / Chill: dreamy slow floating pendulum sway */
+@keyframes visiVibeLofi {
+  0%, 100% { transform: translate3d(-2px, 0px, 0) rotate(-3.2deg); }
+  50%      { transform: translate3d(2px, -4px, 0) rotate(3.2deg); }
+}
+
+/* Hip-Hop: heavy chest-led swagger nod on beat */
+@keyframes visiVibeHipHop {
+  0%, 100% { transform: translate3d(0, 0px, 0) rotate(-2deg) scale(1.0); }
+  35%      { transform: translate3d(0, 4px, 0) rotate(1.5deg) scale(1.04, 0.955); }
+  70%      { transform: translate3d(0, -4px, 0) rotate(2deg) scale(0.99, 1.02); }
+}
+
+/* EDM / House: punchy 4-on-the-floor kick bounce */
+@keyframes visiVibeEdm {
+  0%, 100% { transform: translate3d(0, 0px, 0) scale(1.0); }
+  30%      { transform: translate3d(0, -7px, 0) scale(1.05, 0.96); }
+  65%      { transform: translate3d(0, 1.5px, 0) scale(0.98, 1.02); }
+}
+
+/* Rock / Metal / Anime OP: energetic headbang */
+@keyframes visiVibeRock {
+  0%, 100% { transform: translate3d(0, -4px, 0) rotate(-4.5deg) scale(1.02); }
+  45%      { transform: translate3d(0, 5.5px, 0) rotate(4.5deg) scale(1.04, 0.95); }
+}
+
+/* Classical / Piano: graceful conductor drift */
+@keyframes visiVibeClassical {
+  0%, 100% { transform: translate3d(-3px, -2px, 0) rotate(-2.4deg); }
+  50%      { transform: translate3d(3px, -6px, 0) rotate(2.4deg); }
+}
+
+/* Podcast / Coding Tutorial on YouTube: attentive calm watch & listen */
+@keyframes visiVibeTalk {
+  0%, 100% { transform: translate3d(0, 0px, 0) rotate(-1deg) scale(1.01); }
+  50%      { transform: translate3d(0, -2.5px, 0) rotate(1.2deg) scale(1.02); }
 }
 
 .visi-music-notes {

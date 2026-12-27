@@ -206,12 +206,28 @@ enum VoiceCommandRouter {
             )
         }
 
-        // 0-VIBE. Instant Music Groove / Dance Reactivity ("joget", "nikmatin lagu", "vibe mode")
-        if cmdLow == "joget" || cmdLow == "visi joget" || cmdLow == "dance" || cmdLow == "vibe" || cmdLow == "vibe mode" || cmdLow == "mode musik" || cmdLow == "nikmatin lagu" || cmdLow == "enjoy lagu" || cmdLow == "geleng geleng" {
+        // 0-VIBE. Instant Genre-Adaptive Music Groove / Dance Reactivity ("joget", "visi joget rock/lofi/edm/hiphop/pop")
+        if cmdLow == "joget" || cmdLow.hasPrefix("joget ") || cmdLow == "visi joget" || cmdLow.hasPrefix("visi joget ") || cmdLow == "dance" || cmdLow.hasPrefix("dance ") || cmdLow == "vibe" || cmdLow.hasPrefix("vibe ") || cmdLow == "mode musik" || cmdLow == "nikmatin lagu" || cmdLow == "enjoy lagu" || cmdLow == "geleng geleng" {
+            let genre: String
+            let label: String
+            let bpm: Int
+            if cmdLow.contains("rock") || cmdLow.contains("metal") || cmdLow.contains("headbang") {
+                genre = "rock"; label = "Rock"; bpm = 136
+            } else if cmdLow.contains("edm") || cmdLow.contains("house") || cmdLow.contains("techno") || cmdLow.contains("dj") {
+                genre = "edm"; label = "EDM"; bpm = 128
+            } else if cmdLow.contains("hiphop") || cmdLow.contains("hip hop") || cmdLow.contains("rap") || cmdLow.contains("trap") {
+                genre = "hiphop"; label = "Hip-Hop"; bpm = 94
+            } else if cmdLow.contains("lofi") || cmdLow.contains("lo-fi") || cmdLow.contains("chill") || cmdLow.contains("jazz") {
+                genre = "lofi"; label = "Lo-Fi · Chill"; bpm = 80
+            } else if cmdLow.contains("klasik") || cmdLow.contains("classical") || cmdLow.contains("piano") {
+                genre = "classical"; label = "Classical"; bpm = 72
+            } else {
+                genre = "pop"; label = "Pop · Vibe"; bpm = 114
+            }
             return VoiceCommandResult(
                 handled: true,
-                reply: "Ayo vibing bareng, Gung! Aku siap menikmati lagunya.",
-                visiCmd: ["musicGroove": true, "feeling": "delighted", "hold": 4.0, "accent": "up-nod", "pill": "Vibing", "pillDuration": 2400]
+                reply: "Ayo vibing mode **\(label)** bareng, Gung!",
+                visiCmd: ["musicGroove": true, "musicGenre": genre, "musicBpm": bpm, "feeling": "delighted", "hold": 4.0, "accent": "up-nod", "pill": "Vibing · \(label)", "pillDuration": 2400]
             )
         }
         if cmdLow == "berhenti joget" || cmdLow == "stop joget" || cmdLow == "stop dance" || cmdLow == "stop vibe" || cmdLow == "diam joget" {

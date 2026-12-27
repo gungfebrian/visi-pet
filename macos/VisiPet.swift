@@ -65,7 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var idleSweepTimer: Timer?
     private var nowPlayingTimer: Timer?
     private var lastNowPlayingKey: String = ""
-    private var currentNowPlayingPayload: [String: Any] = ["playing": false, "app": "", "title": "", "artist": ""]
+    private var currentNowPlayingPayload: [String: Any] = ["playing": false, "app": "", "title": "", "artist": "", "genre": "pop", "genreLabel": "", "bpm": 114]
+    private static let appIconLock = NSLock()
+    private static var appIconCache: [String: Data] = [:]
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private var stillThinkingTimer: Timer?
     private var lastThinkingCueAt: Date = .distantPast
@@ -980,11 +982,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func startNowPlayingWatcher() {
         nowPlayingTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
             guard let self, !self.isSnoozed, self.petPanel.isVisible else { return }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let np = LiveContextEngine.shared.detectNowPlaying()
-                let key = "\(np.playing)|\(np.app)|\(np.title)|\(np.artist)"
+                let key = "\(np.playing)|\(np.app)|\(np.title)|\(np.artist)|\(np.genre)"
                 DispatchQueue.main.async { [weak self] in
                     guard let self, key != self.lastNowPlayingKey else { return }
                     self.lastNowPlayingKey = key
@@ -992,7 +994,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         "playing": np.playing,
                         "app": np.app,
                         "title": np.title,
-                        "artist": np.artist
+                        "artist": np.artist,
+                        "genre": np.genre,
+                        "genreLabel": np.genreLabel,
+                        "bpm": np.bpm
                     ]
                     self.currentNowPlayingPayload = payload
                     self.sendPetCommand(["nowPlaying": payload])
@@ -1002,7 +1007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             }
         }
-        timer.tolerance = 0.7
+        timer.tolerance = 0.5
         nowPlayingTimer = timer
     }
 
@@ -3327,6 +3332,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
+        if method == "GET" && path.hasPrefix("/app-icon/") {
+            let key = String(path.dropFirst("/app-icon/".count))
+                .replacingOccurrences(of: ".png", with: "")
+                .lowercased()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let png = Self.nativeAppIconPNG(forKey: key) {
+                sendResponse(conn: conn, status: "200 OK", contentType: "image/png", body: png)
+            } else {
+                sendResponse(conn: conn, status: "404 Not Found", contentType: "application/json", body: Data("{\"ok\":false}".utf8))
+            }
+            return
+        }
+
         if method == "GET" {
             var rel = path == "/" ? "pet.html" : path
             while rel.hasPrefix("/") { rel.removeFirst() }
@@ -3339,6 +3357,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         sendResponse(conn: conn, status: "404 Not Found", contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"not found\"}".utf8))
+    }
+
+    private static func nativeAppIconPNG(forKey rawKey: String) -> Data? {
+        let key = rawKey.lowercased()
+        appIconLock.lock()
+        if let cached = appIconCache[key] {
+            appIconLock.unlock()
+            return cached
+        }
+        appIconLock.unlock()
+
+        let candidates: [String: [String]] = [
+            "notion": ["/Applications/Notion.app"],
+            "calendar": ["/System/Applications/Calendar.app", "/Applications/Calendar.app"],
+            "whatsapp": ["/Applications/WhatsApp.app"],
+            "safari": ["/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", "/Applications/Safari.app", "/System/Applications/Safari.app"],
+            "chrome": ["/Applications/Google Chrome.app"],
+            "brave": ["/Applications/Brave Browser.app"],
+            "arc": ["/Applications/Arc.app"],
+            "chatgpt": ["/Applications/ChatGPT.app"],
+            "gpt": ["/Applications/ChatGPT.app"],
+            "codex": ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
+            "spotify": ["/Applications/Spotify.app"],
+            "music": ["/System/Applications/Music.app", "/Applications/Music.app"],
+            "apple-music": ["/System/Applications/Music.app"],
+            "cursor": ["/Applications/Cursor.app"],
+            "obsidian": ["/Applications/Obsidian.app"],
+            "discord": ["/Applications/Discord.app"],
+            "antigravity": ["/Applications/Antigravity.app", "/Applications/Gemini.app"],
+            "gemini": ["/Applications/Gemini.app", "/Applications/Antigravity.app"],
+            "finder": ["/System/Library/CoreServices/Finder.app"],
+            "filesystem": ["/System/Library/CoreServices/Finder.app"],
+            "terminal": ["/System/Applications/Utilities/Terminal.app"],
+            "notes": ["/System/Applications/Notes.app"],
+            "claude": ["/Applications/Claude.app"],
+            "figma": ["/Applications/Figma.app"],
+            "slack": ["/Applications/Slack.app"]
+        ]
+
+        guard let paths = candidates[key],
+              let foundPath = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            return nil
+        }
+
+        var pngData: Data?
+        let render = {
+            let icon = NSWorkspace.shared.icon(forFile: foundPath)
+            let size = NSSize(width: 96, height: 96)
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width),
+                pixelsHigh: Int(size.height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+            if let rep = rep {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                NSGraphicsContext.current?.imageInterpolation = .high
+                icon.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1.0)
+                NSGraphicsContext.restoreGraphicsState()
+                pngData = rep.representation(using: .png, properties: [:])
+            }
+        }
+        if Thread.isMainThread { render() } else { DispatchQueue.main.sync(execute: render) }
+
+        if let data = pngData {
+            appIconLock.lock()
+            appIconCache[key] = data
+            appIconLock.unlock()
+        }
+        return pngData
     }
 
     private static func mimeType(for ext: String) -> String {

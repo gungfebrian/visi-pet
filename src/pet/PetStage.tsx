@@ -307,53 +307,218 @@ function readSavedBootPrefs(): {
   };
 }
 
-// Expressive mid-speech body-language choreography per persona (fires organic accents while speaking!)
+// Expressive 15-accent Disney-grade body-language choreography per persona (with wind-up anticipation!)
 const SPEAK_CHOREOGRAPHY: Record<
   string,
   { intervalMs: number; opener: AccentName; accents: AccentName[]; aura?: FeelingName }
 > = {
   rocky: {
-    intervalMs: 2100,
-    opener: "soft-nod",
-    accents: ["soft-nod", "tilt", "up-nod"],
+    intervalMs: 1650,
+    opener: "up-nod",
+    accents: ["up-nod", "tilt", "body-lift", "glance", "small-beat", "lean-in", "take", "soft-nod"],
     aura: "warm",
   },
   "rocky-chords": {
-    intervalMs: 2100,
-    opener: "soft-nod",
-    accents: ["soft-nod", "tilt", "up-nod"],
+    intervalMs: 1650,
+    opener: "up-nod",
+    accents: ["up-nod", "tilt", "body-lift", "glance", "small-beat", "lean-in", "take", "soft-nod"],
     aura: "warm",
   },
   jarvis: {
-    intervalMs: 2400,
-    opener: "soft-nod",
-    accents: ["soft-nod", "lean-in"],
+    intervalMs: 1950,
+    opener: "eye-lead",
+    accents: ["soft-nod", "lean-in", "glance", "small-beat", "hold", "tilt"],
     aura: "calm",
   },
   tars: {
-    intervalMs: 2500,
-    opener: "soft-nod",
-    accents: ["tilt", "soft-nod"],
+    intervalMs: 2050,
+    opener: "tilt",
+    accents: ["tilt", "small-beat", "reverse", "soft-nod", "glance"],
   },
   baymax: {
-    intervalMs: 2600,
+    intervalMs: 2150,
     opener: "soft-nod",
-    accents: ["soft-nod"],
+    accents: ["soft-nod", "tilt", "hold", "lean-in"],
     aura: "warm",
   },
   coach: {
-    intervalMs: 2100,
-    opener: "soft-nod",
-    accents: ["soft-nod", "lean-in"],
+    intervalMs: 1600,
+    opener: "hard-nod",
+    accents: ["hard-nod", "body-lift", "lean-in", "up-nod", "eye-lead", "small-beat"],
     aura: "curious",
   },
   visi: {
-    intervalMs: 2200,
-    opener: "soft-nod",
-    accents: ["soft-nod", "tilt"],
+    intervalMs: 1700,
+    opener: "up-nod",
+    accents: ["soft-nod", "tilt", "up-nod", "glance", "eye-lead", "small-beat", "lean-in", "body-lift", "take"],
     aura: "warm",
   },
 };
+
+type MusicGenreKey = "lofi" | "pop" | "hiphop" | "edm" | "rock" | "classical" | "talk";
+
+type GenreChoreo = {
+  mode: "speaking-beat" | "listening-sway";
+  defaultBpm: number;
+  path: { x: number; y: number }[];
+  moods: { pleasure: number; arousal: number; dominance: number }[];
+  accents: AccentName[];
+  accentEveryBeats: number;
+  accentSize: number;
+  accentSpeed: number;
+  voicePeak: number;
+  cssClass: string;
+};
+
+const GENRE_CHOREO: Record<MusicGenreKey, GenreChoreo> = {
+  lofi: {
+    mode: "listening-sway",
+    defaultBpm: 80,
+    path: [
+      { x: -0.58, y: 0.12 },
+      { x: -0.18, y: -0.22 },
+      { x: 0.58, y: 0.12 },
+      { x: 0.18, y: -0.22 },
+    ],
+    moods: [
+      { pleasure: 0.72, arousal: -0.15, dominance: 0.25 }, // warm chill smile
+      { pleasure: 0.85, arousal: -0.45, dominance: -0.35 }, // dreamy docile sway
+    ],
+    accents: ["soft-nod", "tilt", "glance", "soft-nod"],
+    accentEveryBeats: 4,
+    accentSize: 1.35,
+    accentSpeed: 0.85,
+    voicePeak: 0,
+    cssClass: "vibe-lofi",
+  },
+  pop: {
+    mode: "speaking-beat",
+    defaultBpm: 114,
+    path: [
+      { x: -0.76, y: 0.24 },
+      { x: 0.0, y: -0.34 },
+      { x: 0.76, y: 0.24 },
+      { x: 0.0, y: -0.26 },
+    ],
+    moods: [
+      { pleasure: 1.0, arousal: 0.88, dominance: 0.72 }, // delighted bounce
+      { pleasure: 0.82, arousal: 0.42, dominance: 0.35 }, // warm joyful smile
+    ],
+    accents: ["up-nod", "tilt", "small-beat", "body-lift", "glance"],
+    accentEveryBeats: 2,
+    accentSize: 1.5,
+    accentSpeed: 1.25,
+    voicePeak: 0.68,
+    cssClass: "vibe-pop",
+  },
+  hiphop: {
+    mode: "speaking-beat",
+    defaultBpm: 94,
+    path: [
+      { x: -0.38, y: -0.62 },
+      { x: -0.22, y: 0.26 },
+      { x: 0.38, y: -0.62 },
+      { x: 0.22, y: 0.26 },
+    ],
+    moods: [
+      { pleasure: 0.65, arousal: 0.62, dominance: 0.92 }, // confident swagger
+      { pleasure: 0.88, arousal: 0.78, dominance: 0.85 },
+    ],
+    accents: ["hard-nod", "small-beat", "lean-in", "tilt"],
+    accentEveryBeats: 2,
+    accentSize: 1.65,
+    accentSpeed: 1.1,
+    voicePeak: 0.82,
+    cssClass: "vibe-hiphop",
+  },
+  edm: {
+    mode: "speaking-beat",
+    defaultBpm: 128,
+    path: [
+      { x: -0.72, y: 0.34 },
+      { x: 0.0, y: -0.64 },
+      { x: 0.72, y: 0.34 },
+      { x: 0.0, y: -0.64 },
+    ],
+    moods: [
+      { pleasure: 1.0, arousal: 1.0, dominance: 1.0 }, // peak euphoric bounce + high swirl
+      { pleasure: 0.95, arousal: 0.95, dominance: -0.5 }, // neon curious flash
+    ],
+    accents: ["body-lift", "hard-nod", "up-nod", "reverse", "small-beat"],
+    accentEveryBeats: 2,
+    accentSize: 1.75,
+    accentSpeed: 1.45,
+    voicePeak: 0.95,
+    cssClass: "vibe-edm",
+  },
+  rock: {
+    mode: "speaking-beat",
+    defaultBpm: 136,
+    path: [
+      { x: -0.88, y: 0.38 },
+      { x: 0.0, y: -0.82 },
+      { x: 0.88, y: 0.38 },
+      { x: 0.0, y: -0.82 },
+    ],
+    moods: [
+      { pleasure: 0.35, arousal: 1.0, dominance: 0.95 }, // fierce electric energy + crown spikes!
+      { pleasure: 0.9, arousal: 1.0, dominance: 0.9 },
+    ],
+    accents: ["hard-nod", "shake", "up-nod", "reverse"],
+    accentEveryBeats: 2,
+    accentSize: 1.95,
+    accentSpeed: 1.55,
+    voicePeak: 1.0,
+    cssClass: "vibe-rock",
+  },
+  classical: {
+    mode: "listening-sway",
+    defaultBpm: 72,
+    path: [
+      { x: -0.74, y: 0.36 },
+      { x: -0.25, y: -0.14 },
+      { x: 0.74, y: 0.36 },
+      { x: 0.25, y: 0.08 },
+    ],
+    moods: [
+      { pleasure: 0.65, arousal: -0.4, dominance: 0.35 },
+      { pleasure: 0.92, arousal: 0.25, dominance: -0.3 },
+    ],
+    accents: ["soft-nod", "tilt", "glance"],
+    accentEveryBeats: 4,
+    accentSize: 1.25,
+    accentSpeed: 0.72,
+    voicePeak: 0,
+    cssClass: "vibe-classical",
+  },
+  talk: {
+    mode: "listening-sway",
+    defaultBpm: 72,
+    path: [
+      { x: -0.42, y: 0.08 },
+      { x: -0.12, y: 0.14 },
+      { x: 0.28, y: 0.04 },
+      { x: 0.0, y: 0.1 },
+    ],
+    moods: [
+      { pleasure: 0.88, arousal: 0.45, dominance: -0.55 }, // attentive curious companion watching with you!
+      { pleasure: 0.65, arousal: 0.08, dominance: 0.25 },
+    ],
+    accents: ["soft-nod", "tilt", "glance"],
+    accentEveryBeats: 5,
+    accentSize: 1.15,
+    accentSpeed: 0.9,
+    voicePeak: 0,
+    cssClass: "vibe-talk",
+  },
+};
+
+function normalizeGenre(raw?: string): MusicGenreKey {
+  if (raw === "lofi" || raw === "pop" || raw === "hiphop" || raw === "edm" || raw === "rock" || raw === "classical" || raw === "talk") {
+    return raw;
+  }
+  return "pop";
+}
 
 function buildStore(
   opts: {
@@ -372,10 +537,11 @@ function buildStore(
       : { figure: opts.figure ?? ("visitor" as FigureName) };
   const store = createVisi({
     ...charOpt,
-    restingMood: "calm",
-    spikiness: 0.3,
+    // Lively warm-alive resting PAD (NOT sleepy arousal:-1!) so eyes, colors & springs stay expressive!
+    restingMood: { pleasure: 0.65, arousal: -0.15, dominance: 0.35 },
+    spikiness: 0.34,
     ballWhileWorking: opts.ballWhileWorking,
-    followPointer: opts.followPointer,
+    followPointer: true,
     colours: opts.colours,
   });
   if (prev) {
@@ -443,20 +609,38 @@ export function PetStage() {
     mode: "drive",
     muted: false,
   });
-  const [nowPlaying, setNowPlaying] = useState<{ playing: boolean; app: string; title: string; artist: string }>({
+  const [nowPlaying, setNowPlaying] = useState<{
+    playing: boolean;
+    app: string;
+    title: string;
+    artist: string;
+    genre: MusicGenreKey;
+    genreLabel: string;
+    bpm: number;
+  }>({
     playing: false,
     app: "",
     title: "",
     artist: "",
+    genre: "pop",
+    genreLabel: "",
+    bpm: 114,
   });
   const [manualGroove, setManualGroove] = useState(false);
+  const [manualGenre, setManualGenre] = useState<MusicGenreKey>("pop");
+  const [manualBpm, setManualBpm] = useState(114);
   const [chatTyping, setChatTyping] = useState(false);
   const sttListeningRef = useRef(false);
+  const realSpeechActiveRef = useRef(false);
+  const idleAnticActiveRef = useRef(false);
   const typingTimerRef = useRef<number | null>(null);
+  const typingScanDirRef = useRef(1);
   const grooveStepRef = useRef(0);
 
   // Refs avoid ANY unnecessary React re-renders during idle gaze, animations, or IPC!
+  const avatarWrapRef = useRef<HTMLDivElement>(null);
   const gazeAnchorRef = useRef<HTMLDivElement>(null);
+  const directGazeRef = useRef<{ x: number; y: number } | null>(null);
   const visiRef = useRef(visi);
   const expressRef = useRef(express);
   const storeConfigRef = useRef(storeConfig);
@@ -488,29 +672,39 @@ export function PetStage() {
   gazeModeRef.current = gazeMode;
   (window as HostWindow).__visiGazeMode = gazeMode;
 
-  // Directly moves the invisible DOM gaze anchor -> ZERO React re-renders,
-  // while unlocking visi-react's full 120Hz damped spring physics + natural blinking!
+  // Exact headCentre viewport-coordinate positioning -> unlocks 100% FULL 3D yaw (±35°), pitch, head tilt & shoulder sway
+  // with ZERO pitch skew and ZERO React re-renders!
   function syncGazeAnchor() {
     const el = gazeAnchorRef.current;
-    if (!el) return;
+    const wrap = avatarWrapRef.current;
+    if (!el || !wrap) return;
     let nx = 0;
     let ny = 0;
-    if (gazeModeRef.current === "page") {
-      nx = Math.max(-0.85, Math.min(0.85, pageTargetRef.current.x + pageMicroRef.current.x));
-      ny = Math.max(-0.6, Math.min(0.6, pageTargetRef.current.y + pageMicroRef.current.y));
+    if (directGazeRef.current) {
+      nx = Math.max(-1, Math.min(1, directGazeRef.current.x));
+      ny = Math.max(-1, Math.min(1, directGazeRef.current.y));
+    } else if (gazeModeRef.current === "page") {
+      nx = Math.max(-1, Math.min(1, pageTargetRef.current.x + pageMicroRef.current.x));
+      ny = Math.max(-1, Math.min(1, pageTargetRef.current.y + pageMicroRef.current.y));
     } else if (gazeModeRef.current === "wander") {
-      nx = wanderTargetRef.current.x;
-      ny = wanderTargetRef.current.y;
+      nx = Math.max(-1, Math.min(1, wanderTargetRef.current.x));
+      ny = Math.max(-1, Math.min(1, wanderTargetRef.current.y));
     }
-    const leftPct = 50 + nx * 46;
-    const topPct = 44 - ny * 42;
-    el.style.left = `${leftPct.toFixed(1)}%`;
-    el.style.top = `${topPct.toFixed(1)}%`;
+    const rect = wrap.getBoundingClientRect();
+    const w = rect.width || 160;
+    const h = rect.height || 160;
+    const unitPx = Math.min(h * 0.92, w * 1.15);
+    const lift = framingRef.current === "face" ? 0 : 0.15;
+    const cx = rect.left + w / 2;
+    const cy = rect.top + h / 2 - lift * unitPx;
+    const reach = Math.max(w, h) * 0.62;
+    el.style.left = `${(cx + nx * reach).toFixed(1)}px`;
+    el.style.top = `${(cy - ny * reach).toFixed(1)}px`;
   }
 
   useEffect(() => {
     syncGazeAnchor();
-  }, [gazeMode]);
+  }, [gazeMode, framing]);
 
   function showPill(text: string | null, durationMs = 3000) {
     if (pillTimerRef.current) {
@@ -586,60 +780,146 @@ export function PetStage() {
   }, [glassOpen, paused]);
 
   const isVibing = (nowPlaying.playing || manualGroove) && !paused && !dragging && !sttListening;
+  const activeGenre: MusicGenreKey = nowPlaying.playing ? nowPlaying.genre : manualGenre;
+  const activeBpm: number = nowPlaying.playing ? nowPlaying.bpm : manualBpm;
+  const activeChoreo = GENRE_CHOREO[activeGenre] ?? GENRE_CHOREO.pop;
 
-  // Music Groove Choreography: organic 3D head sway ("geleng-geleng menikmati lagu") + rhythmic accents!
+  // Genre-Adaptive Music Groove Engine:
+  // - Fixes visi-react's silent-drop bug by entering `speaking` (with explicit beat voice 0..1 -> ZERO random babble!)
+  //   or `listening` (for Lo-Fi/Classical/Talk -> zero hue shift, organic soft-nod & tilt!)
+  // - Drives TRUE 3D head yaw/pitch/roll, shader spike waves, color-flow beat surges, and Disney accents at exact BPM!
   useEffect(() => {
     if (!isVibing) return;
     markAliveWake(4000);
-    const v = visiRef.current;
-    if (v.state.activity === "idle" && v.state.form === "figure") {
-      v.feel("delighted", { hold: 2.6, over: 0.4 });
-      v.accent("up-nod");
+
+    const choreo = GENRE_CHOREO[activeGenre] ?? GENRE_CHOREO.pop;
+    const effBpm = Math.max(60, Math.min(165, activeBpm || choreo.defaultBpm));
+    const beatMs = Math.round(60000 / effBpm);
+    let ownedActivity: "speaking" | "listening" | null = null;
+    let beatCount = 0;
+    let moodIdx = 0;
+    let voiceDecayTimer: number | null = null;
+
+    const acquireGrooveActivity = () => {
+      const curr = visiRef.current;
+      if (realSpeechActiveRef.current || sttListeningRef.current) return false;
+      if (curr.state.form !== "figure") return false;
+      if (curr.state.activity === "thinking" || curr.state.activity === "working") return false;
+
+      if (choreo.mode === "speaking-beat") {
+        if (curr.state.activity !== "speaking") {
+          curr.speak();
+          curr.voice(0.0);
+        }
+        ownedActivity = "speaking";
+        return true;
+      } else {
+        if (curr.state.activity !== "listening") {
+          curr.listen();
+        }
+        ownedActivity = "listening";
+        return true;
+      }
+    };
+
+    const initialMood = choreo.moods[0];
+    if (initialMood && !realSpeechActiveRef.current) {
+      visiRef.current.feel(initialMood, { over: 0.45 });
+    }
+    if (acquireGrooveActivity()) {
+      const opener = choreo.accents[0];
+      if (opener) {
+        visiRef.current.accent(opener, { size: choreo.accentSize, speed: choreo.accentSpeed, lead: 0.1 });
+      }
     }
 
-    // Rhythmic figure-8 gaze anchor sway (~116 BPM half-beat) drives visi-react's 120Hz spring head tracking!
-    const swayPattern = [
-      { x: -0.52, y: 0.14 },
-      { x: 0.0, y: -0.18 },
-      { x: 0.52, y: 0.14 },
-      { x: 0.0, y: -0.14 },
-    ];
-    const swayTimer = window.setInterval(() => {
-      if (sleepingRef.current) return;
-      boostFps(1500);
-      const step = grooveStepRef.current % swayPattern.length;
-      grooveStepRef.current += 1;
-      const pt = swayPattern[step];
-      pageMicroRef.current = { x: pt.x, y: pt.y };
-      wanderTargetRef.current = { x: pt.x, y: pt.y };
-      syncGazeAnchor();
-    }, 520);
+    const pulseBeat = () => {
+      if (sleepingRef.current || realSpeechActiveRef.current || sttListeningRef.current) return;
+      boostFps(beatMs * 3);
 
-    // Occasional expressive head-tilt / nod while vibing (never interrupts active speech/thinking!)
-    const accentCycle: AccentName[] = ["tilt", "soft-nod", "up-nod", "tilt"];
-    let accentIdx = 0;
-    const accentTimer = window.setInterval(() => {
-      const curr = visiRef.current;
-      if (curr.state.activity === "idle" && curr.state.form === "figure" && !sleepingRef.current) {
-        curr.feel(accentIdx % 2 === 0 ? "delighted" : "warm", { hold: 2.4, over: 0.45 });
-        curr.accent(accentCycle[accentIdx % accentCycle.length]);
-        accentIdx += 1;
+      // 1. Full-reach 3D gaze & head sway path synced to genre rhythm
+      const pt = choreo.path[grooveStepRef.current % choreo.path.length];
+      grooveStepRef.current += 1;
+      directGazeRef.current = { x: pt.x, y: pt.y };
+      syncGazeAnchor();
+
+      // 2. Unlock WebGL 3D accents & shader beat pulse!
+      const canAct = acquireGrooveActivity();
+      if (canAct) {
+        const curr = visiRef.current;
+        if (choreo.mode === "speaking-beat" && choreo.voicePeak > 0) {
+          // Kick/beat envelope: hits peak on downbeat, decays cleanly to 0.0 so Visi NEVER babbles!
+          const peak = beatCount % 2 === 0 ? choreo.voicePeak : choreo.voicePeak * 0.58;
+          curr.voice(peak);
+          if (voiceDecayTimer) window.clearTimeout(voiceDecayTimer);
+          let lvl = peak;
+          const decayStep = () => {
+            if (realSpeechActiveRef.current || !ownedActivity) return;
+            lvl *= 0.42;
+            if (lvl < 0.04) {
+              curr.voice(0.0);
+              voiceDecayTimer = null;
+            } else {
+              curr.voice(lvl);
+              voiceDecayTimer = window.setTimeout(decayStep, Math.max(45, Math.round(beatMs * 0.16)));
+            }
+          };
+          voiceDecayTimer = window.setTimeout(decayStep, Math.max(55, Math.round(beatMs * 0.18)));
+        }
+
+        if (beatCount % choreo.accentEveryBeats === 0) {
+          const acc = choreo.accents[Math.floor(beatCount / choreo.accentEveryBeats) % choreo.accents.length];
+          const side: "left" | "right" = (beatCount / choreo.accentEveryBeats) % 2 === 0 ? "left" : "right";
+          try {
+            curr.accent(acc, {
+              size: choreo.accentSize,
+              speed: choreo.accentSpeed,
+              side,
+              lead: Math.min(0.14, beatMs / 4500),
+            });
+          } catch {
+            // ignore if activity changed mid-beat
+          }
+        }
+
+        // Phrase-boundary emotional color & face shift (every 8 beats -> smooth breathing, never thrashing!)
+        if (beatCount > 0 && beatCount % 8 === 0 && choreo.moods.length > 1) {
+          moodIdx = (moodIdx + 1) % choreo.moods.length;
+          curr.feel(choreo.moods[moodIdx], { over: 0.75 });
+        }
       }
-    }, 2400);
+
+      beatCount += 1;
+    };
+
+    const beatTimer = window.setInterval(pulseBeat, beatMs);
+    pulseBeat();
 
     return () => {
-      window.clearInterval(swayTimer);
-      window.clearInterval(accentTimer);
-      pageMicroRef.current = { x: 0, y: 0 };
+      window.clearInterval(beatTimer);
+      if (voiceDecayTimer) window.clearTimeout(voiceDecayTimer);
+      directGazeRef.current = null;
       syncGazeAnchor();
+      const curr = visiRef.current;
+      if (!realSpeechActiveRef.current && !sttListeningRef.current) {
+        if (ownedActivity === "speaking" && curr.state.activity === "speaking") {
+          curr.voice(null);
+          curr.idle();
+        } else if (ownedActivity === "listening" && curr.state.activity === "listening") {
+          curr.idle();
+        }
+        curr.feel(null, { over: 0.7 });
+      }
+      ownedActivity = null;
     };
-  }, [isVibing]);
+  }, [isVibing, activeGenre, activeBpm]);
 
-  // 3-Tier Organic Alive Engine (ZERO React re-renders on gaze ticks!)
+  // 3-Layer Vector / Cozmo / EMO Organic Alive Engine (variable randomized timers, full 3D gaze freedom!)
   useEffect(() => {
     if (paused) return;
     if (!aliveEnabled) {
       pageMicroRef.current = { x: 0, y: 0 };
+      directGazeRef.current = null;
       syncGazeAnchor();
       if (sleepingRef.current) {
         sleepingRef.current = false;
@@ -648,48 +928,152 @@ export function PetStage() {
       return;
     }
 
-    const gazeTick = window.setInterval(() => {
-      if (sleepingRef.current) return;
-      if (gazeModeRef.current === "page") {
-        pageMicroRef.current = {
-          x: (Math.random() * 2 - 1) * 0.14,
-          y: (Math.random() * 2 - 1) * 0.08,
-        };
-        syncGazeAnchor();
-      } else if (gazeModeRef.current === "wander") {
-        wanderTargetRef.current = {
-          x: (Math.random() * 2 - 1) * 0.65,
-          y: (Math.random() * 2 - 1) * 0.32,
-        };
-        syncGazeAnchor();
-      }
-    }, 3600);
+    let cancelled = false;
+    let saccadeTimer: number | null = null;
+    let lifeTimer: number | null = null;
+    let anticResetTimer: number | null = null;
 
-    const lifeTick = window.setInterval(() => {
-      const v = visiRef.current;
-      const idleSec = (Date.now() - lastActivityAtRef.current) / 1000;
-
-      if (idleSec > 240 && v.state.activity === "idle" && !sleepingRef.current) {
-        sleepingRef.current = true;
-        setSleepThrottle(true);
-        v.feel("deflated", { over: 1.8 });
-        showPill("Resting...", 0);
-        return;
-      }
-
-      if (!sleepingRef.current && v.state.activity === "idle" && v.state.form === "figure") {
-        const roll = Math.random();
-        if (roll < 0.35) {
-          v.feel(roll < 0.18 ? "curious" : "warm", { hold: 2.6, over: 0.9, settleMotion: true });
+    // Layer A: Organic Oculomotor Saccades & Curious 3D Look-Around (never rigid constant timer!)
+    const scheduleSaccade = () => {
+      const delayMs = 950 + Math.random() * 1750;
+      saccadeTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const v = visiRef.current;
+        if (!sleepingRef.current && !isVibing && !directGazeRef.current) {
+          if (v.state.activity === "thinking") {
+            // Authentic cognitive gaze aversion: look up-and-away thoughtfully!
+            const side = Math.random() < 0.5 ? -1 : 1;
+            pageMicroRef.current = { x: side * (0.68 + Math.random() * 0.28), y: 0.52 + Math.random() * 0.3 };
+            wanderTargetRef.current = { ...pageMicroRef.current };
+            syncGazeAnchor();
+          } else if (gazeModeRef.current === "page" || gazeModeRef.current === "wander") {
+            const roll = Math.random();
+            if (roll < 0.24) {
+              // Direct warm eye-contact with the user!
+              pageMicroRef.current = {
+                x: -pageTargetRef.current.x + (Math.random() * 0.14 - 0.07),
+                y: -pageTargetRef.current.y + (0.04 + Math.random() * 0.1),
+              };
+              wanderTargetRef.current = { x: Math.random() * 0.14 - 0.07, y: 0.06 };
+            } else if (roll < 0.56) {
+              // Wide curious look around the desktop (full 3D head yaw + body follow!)
+              const tx = (Math.random() < 0.5 ? -1 : 1) * (0.55 + Math.random() * 0.42);
+              const ty = (Math.random() * 2 - 1) * 0.46;
+              pageMicroRef.current = { x: tx - pageTargetRef.current.x * 0.4, y: ty };
+              wanderTargetRef.current = { x: tx, y: ty };
+            } else {
+              // Crisp micro-saccade near current fixation
+              pageMicroRef.current = {
+                x: (Math.random() * 2 - 1) * 0.34,
+                y: (Math.random() * 2 - 1) * 0.22,
+              };
+              wanderTargetRef.current = {
+                x: Math.max(-0.92, Math.min(0.92, wanderTargetRef.current.x + (Math.random() * 2 - 1) * 0.35)),
+                y: Math.max(-0.55, Math.min(0.55, wanderTargetRef.current.y + (Math.random() * 2 - 1) * 0.24)),
+              };
+            }
+            syncGazeAnchor();
+          }
         }
-      }
-    }, 26000);
+        scheduleSaccade();
+      }, delayMs);
+    };
+
+    // Layer B: Living Micro-Emotions & Autonomous Companion Antics (every 5.5-11.5s!)
+    const scheduleLife = () => {
+      const delayMs = 5500 + Math.random() * 6000;
+      lifeTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const v = visiRef.current;
+        const idleSec = (Date.now() - lastActivityAtRef.current) / 1000;
+
+        if (idleSec > 260 && v.state.activity === "idle" && !sleepingRef.current && !isVibing) {
+          sleepingRef.current = true;
+          setSleepThrottle(true);
+          v.feel({ pleasure: 0.35, arousal: -1.0, dominance: -0.45 }, { over: 1.8 });
+          pageMicroRef.current = { x: 0, y: -0.48 };
+          wanderTargetRef.current = { x: 0, y: -0.48 };
+          syncGazeAnchor();
+          showPill("Resting...", 0);
+          scheduleLife();
+          return;
+        }
+
+        if (
+          !sleepingRef.current &&
+          !isVibing &&
+          !realSpeechActiveRef.current &&
+          !sttListeningRef.current &&
+          v.state.activity === "idle" &&
+          v.state.form === "figure"
+        ) {
+          boostFps(2600);
+          const roll = Math.random();
+          if (roll < 0.28) {
+            // Curious head-tilt + uneven inquiring eyes + real WebGL `tilt` accent!
+            v.feel({ pleasure: 0.92, arousal: 0.65, dominance: -0.68 }, { hold: 2.3, over: 0.42 });
+            idleAnticActiveRef.current = true;
+            v.listen();
+            v.accent("tilt", { size: 1.35, speed: 0.95, side: Math.random() < 0.5 ? "left" : "right", lead: 0.14 });
+            if (anticResetTimer) window.clearTimeout(anticResetTimer);
+            anticResetTimer = window.setTimeout(() => {
+              idleAnticActiveRef.current = false;
+              if (visiRef.current.state.activity === "listening" && !sttListeningRef.current && !isVibing) {
+                visiRef.current.idle();
+              }
+            }, 1150);
+          } else if (roll < 0.52) {
+            // Playful curious glance + smiling cheeks
+            v.feel("warm", { hold: 2.5, over: 0.5 });
+            idleAnticActiveRef.current = true;
+            v.listen();
+            v.accent("glance", { size: 1.45, speed: 1.05, side: Math.random() < 0.5 ? "left" : "right" });
+            if (anticResetTimer) window.clearTimeout(anticResetTimer);
+            anticResetTimer = window.setTimeout(() => {
+              idleAnticActiveRef.current = false;
+              if (visiRef.current.state.activity === "listening" && !sttListeningRef.current && !isVibing) {
+                visiRef.current.idle();
+              }
+            }, 1050);
+          } else if (roll < 0.72) {
+            // Joyful delighted mini-perk & cheek bounce (NO settleMotion!)
+            v.feel({ pleasure: 0.96, arousal: 0.62, dominance: 0.65 }, { hold: 2.0, over: 0.36 });
+          } else if (roll < 0.86) {
+            // Brief playful eye-dart curiosity (`unsure`-adjacent darting saccades!)
+            v.feel({ pleasure: 0.05, arousal: 0.32, dominance: -0.35 }, { hold: 1.6, over: 0.42 });
+          } else {
+            // Soft affectionate nod & warm emotional breath
+            v.feel({ pleasure: 0.72, arousal: 0.12, dominance: 0.28 }, { hold: 2.8, over: 0.7 });
+            idleAnticActiveRef.current = true;
+            v.listen();
+            v.accent("soft-nod", { size: 1.25, speed: 0.9 });
+            if (anticResetTimer) window.clearTimeout(anticResetTimer);
+            anticResetTimer = window.setTimeout(() => {
+              idleAnticActiveRef.current = false;
+              if (visiRef.current.state.activity === "listening" && !sttListeningRef.current && !isVibing) {
+                visiRef.current.idle();
+              }
+            }, 950);
+          }
+        }
+        scheduleLife();
+      }, delayMs);
+    };
+
+    scheduleSaccade();
+    scheduleLife();
 
     return () => {
-      window.clearInterval(gazeTick);
-      window.clearInterval(lifeTick);
+      cancelled = true;
+      if (saccadeTimer) window.clearTimeout(saccadeTimer);
+      if (lifeTimer) window.clearTimeout(lifeTimer);
+      if (anticResetTimer) window.clearTimeout(anticResetTimer);
+      if (idleAnticActiveRef.current && visiRef.current.state.activity === "listening" && !sttListeningRef.current) {
+        idleAnticActiveRef.current = false;
+        visiRef.current.idle();
+      }
     };
-  }, [aliveEnabled, paused]);
+  }, [aliveEnabled, paused, isVibing]);
 
   // Register Swift <-> PetStage hooks
   useEffect(() => {
@@ -786,15 +1170,34 @@ export function PetStage() {
         const nextTitle = typeof np.title === "string" ? np.title : "";
         const nextArtist = typeof np.artist === "string" ? np.artist : "";
         const nextApp = typeof np.app === "string" ? np.app : "";
+        const nextGenre = normalizeGenre(typeof np.genre === "string" ? np.genre : undefined);
+        const nextGenreLabel = typeof np.genreLabel === "string" ? np.genreLabel : "";
+        const nextBpm = typeof np.bpm === "number" && np.bpm >= 60 ? np.bpm : GENRE_CHOREO[nextGenre].defaultBpm;
         setNowPlaying((prev) => {
           if (nextPlaying && (!prev.playing || prev.title !== nextTitle) && nextTitle) {
-            const shortSong = nextTitle.length > 18 ? `${nextTitle.slice(0, 17)}…` : nextTitle;
-            showPill(`Vibing · ${shortSong}`, 2800);
+            const shortSong = nextTitle.length > 16 ? `${nextTitle.slice(0, 15)}…` : nextTitle;
+            const tag = nextGenre === "talk" ? "Watching" : (nextGenreLabel || "Vibing");
+            showPill(`${tag} · ${shortSong}`, 2800);
           }
-          return { playing: nextPlaying, app: nextApp, title: nextTitle, artist: nextArtist };
+          return {
+            playing: nextPlaying,
+            app: nextApp,
+            title: nextTitle,
+            artist: nextArtist,
+            genre: nextGenre,
+            genreLabel: nextGenreLabel,
+            bpm: nextBpm,
+          };
         });
         if (nextPlaying) markAliveWake(3000);
         if (Object.keys(cmd).length === 1) return;
+      }
+
+      if (typeof cmd.musicGenre === "string") {
+        const g = normalizeGenre(cmd.musicGenre);
+        setManualGenre(g);
+        if (typeof cmd.musicBpm === "number") setManualBpm(cmd.musicBpm);
+        else setManualBpm(GENRE_CHOREO[g].defaultBpm);
       }
 
       if (typeof cmd.musicGroove === "boolean") {
@@ -809,11 +1212,22 @@ export function PetStage() {
         }
         setChatTyping(cmd.chatTyping);
         if (cmd.chatTyping) {
-          markAliveWake(2200);
+          markAliveWake(2400);
+          // Sweep eyes left-right "reading" as Gung types in Chat!
+          typingScanDirRef.current *= -1;
+          directGazeRef.current = { x: typingScanDirRef.current * 0.52, y: -0.18 };
+          syncGazeAnchor();
           if (v.state.activity === "idle" && v.state.form === "figure") {
-            v.feel("curious", { hold: 1.8, over: 0.35 });
+            v.feel({ pleasure: 0.9, arousal: 0.62, dominance: -0.58 }, { hold: 2.0, over: 0.3 });
           }
-          typingTimerRef.current = window.setTimeout(() => setChatTyping(false), 1800);
+          typingTimerRef.current = window.setTimeout(() => {
+            setChatTyping(false);
+            directGazeRef.current = null;
+            syncGazeAnchor();
+          }, 1800);
+        } else {
+          directGazeRef.current = null;
+          syncGazeAnchor();
         }
         if (Object.keys(cmd).length === 1) return;
       }
@@ -833,10 +1247,6 @@ export function PetStage() {
           gazeModeRef.current = cmd.gazeMode;
           setGazeMode(cmd.gazeMode);
           syncGazeAnchor();
-          const wantFollow = cmd.gazeMode === "mouse";
-          if (storeConfigRef.current.followPointer !== wantFollow) {
-            rebuildVisi({ followPointer: wantFollow });
-          }
         }
 
         if (cmd.quality === "eco" || cmd.quality === "balanced" || cmd.quality === "sharp") {
@@ -887,18 +1297,22 @@ export function PetStage() {
         }
 
         if (typeof cmd.speechActive === "boolean") {
+          realSpeechActiveRef.current = cmd.speechActive;
           if (speakChoreoTimerRef.current) {
             window.clearInterval(speakChoreoTimerRef.current);
             speakChoreoTimerRef.current = null;
           }
           if (cmd.speechActive) {
+            // Snap eyes back to viewer right before speaking (authentic conversational eye-contact!)
+            directGazeRef.current = { x: 0, y: 0.06 };
+            syncGazeAnchor();
             if (v.state.form !== "figure") v.form("figure");
             v.speak();
             const choreo = SPEAK_CHOREOGRAPHY[personaIdRef.current] ?? SPEAK_CHOREOGRAPHY.visi;
             speakChoreoStepRef.current = 0;
-            v.accent(choreo.opener);
+            v.accent(choreo.opener, { size: 1.35, lead: 0.14 });
             if (choreo.aura && !v.state.feeling) {
-              v.feel(choreo.aura, { hold: 2.6, over: 0.35 });
+              v.feel(choreo.aura, { hold: 2.8, over: 0.35 });
             }
             speakChoreoTimerRef.current = window.setInterval(() => {
               const curr = visiRef.current;
@@ -906,9 +1320,16 @@ export function PetStage() {
               const c = SPEAK_CHOREOGRAPHY[personaIdRef.current] ?? SPEAK_CHOREOGRAPHY.visi;
               const pick = c.accents[speakChoreoStepRef.current % c.accents.length];
               speakChoreoStepRef.current += 1;
-              curr.accent(pick);
+              curr.accent(pick, {
+                size: 1.1 + Math.random() * 0.45,
+                speed: 0.9 + Math.random() * 0.3,
+                side: speakChoreoStepRef.current % 2 === 0 ? "left" : "right",
+                lead: 0.12,
+              });
             }, choreo.intervalMs);
           } else {
+            directGazeRef.current = null;
+            syncGazeAnchor();
             v.voice(null);
             if (v.state.activity === "speaking") v.idle();
           }
@@ -1061,12 +1482,21 @@ export function PetStage() {
       const v = visiRef.current;
       if (v.state.form !== "figure") v.form("figure");
       v.speak();
-      v.feel("delighted", { hold: 2.4, over: 0.3 });
-      v.accent("up-nod");
+      v.voice(0.0);
+      v.feel("delighted", { hold: 2.6, over: 0.24 });
+      v.accent("up-nod", { size: 1.6, lead: 0.12 });
+      window.setTimeout(() => {
+        if (visiRef.current.state.activity === "speaking" && !realSpeechActiveRef.current) {
+          visiRef.current.accent("body-lift", { size: 1.3 });
+        }
+      }, 420);
       if (speakEndTimerRef.current) window.clearTimeout(speakEndTimerRef.current);
       speakEndTimerRef.current = window.setTimeout(() => {
-        if (visiRef.current.state.activity === "speaking") visiRef.current.idle();
-      }, 1500);
+        if (visiRef.current.state.activity === "speaking" && !realSpeechActiveRef.current && !isVibing) {
+          visiRef.current.voice(null);
+          visiRef.current.idle();
+        }
+      }, 1550);
     } else {
       clickTimerRef.current = window.setTimeout(() => {
         clickTimerRef.current = null;
@@ -1108,9 +1538,29 @@ export function PetStage() {
   return (
     <div
       className={`stage-shell ${hasBottomHud ? (isSideTimer ? "has-timer-left" : "has-timer") : ""} ${petHovered ? "is-hovered" : ""}`}
-      onPointerEnter={() => setPetHovered(true)}
-      onPointerLeave={() => setPetHovered(false)}
+      onPointerEnter={() => {
+        setPetHovered(true);
+        markAliveWake(2800);
+        // Companion greeting on hover: direct eye contact + warm curious perk!
+        if (!isVibing && !realSpeechActiveRef.current && !sttListeningRef.current) {
+          directGazeRef.current = { x: 0, y: 0.08 };
+          syncGazeAnchor();
+          const v = visiRef.current;
+          if (v.state.activity === "idle" && v.state.form === "figure") {
+            v.feel("curious", { hold: 1.4, over: 0.28 });
+          }
+        }
+      }}
+      onPointerLeave={() => {
+        setPetHovered(false);
+        if (!isVibing && !chatTyping && !realSpeechActiveRef.current) {
+          directGazeRef.current = null;
+          syncGazeAnchor();
+        }
+      }}
     >
+      {/* Gaze anchor lives OUTSIDE transforming .pet-avatar-wrap at exact viewport headCentre math! */}
+      <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
       {sttListening ? (
         <div className="micro-pill is-listening">
           <button
@@ -1190,8 +1640,8 @@ export function PetStage() {
         </div>
       ) : null}
       {portalPhase !== "idle" && <TeleportParticles phase={portalPhase} />}
-      {isVibing && (
-        <div className="visi-music-notes" aria-hidden="true">
+      {isVibing && activeGenre !== "talk" && (
+        <div className={`visi-music-notes ${activeChoreo.cssClass}`} aria-hidden="true">
           <svg className="vnote vnote-1" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M9 18V5l12-2v13" />
             <circle cx="6" cy="18" r="3" />
@@ -1204,7 +1654,8 @@ export function PetStage() {
         </div>
       )}
       <div
-        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${isVibing ? "is-vibing" : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
+        ref={avatarWrapRef}
+        className={`pet-avatar-wrap ${dragging ? "dragging" : ""} ${portalPhase !== "idle" ? `portal-${portalPhase}` : ""} ${isVibing ? `is-vibing ${activeChoreo.cssClass}` : aliveEnabled && !paused && !dragging ? "is-alive-float" : ""} ${chatTyping && !isVibing ? "is-typing-react" : ""}`}
         style={auraHueDeg !== 0 ? { filter: `hue-rotate(${auraHueDeg}deg)` } : undefined}
         onPointerDown={onAvatarPointerDown}
         onPointerMove={onAvatarPointerMove}
@@ -1214,7 +1665,6 @@ export function PetStage() {
           postHost({ type: "openContextMenu" });
         }}
       >
-        <div ref={gazeAnchorRef} className="gaze-anchor" aria-hidden="true" />
         <Visi visi={visi} framing={framing} still={still} target={visiTarget} />
       </div>
       <button
