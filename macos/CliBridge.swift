@@ -23,6 +23,8 @@ enum CliBridge {
     private static var cachedAgyModels: [[String: String]] = []
     private static var cachedAgyModelsAt: Date = .distantPast
     private static var cachedAgyEmail: String? = nil
+    private static var cachedAgyEmailAt: Date = .distantPast
+    private static let agyNotSignedInMessage = "Sesi Antigravity belum login, Gung. Klik **Sign in** di Studio → Brain (atau jalankan `agy login` di Terminal) — aku nggak buka browser otomatis biar nggak ganggu."
 
     // On-Demand Apple Silicon M5 Native MLX Local LLM (`mlx_lm server`, 0 MB RAM until started!)
     private static let mlxLock = NSLock()
@@ -558,6 +560,10 @@ enum CliBridge {
             completion(false, "", "Antigravity CLI (agy) tidak ditemukan.")
             return
         }
+        guard isAntigravityAuthenticated() else {
+            completion(false, "", agyNotSignedInMessage)
+            return
+        }
         let effModel = cleanAgyModel(model)
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
@@ -795,6 +801,8 @@ enum CliBridge {
 
         cleanupWarmLocked()
         guard let binPath = findBinary("agy") else { return false }
+        // Never spawn `agy --print=` if signed out -> prevents agy from opening interactive OAuth browser tabs!
+        guard isAntigravityAuthenticated() else { return false }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binPath)
@@ -866,6 +874,10 @@ enum CliBridge {
     ) {
         let start = Date()
         agyQueue.async {
+            if !isAntigravityAuthenticated() {
+                completion(false, "", agyNotSignedInMessage, Int(Date().timeIntervalSince(start) * 1000))
+                return
+            }
             if !ensureWarmWorkerOnQueue(model: model) {
                 // Clean one-shot fallback if stream-json init failed
                 runColdAntigravity(prompt: prompt, model: model, start: start, completion: completion)
@@ -957,6 +969,10 @@ enum CliBridge {
             completion(false, "", "CLI 'agy' tidak ditemukan di Mac ini.", Int(Date().timeIntervalSince(start) * 1000))
             return
         }
+        guard isAntigravityAuthenticated() else {
+            completion(false, "", agyNotSignedInMessage, Int(Date().timeIntervalSince(start) * 1000))
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: binPath)
@@ -1014,14 +1030,32 @@ enum CliBridge {
     static func clearCachedAccountEmail() {
         modelsCacheLock.lock()
         cachedAgyEmail = nil
+        cachedAgyEmailAt = .distantPast
         modelsCacheLock.unlock()
+    }
+
+    static func isAntigravityAuthenticated() -> Bool {
+        modelsCacheLock.lock()
+        let cached = cachedAgyEmail
+        let age = Date().timeIntervalSince(cachedAgyEmailAt)
+        modelsCacheLock.unlock()
+        if let email = cached {
+            let ttl: TimeInterval = email.isEmpty ? 15 : 90
+            if age < ttl {
+                return !email.isEmpty
+            }
+        }
+        return !antigravityAccountEmail(forceRefresh: true).isEmpty
     }
 
     static func antigravityAccountEmail(forceRefresh: Bool = false) -> String {
         modelsCacheLock.lock()
         if !forceRefresh, let cached = cachedAgyEmail {
-            modelsCacheLock.unlock()
-            return cached
+            let ttl: TimeInterval = cached.isEmpty ? 15 : 90
+            if Date().timeIntervalSince(cachedAgyEmailAt) < ttl {
+                modelsCacheLock.unlock()
+                return cached
+            }
         }
         modelsCacheLock.unlock()
 
@@ -1049,6 +1083,7 @@ enum CliBridge {
         }
         modelsCacheLock.lock()
         cachedAgyEmail = email
+        cachedAgyEmailAt = Date()
         modelsCacheLock.unlock()
         if !email.isEmpty {
             SavedAccountsStore.remember(provider: "antigravity", account: email)
