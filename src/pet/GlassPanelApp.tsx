@@ -4414,6 +4414,15 @@ export function GlassPanelApp() {
                           >
                             {connBusy === "notion" ? "Sending..." : "Test Note"}
                           </button>
+                          <button
+                            type="button"
+                            className="gpill xs"
+                            onClick={() => postHost({ type: "openAgyPluginLogin" })}
+                            title="Buka agy CLI di Terminal untuk login plugin Notion/Google (/plugin)"
+                          >
+                            <span>Sign in CLI</span>
+                            <ExternalLink size={10} strokeWidth={1.9} />
+                          </button>
                           {settings.notionDefaultPageId.trim() && (
                             <button
                               type="button"

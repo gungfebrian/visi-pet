@@ -2534,6 +2534,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let provider = (body["provider"] as? String) ?? "antigravity"
             let targetAccount = body["account"] as? String
             CliBridge.switchAccount(provider: provider, targetAccount: targetAccount)
+        case "openAgyPluginLogin":
+            let agyBin = CliBridge.findBinary("agy") ?? "/Applications/Gemini.app/Contents/Helpers/agy"
+            let cmd = "echo 'Ketik /plugin lalu pilih Notion / Google Calendar untuk Sign In (sekali saja):'; \"\(agyBin)\""
+            let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let script = "tell application \"Terminal\"\nactivate\ndo script \"\(escaped)\"\nend tell"
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", script]
+                try? proc.run()
+            }
         case "warmBrain":
             let model = (body["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             CliBridge.warmAntigravity(model: (model?.isEmpty == false) ? model : nil)

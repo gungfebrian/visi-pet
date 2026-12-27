@@ -85,7 +85,7 @@ function makeMapCard(query: string, customGoogleUrl?: string): ParsedCard {
 function parseRichCards(raw: string): { cleanText: string; cards: ParsedCard[] } {
   const cards: ParsedCard[] = [];
   const seenUrls = new Set<string>();
-  let text = raw;
+  let text = raw.replace(/<plugin-card[^>]*>[\s\S]*?<\/plugin-card>/gi, "").trim();
 
   // 0. Explicit ```github-card ... ``` structured card block (parsed first so embedded URLs don't become duplicate link cards)
   text = text.replace(/```github-card\s*\n([\s\S]*?)```/gi, (full, body: string) => {

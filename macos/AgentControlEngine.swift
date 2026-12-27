@@ -654,9 +654,19 @@ final class AgentControlEngine {
                     return
                 }
                 CliBridge.runAntigravityAgentTask(task: task, model: model, fullAccess: self.policy.permissionMode == "full") { ok, out, err in
+                    let cleanedOut = Self.stripPluginMarkup(out)
+                    if ok && Self.looksLikePluginSignInPrompt(out) {
+                        completion(AgentActionOutcome(
+                            ok: false,
+                            message: "Plugin di `agy` CLI butuh sign-in 1× dulu, Gung (login di Antigravity App terpisah dari `agy` CLI). Buka **Studio → Connectors → Notion → Sign in CLI**, lalu ketik `/plugin` untuk login.",
+                            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                        ))
+                        return
+                    }
                     completion(AgentActionOutcome(
                         ok: ok,
-                        message: ok ? (out.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(out.prefix(1600))) : (err ?? "Antigravity MCP gagal."),
+                        message: ok ? (cleanedOut.isEmpty ? "Tugas Antigravity MCP selesai, Gung." : String(cleanedOut.prefix(1600))) : (err ?? "Antigravity MCP gagal."),
                         pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                         permission: nil, petMoveSpot: nil, petMoveStyle: nil
                     ))
@@ -1586,6 +1596,20 @@ final class AgentControlEngine {
     }
 
     // MARK: - 3C-2. Native Connectors Engine (Notion REST + MCP + Local Inbox, WhatsApp, Connector Status)
+    private static func looksLikePluginSignInPrompt(_ text: String) -> Bool {
+        let low = text.lowercased()
+        return low.contains("<plugin-card") ||
+            low.contains("needs you to sign in") ||
+            low.contains("sign in with /plugin") ||
+            low.contains("reconnect in the plugins manager")
+    }
+
+    private static func stripPluginMarkup(_ text: String) -> String {
+        text.replacingOccurrences(of: #"<plugin-card[^>]*>.*?</plugin-card>"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func extractNotionPageId(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -1837,16 +1861,25 @@ final class AgentControlEngine {
             let prompt = parts.joined(separator: "\n")
 
             CliBridge.runAntigravityAgentTask(task: prompt, fullAccess: policy.permissionMode == "full") { ok, out, _ in
-                if ok && !out.isEmpty {
+                if ok && !out.isEmpty && !Self.looksLikePluginSignInPrompt(out) {
                     completion(AgentActionOutcome(
                         ok: true,
-                        message: String(out.prefix(1600)),
+                        message: String(Self.stripPluginMarkup(out).prefix(1600)),
                         pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                         permission: nil, petMoveSpot: nil, petMoveStyle: nil
                     ))
                     return
                 }
                 let backupPath = saveLocalNotionInboxBackup(title: cleanTitle, content: cleanContent, url: cleanUrl)
+                if Self.looksLikePluginSignInPrompt(out) {
+                    completion(AgentActionOutcome(
+                        ok: false,
+                        message: "Plugin Notion di `agy` CLI belum sign-in (terpisah dari Antigravity App). Catatanmu tetap aman disimpan ke `\(backupPath)` & clipboard.\n\n**Fix 10 detik:**\n- Buka **Studio → Connectors → Notion → Sign in CLI** (lalu ketik `/plugin` → sign in Notion), **atau**\n- Isi **Integration Token** (`ntn_...`) di Connectors → Notion untuk akses langsung `<400ms`.",
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                    return
+                }
                 completion(AgentActionOutcome(
                     ok: true,
                     message: "Notion MCP sedang offline, catatan diamankan ke `\(backupPath)` & disalin ke clipboard (Notion dibuka), Gung.",
