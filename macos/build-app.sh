@@ -40,6 +40,8 @@ swiftc -O \
   "$ROOT/macos/AudioVoiceEngine.swift" \
   "$ROOT/macos/WindowBehavior.swift" \
   "$ROOT/macos/CliBridge.swift" \
+  "$ROOT/macos/McpHub.swift" \
+  "$ROOT/macos/LiveContextEngine.swift" \
   "$ROOT/macos/UsageBridge.swift" \
   "$ROOT/macos/SystemMetricsBridge.swift" \
   "$ROOT/macos/CalendarEngine.swift" \

@@ -735,6 +735,7 @@ body,
 }
 
 .composer {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 6px;
@@ -4074,6 +4075,199 @@ button:hover > .vp-mode-glyph.mode-ghost .vp-mode-svg {
 
 .vp-spin {
   animation: vpSpin 0.9s linear infinite;
+}
+
+/* =====================================================================
+   Live Ambient Context Strip, Slash Command Palette & Universal MCP Hub
+   ===================================================================== */
+.ambient-ctx-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  min-height: 28px;
+}
+
+.ambient-ctx-pill {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ambient-ctx-pill:hover {
+  color: var(--ink-secondary);
+}
+
+.ambient-ctx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.65);
+  flex-shrink: 0;
+}
+
+.ambient-ctx-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ambient-ctx-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ambient-act-chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 3px 7px;
+  font-size: 10px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ambient-act-chip:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  color: var(--ink);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.ambient-act-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.slash-palette {
+  margin: 0 10px 6px;
+  padding: 4px;
+  border-radius: 13px;
+  background: rgba(16, 18, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slash-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.slash-item:hover,
+.slash-item.active {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.slash-cmd {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #6ee7b7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  flex-shrink: 0;
+}
+
+.slash-hint {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mcp-presets-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.mcp-token-box,
+.mcp-custom-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.mcp-json-input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.34);
+  color: var(--ink);
+  padding: 7px 8px;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+  outline: none;
+}
+
+.mcp-json-input:focus {
+  border-color: rgba(110, 231, 183, 0.45);
+}
+
+.mcp-sync-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  margin-left: auto;
+}
+
+.mcp-sync-check input {
+  accent-color: #34d399;
+}
+
+.compact-seg {
+  padding: 2px;
+}
+
+.compact-seg .seg-btn {
+  padding: 4px 8px;
+  font-size: 10.5px;
 }
 
 @keyframes vpSpin {

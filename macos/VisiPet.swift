@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.sharedDelegate = self
+        LiveContextEngine.shared.startTracking()
         if let front = NSWorkspace.shared.frontmostApplication, front.activationPolicy == .regular,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             AgentControlEngine.recordLastExternalApp(front)
@@ -956,6 +957,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             sendGlassEvent(["type": "studyState", "snapshot": studyEngine.snapshotDict()])
             sendGlassEvent(["type": "opened"])
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let snap = LiveContextEngine.shared.captureSnapshot(includeClipboard: true)
+                DispatchQueue.main.async {
+                    self?.sendGlassEvent(["type": "liveContext", "context": snap])
+                }
+            }
         } else {
             glassPanel.orderOut(nil)
             // Notify GlassPanel so 3s RAM/CPU metrics polling halts immediately when closed!
@@ -1707,13 +1714,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let snap = AgentControlEngine.connectorStatusSnapshot(policy: policySnap)
                 let mcps = (snap["mcps"] as? [[String: Any]]) ?? []
+                let presets = (snap["mcpPresets"] as? [[String: Any]]) ?? McpHub.presetCatalog()
                 let cal = (snap["calendar"] as? [String: Any])?["calendars"] as? [String] ?? []
                 self?.resolveProxy(on: senderWebView, id: id, payload: [
                     "ok": true,
                     "connectors": snap,
                     "antigravityMcps": mcps,
                     "mcps": mcps,
+                    "mcpPresets": presets,
                     "calendars": cal
+                ])
+            }
+        case "getLiveContext":
+            let id = (body["id"] as? String) ?? ""
+            let includeClip = (body["includeClipboard"] as? Bool) ?? true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let snap = LiveContextEngine.shared.captureSnapshot(includeClipboard: includeClip)
+                self?.resolveProxy(on: senderWebView, id: id, payload: ["ok": true, "context": snap])
+            }
+        case "mcpAddPreset":
+            let id = (body["id"] as? String) ?? ""
+            let presetId = (body["presetId"] as? String) ?? ""
+            let token = body["token"] as? String
+            let syncAgy = (body["syncToAntigravity"] as? Bool) ?? true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = McpHub.addPreset(id: presetId, token: token, syncToAntigravity: syncAgy)
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": res.ok,
+                    "message": res.message,
+                    "mcps": McpHub.listForUI()
+                ])
+            }
+        case "mcpAddCustom":
+            let id = (body["id"] as? String) ?? ""
+            let name = (body["name"] as? String) ?? ""
+            let command = body["command"] as? String
+            let args = (body["args"] as? [String]) ?? []
+            let url = body["url"] as? String
+            let env = (body["env"] as? [String: String]) ?? [:]
+            let syncAgy = (body["syncToAntigravity"] as? Bool) ?? true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = McpHub.addCustomServer(name: name, command: command, args: args, url: url, env: env, syncToAntigravity: syncAgy)
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": res.ok,
+                    "message": res.message,
+                    "mcps": McpHub.listForUI()
+                ])
+            }
+        case "mcpImportJson":
+            let id = (body["id"] as? String) ?? ""
+            let rawJson = (body["json"] as? String) ?? ""
+            let syncAgy = (body["syncToAntigravity"] as? Bool) ?? true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = McpHub.importJsonSnippet(rawJson, syncToAntigravity: syncAgy)
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": res.ok,
+                    "message": res.message,
+                    "mcps": McpHub.listForUI()
+                ])
+            }
+        case "mcpRemove":
+            let id = (body["id"] as? String) ?? ""
+            let name = (body["name"] as? String) ?? ""
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = McpHub.removeServer(name: name)
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": res.ok,
+                    "message": res.message,
+                    "mcps": McpHub.listForUI()
+                ])
+            }
+        case "mcpToggle":
+            let id = (body["id"] as? String) ?? ""
+            let name = (body["name"] as? String) ?? ""
+            let enabled = (body["enabled"] as? Bool) ?? true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = McpHub.toggleServer(name: name, enabled: enabled)
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": res.ok,
+                    "message": res.message,
+                    "mcps": McpHub.listForUI()
+                ])
+            }
+        case "mcpProbeTools":
+            let id = (body["id"] as? String) ?? ""
+            let name = (body["name"] as? String) ?? ""
+            McpHub.probeTools(serverName: name) { [weak self] ok, tools, msg in
+                self?.resolveProxy(on: senderWebView, id: id, payload: [
+                    "ok": ok,
+                    "message": msg,
+                    "toolCount": tools.count,
+                    "mcps": McpHub.listForUI()
                 ])
             }
         case "setSkydiveMode":
@@ -2529,8 +2620,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let policySnap = agentEngine.policy
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let agyEmail = skipProviders ? "" : CliBridge.antigravityAccountEmail()
-                let mcps = CliBridge.listAntigravityMcps()
                 let connectors = AgentControlEngine.connectorStatusSnapshot(policy: policySnap)
+                let mcps = (connectors["mcps"] as? [[String: Any]]) ?? McpHub.listForUI()
+                let mcpPresets = (connectors["mcpPresets"] as? [[String: Any]]) ?? McpHub.presetCatalog()
+                let liveCtx = LiveContextEngine.shared.captureSnapshot(includeClipboard: true)
                 let savedAccs = SavedAccountsStore.loadAll()
                 let mlxModels = CliBridge.cachedMlxModels()
                 self?.resolveProxy(
@@ -2547,7 +2640,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         "agyAccount": agyEmail,
                         "savedAccounts": savedAccs,
                         "mcps": mcps,
+                        "mcpPresets": mcpPresets,
                         "connectors": connectors,
+                        "liveContext": liveCtx,
                         "mlxInstalled": CliBridge.findMlxBinary() != nil,
                         "mlxModels": mlxModels,
                         "macOSVersion": ProcessInfo.processInfo.operatingSystemVersionString,

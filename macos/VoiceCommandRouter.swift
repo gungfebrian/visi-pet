@@ -99,18 +99,177 @@ enum VoiceCommandRouter {
 
         // 0-CONN. 1-Command Connectors Fast-Path (<15ms: Notion, Calendar, WhatsApp, Safari)
 
-        // 0-CONN-A. Safari Web Clipper -> Notion
-        if cmdLow == "simpan tab ini ke notion" || cmdLow == "simpan safari ke notion" || cmdLow == "catat safari ke notion" || cmdLow == "clip to notion" || cmdLow == "clip safari to notion" {
+        // 0-CONN-A. Daily Cognitive-Load Slash & One-Shot Workflows (/brief, /clip, /clipnote, /yt, /g, /gh, /map, /docs, /mcp)
+        if cmdLow == "/brief" || cmdLow == "brief hari ini" || cmdLow == "daily brief" || cmdLow == "morning brief" || cmdLow == "ringkasan hari ini" || cmdLow == "briefing hari ini" {
             return VoiceCommandResult(
                 handled: true,
-                reply: "Menyimpan tab Safari aktif ke Notion, Gung.",
+                reply: "Menyiapkan Daily Brief kamu, Gung...",
+                visiCmd: ["activity": "working", "feeling": "curious", "pill": "Daily Brief", "pillDuration": 2400],
+                agentAction: AgentActionRequest(type: "daily_brief", args: [:], reason: "Daily Brief")
+            )
+        }
+
+        if cmdLow == "/clipnote" || cmdLow == "simpan clipboard ke notion" || cmdLow == "catat clipboard ke notion" || cmdLow == "save clipboard to notion" || cmdLow == "clipboard ke notion" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyimpan isi clipboard ke Notion, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.4, "accent": "up-nod", "pill": "Clipboard → Notion", "pillDuration": 2200],
+                agentAction: AgentActionRequest(type: "clipboard_to_notion", args: [:], reason: "Save clipboard to Notion")
+            )
+        }
+
+        if cmdLow == "/clip" || cmdLow == "simpan tab ini ke notion" || cmdLow == "simpan halaman ini ke notion" || cmdLow == "simpan link ini ke notion" || cmdLow == "simpan safari ke notion" || cmdLow == "catat safari ke notion" || cmdLow == "clip to notion" || cmdLow == "clip ke notion" || cmdLow == "clip safari to notion" || cmdLow == "save page to notion" || cmdLow == "save tab to notion" {
+            let browserArg = cmdLow.contains("safari") ? "Safari" : ""
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Menyimpan halaman browser aktif ke Notion, Gung.",
                 visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "up-nod"],
                 agentAction: AgentActionRequest(
                     type: "browser_control",
-                    args: ["browser": "Safari", "action": "clip_to_notion"],
-                    reason: "Clip active Safari tab to Notion"
+                    args: browserArg.isEmpty ? ["action": "clip_to_notion"] : ["browser": browserArg, "action": "clip_to_notion"],
+                    reason: "Clip active browser tab to Notion"
                 )
             )
+        }
+
+        if cmdLow.hasPrefix("/notion ") {
+            let body = String(cmdTrim.dropFirst("/notion ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Menyimpan catatan ke Notion, Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "soft-nod"],
+                    agentAction: AgentActionRequest(type: "notion_write", args: ["content": body, "title": "Quick Note"], reason: "Write note to Notion")
+                )
+            }
+        }
+
+        // Instant YouTube open or search ("/yt ...", "buka youtube ...", "cari di youtube ...", "youtube ...")
+        if cmdLow == "/yt" || cmdLow == "buka youtube" || cmdLow == "open youtube" || cmdLow == "youtube" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Membuka YouTube, Gung.",
+                visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "YouTube", "pillDuration": 1800],
+                agentAction: AgentActionRequest(type: "open_url", args: ["url": "https://www.youtube.com"], reason: "Open YouTube")
+            )
+        }
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/yt|buka\s+youtube|open\s+youtube|cari\s+(?:di\s+)?youtube|search\s+(?:on\s+)?youtube|putar\s+(?:di\s+)?youtube|play\s+(?:on\s+)?youtube|youtube)\s+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rQ = Range(m.range(at: 1), in: cmdTrim) {
+            let q = String(cmdTrim[rQ]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mencari **\(q)** di YouTube, Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.2, "accent": "up-nod", "pill": "YouTube", "pillDuration": 2000],
+                    agentAction: AgentActionRequest(type: "youtube_search", args: ["query": q], reason: "YouTube search: \(q)")
+                )
+            }
+        }
+
+        // Instant Google / Web Search ("/g ...", "/search ...", "cari di google ...", "googling ...", "search google ...")
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/g|/search|cari\s+(?:di\s+)?google|search\s+(?:on\s+)?google|googling|google)\s+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rQ = Range(m.range(at: 1), in: cmdTrim) {
+            let q = String(cmdTrim[rQ]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty, let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mencari **\(q)** di Google, Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod", "pill": "Google", "pillDuration": 1800],
+                    agentAction: AgentActionRequest(type: "open_url", args: ["url": "https://www.google.com/search?q=\(enc)"], reason: "Google search: \(q)")
+                )
+            }
+        }
+
+        // Instant GitHub Card or Repo Search ("/gh", "/gh <query>", "cari di github <query>", "search github <query>")
+        if cmdLow == "/gh" {
+            let cardReply = UsageAndSystemBridge.quickGitHubChatCard()
+            return VoiceCommandResult(handled: true, reply: cardReply, visiCmd: ["feeling": "curious", "hold": 2.6, "accent": "soft-nod"])
+        }
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/gh|cari\s+(?:di\s+)?github|search\s+(?:on\s+)?github)\s+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rQ = Range(m.range(at: 1), in: cmdTrim) {
+            let q = String(cmdTrim[rQ]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty, let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mencari **\(q)** di GitHub, Gung.",
+                    visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod", "pill": "GitHub", "pillDuration": 1800],
+                    agentAction: AgentActionRequest(type: "open_url", args: ["url": "https://github.com/search?q=\(enc)"], reason: "GitHub search: \(q)")
+                )
+            }
+        }
+
+        // Instant Interactive Map Pin Card ("/map <place>", "cari di maps <place>", "rute ke <place>")
+        if let rx = try? NSRegularExpression(pattern: #"^(?:/map|cari\s+(?:di\s+)?maps?|buka\s+maps?|rute\s+ke|lokasi)\s+(.+)$"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: cmdTrim, range: NSRange(cmdTrim.startIndex..., in: cmdTrim)),
+           let rQ = Range(m.range(at: 1), in: cmdTrim) {
+            let place = String(cmdTrim[rQ]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !place.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Ini pin lokasi untuk **\(place)**, Gung.\n[[map:\(place)]]",
+                    visiCmd: ["feeling": "curious", "hold": 2.4, "accent": "soft-nod", "pill": "Maps", "pillDuration": 2000]
+                )
+            }
+        }
+
+        // Instant Calendar Slash ("/cal" or "/cal <event>")
+        if cmdLow == "/cal" {
+            return VoiceCommandResult(
+                handled: true,
+                reply: "Mengecek kalender kamu, Gung.",
+                visiCmd: ["feeling": "curious", "hold": 2.2, "accent": "soft-nod"],
+                agentAction: AgentActionRequest(type: "calendar_list", args: ["days": "3"], reason: "Check calendar schedule")
+            )
+        }
+        if cmdLow.hasPrefix("/cal ") {
+            let phrase = String(cmdTrim.dropFirst("/cal ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = CalendarEngine.parseNaturalEventPhrase(phrase) {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Menambahkan jadwal '\(parsed.title)' (\(parsed.startSpec)), Gung.",
+                    visiCmd: ["feeling": "delighted", "hold": 2.4, "accent": "up-nod"],
+                    agentAction: AgentActionRequest(
+                        type: "calendar_create",
+                        args: ["title": parsed.title, "start": parsed.startSpec, "duration_min": "\(parsed.durationMin)"],
+                        reason: "Create calendar event"
+                    )
+                )
+            }
+        }
+
+        // Instant Docs / Context7 Lookup ("/docs <query>", "cari docs <query>")
+        if cmdLow.hasPrefix("/docs ") || cmdLow.hasPrefix("cari docs ") {
+            let q = cmdTrim
+                .replacingOccurrences(of: #"^(?:/docs|cari\s+docs)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Mencari dokumentasi terbaru untuk **\(q)**...",
+                    visiCmd: ["activity": "working", "feeling": "curious", "pill": "Docs MCP", "pillDuration": 2600],
+                    agentAction: AgentActionRequest(
+                        type: "antigravity_mcp",
+                        args: ["task": "Look up up-to-date official documentation (use context7 or find-docs if available) and answer concisely with code example for: \(q)"],
+                        reason: "Docs lookup: \(q)"
+                    )
+                )
+            }
+        }
+
+        // Instant Generic MCP Slash ("/mcp <task>")
+        if cmdLow.hasPrefix("/mcp ") {
+            let task = String(cmdTrim.dropFirst("/mcp ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !task.isEmpty {
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: "Menjalankan MCP task...",
+                    visiCmd: ["activity": "working", "feeling": "curious", "pill": "MCP", "pillDuration": 2600],
+                    agentAction: AgentActionRequest(type: "antigravity_mcp", args: ["task": task], reason: "MCP task")
+                )
+            }
         }
 
         // 0-CONN-B. Notion Direct Note Write (supports space, colon, comma, or dash after keyword!)
@@ -729,12 +888,62 @@ enum VoiceCommandRouter {
                 )
             }
 
+            // Popular everyday websites ("buka gmail", "buka github", "buka figma", "buka chatgpt", etc.)
+            let quickSites: [(keys: [String], label: String, url: String)] = [
+                (["youtube", "yt"], "YouTube", "https://www.youtube.com"),
+                (["gmail", "email", "mail google"], "Gmail", "https://mail.google.com"),
+                (["google drive", "gdrive", "drive"], "Google Drive", "https://drive.google.com"),
+                (["google calendar", "gcalendar", "kalender google"], "Google Calendar", "https://calendar.google.com"),
+                (["google docs", "gdocs", "docs"], "Google Docs", "https://docs.google.com"),
+                (["google sheets", "gsheets", "sheets"], "Google Sheets", "https://sheets.google.com"),
+                (["github", "gh"], "GitHub", "https://github.com"),
+                (["chatgpt"], "ChatGPT", "https://chatgpt.com"),
+                (["claude"], "Claude", "https://claude.ai"),
+                (["gemini"], "Gemini", "https://gemini.google.com"),
+                (["perplexity"], "Perplexity", "https://www.perplexity.ai"),
+                (["figma"], "Figma", "https://www.figma.com"),
+                (["canva"], "Canva", "https://www.canva.com"),
+                (["linear"], "Linear", "https://linear.app"),
+                (["vercel"], "Vercel", "https://vercel.com"),
+                (["cloudflare"], "Cloudflare", "https://dash.cloudflare.com"),
+                (["netflix"], "Netflix", "https://www.netflix.com"),
+                (["twitter", "x.com", "x"], "X", "https://x.com"),
+                (["reddit"], "Reddit", "https://www.reddit.com"),
+                (["instagram", "ig"], "Instagram", "https://www.instagram.com"),
+                (["linkedin"], "LinkedIn", "https://www.linkedin.com"),
+                (["whatsapp web", "wa web"], "WhatsApp Web", "https://web.whatsapp.com"),
+                (["shopee"], "Shopee", "https://shopee.co.id"),
+                (["tokopedia", "tokped"], "Tokopedia", "https://www.tokopedia.com"),
+                (["maps", "google maps"], "Google Maps", "https://maps.google.com")
+            ]
+            for site in quickSites {
+                if site.keys.contains(target) {
+                    let ok = openURL(site.url)
+                    return VoiceCommandResult(
+                        handled: true,
+                        reply: ok ? "Membuka \(site.label)." : "Gagal membuka \(site.label).",
+                        visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.2, "accent": ok ? "up-nod" : "tilt", "pill": site.label, "pillDuration": 1800]
+                    )
+                }
+            }
+
             if let appName = appAliases[target] ?? appAliases.first(where: { target.contains($0.key) })?.value {
                 let ok = openApp(named: appName)
                 return VoiceCommandResult(
                     handled: true,
                     reply: ok ? "Membuka \(appName)." : "Aplikasi \(appName) tidak ditemukan.",
                     visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.5, "accent": ok ? "up-nod" : "tilt"]
+                )
+            }
+
+            // Direct domain launcher ("buka hackernews.com", "open docs.swift.org")
+            if !target.contains(" ") && target.range(of: #"^[a-z0-9.-]+\.(com|id|dev|io|ai|org|net|app|co|me|gg|tv)(/.*)?$"#, options: .regularExpression) != nil {
+                let urlStr = target.hasPrefix("http") ? target : "https://\(target)"
+                let ok = openURL(urlStr)
+                return VoiceCommandResult(
+                    handled: true,
+                    reply: ok ? "Membuka \(target)." : "Gagal membuka \(target).",
+                    visiCmd: ["feeling": ok ? "delighted" : "unsure", "hold": 2.2, "accent": ok ? "up-nod" : "tilt"]
                 )
             }
         }

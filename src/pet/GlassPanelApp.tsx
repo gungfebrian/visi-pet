@@ -7,9 +7,11 @@ import {
   Camera,
   ChevronDown,
   Clock,
+  Code2,
   Compass,
   Copy,
   ExternalLink,
+  GitBranch,
   ListTodo,
   MessageCircle,
   MessageSquarePlus,
@@ -21,7 +23,9 @@ import {
   RefreshCw,
   Send,
   SlidersHorizontal,
+  Sparkles,
   Square,
+  Terminal,
   Trash2,
   VolumeX,
   X,
@@ -182,10 +186,38 @@ const SHORTCUT_TARGETS: { id: ShortcutTarget; label: string; placeholder: string
 ];
 
 const BUILTIN_VOICE_HINTS = [
+  { label: "/brief · Daily Brief", target: "Calendar + GitHub" },
   { label: "Catat di Notion: …", target: "Notion" },
+  { label: "/clip · Simpan tab ke Notion", target: "Any Browser" },
+  { label: "/clipnote · Clipboard → Notion", target: "Notion" },
+  { label: "Buka YouTube [cari]", target: "YouTube" },
+  { label: "Cari di Google [query]", target: "Web Search" },
+  { label: "My GitHub", target: "GitHub Card" },
   { label: "Jadwal hari ini", target: "Calendar" },
   { label: "Kirim WA ke [Nama]: …", target: "WhatsApp" },
-  { label: "Simpan Safari ke Notion", target: "Safari" },
+  { label: "/docs [lib] · Docs MCP", target: "Context7 / MCP" },
+];
+
+type SlashCommandDef = {
+  cmd: string;
+  label: string;
+  hint: string;
+  needsArg: boolean;
+  icon: "calendar" | "book" | "globe" | "github" | "code" | "sparkles" | "zap";
+};
+
+const SLASH_COMMANDS: SlashCommandDef[] = [
+  { cmd: "/brief", label: "Daily Brief", hint: "Agenda + GitHub + konteks hari ini", needsArg: false, icon: "calendar" },
+  { cmd: "/notion ", label: "Note to Notion", hint: "Catat cepat langsung ke Notion", needsArg: true, icon: "book" },
+  { cmd: "/clip", label: "Clip Active Tab", hint: "Simpan halaman browser aktif ke Notion", needsArg: false, icon: "book" },
+  { cmd: "/clipnote", label: "Save Clipboard", hint: "Simpan isi clipboard ke Notion", needsArg: false, icon: "book" },
+  { cmd: "/yt ", label: "YouTube Search", hint: "Buka atau cari video di YouTube", needsArg: true, icon: "globe" },
+  { cmd: "/g ", label: "Google Search", hint: "Cari cepat di Google", needsArg: true, icon: "globe" },
+  { cmd: "/gh", label: "My GitHub", hint: "Status, heatmap & commit terbaru", needsArg: false, icon: "github" },
+  { cmd: "/cal", label: "Calendar", hint: "Cek jadwal atau tambah acara (/cal ...)", needsArg: false, icon: "calendar" },
+  { cmd: "/map ", label: "Map Pin", hint: "Tampilkan kartu peta interaktif", needsArg: true, icon: "globe" },
+  { cmd: "/docs ", label: "Live Docs", hint: "Cari dokumentasi library terbaru", needsArg: true, icon: "code" },
+  { cmd: "/mcp ", label: "Run MCP", hint: "Jalankan tool MCP apa pun", needsArg: true, icon: "zap" },
 ];
 
 const ACCORDION_KEY = "visipet_studio_accordions_v2";
@@ -230,7 +262,49 @@ type PetSnapshot = {
   petSize: number;
 };
 
-type McpEntry = { name: string; type: string; status: string };
+type McpEntry = {
+  name: string;
+  type: string;
+  status: string;
+  source?: string;
+  enabled?: boolean;
+  editable?: boolean;
+  canProbe?: boolean;
+  toolCount?: number;
+  toolNames?: string[];
+};
+
+type McpPreset = {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  requiresToken?: boolean;
+  tokenEnv?: string;
+  tokenPlaceholder?: string;
+  zeroKey?: boolean;
+};
+
+type ContextSuggestion = {
+  id: string;
+  label: string;
+  prompt: string;
+  icon?: string;
+};
+
+type LiveContextSnapshot = {
+  appName?: string;
+  bundleId?: string;
+  category?: string;
+  label?: string;
+  tabTitle?: string;
+  tabUrl?: string;
+  tabDomain?: string;
+  clipboardKind?: string;
+  clipboardPreview?: string;
+  clipboardChars?: number;
+  suggestions?: ContextSuggestion[];
+};
 
 type SystemInfo = {
   clis: { antigravity: boolean; codex: boolean; gemini: boolean; claude: boolean };
@@ -250,6 +324,8 @@ type SystemInfo = {
   savedAccounts?: Record<string, string[]>;
   mcps?: McpEntry[];
   antigravityMcps?: McpEntry[];
+  mcpPresets?: McpPreset[];
+  liveContext?: LiveContextSnapshot;
   calendars?: string[];
   mlxInstalled?: boolean;
   mlxModels?: string[];
@@ -589,6 +665,20 @@ export function GlassPanelApp() {
   const [scTemplateInput, setScTemplateInput] = useState("{arg}");
   const [mcpQuickTask, setMcpQuickTask] = useState("");
   const [mcpRefreshing, setMcpRefreshing] = useState(false);
+  const [mcpPresets, setMcpPresets] = useState<McpPreset[]>([]);
+  const [mcpActivePreset, setMcpActivePreset] = useState<McpPreset | null>(null);
+  const [mcpPresetToken, setMcpPresetToken] = useState("");
+  const [mcpShowCustom, setMcpShowCustom] = useState(false);
+  const [mcpCustomMode, setMcpCustomMode] = useState<"json" | "manual">("json");
+  const [mcpJsonInput, setMcpJsonInput] = useState("");
+  const [mcpNameInput, setMcpNameInput] = useState("");
+  const [mcpCmdOrUrlInput, setMcpCmdOrUrlInput] = useState("");
+  const [mcpSyncAgy, setMcpSyncAgy] = useState(true);
+  const [mcpProbing, setMcpProbing] = useState<string | null>(null);
+  const [liveContext, setLiveContext] = useState<LiveContextSnapshot | null>(null);
+  const liveContextRef = useRef<LiveContextSnapshot | null>(null);
+  liveContextRef.current = liveContext;
+  const [slashIndex, setSlashIndex] = useState(0);
   const [calendarNames, setCalendarNames] = useState<string[]>([]);
 
   const isOnDevice = settings.brainSource === "on-device";
@@ -909,6 +999,7 @@ export function GlassPanelApp() {
       ok?: boolean;
       antigravityMcps?: McpEntry[];
       mcps?: McpEntry[];
+      mcpPresets?: McpPreset[];
       calendars?: string[];
     }>({ type: "refreshConnectors" }, 6000);
     if (res?.ok) {
@@ -920,6 +1011,9 @@ export function GlassPanelApp() {
       if (list) {
         setSysInfo((prev) => ({ ...prev, antigravityMcps: list, mcps: list }));
       }
+      if (Array.isArray(res.mcpPresets)) {
+        setMcpPresets(res.mcpPresets);
+      }
       if (Array.isArray(res.calendars)) {
         setCalendarNames(res.calendars);
       }
@@ -929,9 +1023,103 @@ export function GlassPanelApp() {
     const info = await invokeHost<SystemInfo & { ok?: boolean }>({ type: "getSystemInfo" }, 6000);
     if (info?.ok) {
       setSysInfo(info);
+      if (Array.isArray(info.mcpPresets)) setMcpPresets(info.mcpPresets);
+      if (info.liveContext) setLiveContext(info.liveContext);
       if (Array.isArray(info.calendars)) setCalendarNames(info.calendars);
     }
     setMcpRefreshing(false);
+  }
+
+  async function refreshLiveContext() {
+    const res = await invokeHost<{ ok?: boolean; context?: LiveContextSnapshot }>({
+      type: "getLiveContext",
+      includeClipboard: true,
+    }, 3000);
+    if (res?.ok && res.context) {
+      setLiveContext(res.context);
+    }
+  }
+
+  async function handleConnectMcpPreset(preset: McpPreset, token?: string) {
+    setConnBusy(`mcp-${preset.id}`);
+    setConnFeedback((prev) => ({ ...prev, mcp: `Connecting ${preset.name}...` }));
+    const res = await invokeHost<{ ok?: boolean; message?: string; mcps?: McpEntry[] }>({
+      type: "mcpAddPreset",
+      presetId: preset.id,
+      token: token?.trim() || "",
+      syncToAntigravity: mcpSyncAgy,
+    }, 8000);
+    setConnBusy(null);
+    if (res?.mcps) {
+      setSysInfo((prev) => ({ ...prev, antigravityMcps: res.mcps, mcps: res.mcps }));
+    }
+    setConnFeedback((prev) => ({ ...prev, mcp: res?.message || (res?.ok ? `${preset.name} connected.` : "Failed.") }));
+    if (res?.ok) {
+      setMcpActivePreset(null);
+      setMcpPresetToken("");
+    }
+  }
+
+  async function handleAddCustomMcp() {
+    setConnBusy("mcp-custom");
+    if (mcpCustomMode === "json") {
+      const res = await invokeHost<{ ok?: boolean; message?: string; mcps?: McpEntry[] }>({
+        type: "mcpImportJson",
+        json: mcpJsonInput.trim(),
+        syncToAntigravity: mcpSyncAgy,
+      }, 6000);
+      setConnBusy(null);
+      if (res?.mcps) setSysInfo((prev) => ({ ...prev, antigravityMcps: res.mcps, mcps: res.mcps }));
+      setConnFeedback((prev) => ({ ...prev, mcp: res?.message || (res?.ok ? "Imported." : "Invalid JSON.") }));
+      if (res?.ok) {
+        setMcpJsonInput("");
+        setMcpShowCustom(false);
+      }
+      return;
+    }
+    const name = mcpNameInput.trim();
+    const raw = mcpCmdOrUrlInput.trim();
+    if (!name || !raw) {
+      setConnBusy(null);
+      return;
+    }
+    const isUrl = /^https?:\/\//i.test(raw);
+    const parts = raw.split(/\s+/).filter(Boolean);
+    const res = await invokeHost<{ ok?: boolean; message?: string; mcps?: McpEntry[] }>({
+      type: "mcpAddCustom",
+      name,
+      ...(isUrl ? { url: raw } : { command: parts[0], args: parts.slice(1) }),
+      syncToAntigravity: mcpSyncAgy,
+    }, 6000);
+    setConnBusy(null);
+    if (res?.mcps) setSysInfo((prev) => ({ ...prev, antigravityMcps: res.mcps, mcps: res.mcps }));
+    setConnFeedback((prev) => ({ ...prev, mcp: res?.message || (res?.ok ? "Added." : "Failed.") }));
+    if (res?.ok) {
+      setMcpNameInput("");
+      setMcpCmdOrUrlInput("");
+      setMcpShowCustom(false);
+    }
+  }
+
+  async function handleProbeMcp(name: string) {
+    setMcpProbing(name);
+    setConnFeedback((prev) => ({ ...prev, mcp: `Testing ${name} tools...` }));
+    const res = await invokeHost<{ ok?: boolean; message?: string; mcps?: McpEntry[] }>({
+      type: "mcpProbeTools",
+      name,
+    }, 12000);
+    setMcpProbing(null);
+    if (res?.mcps) setSysInfo((prev) => ({ ...prev, antigravityMcps: res.mcps, mcps: res.mcps }));
+    setConnFeedback((prev) => ({ ...prev, mcp: res?.message || (res?.ok ? `${name} OK.` : "Probe failed.") }));
+  }
+
+  async function handleRemoveMcp(name: string) {
+    const res = await invokeHost<{ ok?: boolean; message?: string; mcps?: McpEntry[] }>({
+      type: "mcpRemove",
+      name,
+    }, 5000);
+    if (res?.mcps) setSysInfo((prev) => ({ ...prev, antigravityMcps: res.mcps, mcps: res.mcps }));
+    setConnFeedback((prev) => ({ ...prev, mcp: res?.message || "" }));
   }
 
   async function runConnectorTest(
@@ -1419,6 +1607,8 @@ export function GlassPanelApp() {
       if (info && info.ok) {
         setSysInfo(info);
         if (info.savedAccounts) setSavedAccounts(info.savedAccounts);
+        if (Array.isArray(info.mcpPresets)) setMcpPresets(info.mcpPresets);
+        if (info.liveContext) setLiveContext(info.liveContext);
         if (Array.isArray(info.calendars)) setCalendarNames(info.calendars);
         if (Array.isArray(info.mlxModels)) {
           setMlx((prev) => ({
@@ -1555,6 +1745,9 @@ export function GlassPanelApp() {
         });
         refreshStudy();
       } else if (t === "appContext") setActiveApp((ev.appName as string) || "macOS");
+      else if (t === "liveContext" && ev.context && typeof ev.context === "object") {
+        setLiveContext(ev.context as LiveContextSnapshot);
+      }
       else if (t === "moveModeChanged" && typeof ev.moveMode === "string") {
         updateSettings({ moveMode: ev.moveMode as AppSettings["moveMode"] });
       } else if (t === "gazeModeChanged" && typeof ev.gazeMode === "string") {
@@ -1924,6 +2117,15 @@ export function GlassPanelApp() {
     }
     if (usage.github?.available) {
       parts.push(`GitHub today: ${usage.github.todayCommits ?? 0} commits (${usage.github.streakDays ?? 0}d streak)`);
+    }
+    const lc = liveContextRef.current;
+    if (lc?.tabUrl && lc.tabTitle) {
+      parts.push(`Active Browser Tab (${lc.appName || "Browser"}): "${lc.tabTitle}" (${lc.tabUrl})`);
+    } else if (lc?.appName) {
+      parts.push(`Active App: ${lc.appName}`);
+    }
+    if (lc?.clipboardPreview && lc.clipboardKind && lc.clipboardKind !== "none") {
+      parts.push(`Clipboard (${lc.clipboardKind}, ${lc.clipboardChars ?? 0} chars): "${lc.clipboardPreview}"`);
     }
     const calSum = (extraCalendarSummary ?? calendarSummaryRef.current).trim();
     if (calSum) parts.push(calSum);
@@ -3297,29 +3499,33 @@ export function GlassPanelApp() {
                   <button
                     type="button"
                     className="welcome-chip"
+                    onClick={() => void submitPrompt("/brief")}
+                  >
+                    <Calendar size={12} strokeWidth={1.75} />
+                    <span>Daily Brief</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="welcome-chip"
+                    onClick={() => void submitPrompt("my github")}
+                  >
+                    <GitBranch size={12} strokeWidth={1.75} />
+                    <span>My GitHub</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="welcome-chip"
                     onClick={() => {
-                      setInput("Catat di Notion: ");
-                      inputRef.current?.focus();
+                      if (liveContext?.tabUrl) {
+                        void submitPrompt("/clip");
+                      } else {
+                        setInput("/notion ");
+                        inputRef.current?.focus();
+                      }
                     }}
                   >
                     <BookOpen size={12} strokeWidth={1.75} />
-                    <span>Catat di Notion</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="welcome-chip"
-                    onClick={() => void submitPrompt("Jadwal hari ini")}
-                  >
-                    <Calendar size={12} strokeWidth={1.75} />
-                    <span>Jadwal hari ini</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="welcome-chip"
-                    onClick={() => void submitPrompt("Rangkum halaman Safari yang sedang dibuka")}
-                  >
-                    <Compass size={12} strokeWidth={1.75} />
-                    <span>Rangkum Safari</span>
+                    <span>{liveContext?.tabUrl ? "Clip Tab → Notion" : "Note to Notion"}</span>
                   </button>
                 </div>
               )}
@@ -3400,6 +3606,79 @@ export function GlassPanelApp() {
             </div>
           )}
 
+          {!listening && liveContext && (liveContext.suggestions?.length ?? 0) > 0 && !input.startsWith("/") && (
+            <div className="ambient-ctx-bar" aria-label="Active desktop context">
+              <button
+                type="button"
+                className="ambient-ctx-pill"
+                onClick={() => void refreshLiveContext()}
+                title={`Active context: ${liveContext.label || liveContext.appName || "Desktop"} (click to refresh)`}
+              >
+                <span className="ambient-ctx-dot" aria-hidden="true" />
+                <span className="ambient-ctx-label">{liveContext.label || liveContext.appName || "Desktop"}</span>
+              </button>
+              <div className="ambient-ctx-actions">
+                {(liveContext.suggestions ?? []).slice(0, 2).map((sg) => (
+                  <button
+                    key={sg.id}
+                    type="button"
+                    className="ambient-act-chip"
+                    disabled={busy}
+                    onClick={() => void submitPrompt(sg.prompt)}
+                  >
+                    {sg.icon === "book" ? (
+                      <BookOpen size={10} strokeWidth={2} />
+                    ) : sg.icon === "github" ? (
+                      <GitBranch size={10} strokeWidth={2} />
+                    ) : sg.icon === "code" ? (
+                      <Code2 size={10} strokeWidth={2} />
+                    ) : sg.icon === "calendar" ? (
+                      <Calendar size={10} strokeWidth={2} />
+                    ) : (
+                      <Sparkles size={10} strokeWidth={2} />
+                    )}
+                    <span>{sg.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {input.startsWith("/") && !input.includes(" ") && (() => {
+            const q = input.toLowerCase();
+            const matches = SLASH_COMMANDS.filter(
+              (c) => c.cmd.toLowerCase().startsWith(q) || c.label.toLowerCase().includes(q.slice(1)),
+            ).slice(0, 6);
+            if (matches.length === 0) return null;
+            const activeIdx = Math.min(slashIndex, matches.length - 1);
+            return (
+              <div className="slash-palette" role="listbox" aria-label="Quick commands">
+                {matches.map((item, idx) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeIdx}
+                    className={`slash-item ${idx === activeIdx ? "active" : ""}`}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    onClick={() => {
+                      if (item.needsArg) {
+                        setInput(item.cmd);
+                        inputRef.current?.focus();
+                      } else {
+                        setInput("");
+                        void submitPrompt(item.cmd.trim());
+                      }
+                    }}
+                  >
+                    <span className="slash-cmd">{item.cmd.trim()}</span>
+                    <span className="slash-hint">{item.hint}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+
           <form
             className={`composer ${listening ? "is-listening" : ""}`}
             onSubmit={(e) => {
@@ -3466,6 +3745,43 @@ export function GlassPanelApp() {
                 else if (e.target.value.length === 0 && pet.activity === "listening") sendVisi({ activity: "idle" });
               }}
               onKeyDown={(e) => {
+                if (input.startsWith("/") && !input.includes(" ")) {
+                  const q = input.toLowerCase();
+                  const matches = SLASH_COMMANDS.filter(
+                    (c) => c.cmd.toLowerCase().startsWith(q) || c.label.toLowerCase().includes(q.slice(1)),
+                  ).slice(0, 6);
+                  if (matches.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i + 1) % matches.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i - 1 + matches.length) % matches.length);
+                      return;
+                    }
+                    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                      e.preventDefault();
+                      const chosen = matches[Math.min(slashIndex, matches.length - 1)];
+                      if (chosen.needsArg) {
+                        setInput(chosen.cmd);
+                        setSlashIndex(0);
+                      } else {
+                        setInput("");
+                        setSlashIndex(0);
+                        void submitPrompt(chosen.cmd.trim());
+                      }
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setInput("");
+                      setSlashIndex(0);
+                      return;
+                    }
+                  }
+                }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void submitPrompt();
@@ -3481,7 +3797,7 @@ export function GlassPanelApp() {
                       ? "Ask or control your Mac..."
                       : includeScreen
                         ? "Ask about your screen..."
-                        : `Message ${settings.companionName.trim() || "Visi"}...`
+                        : `Ask ${settings.companionName.trim() || "Visi"} or type / for commands...`
               }
             />
             {busy ? (
@@ -4302,8 +4618,8 @@ export function GlassPanelApp() {
                     <button type="button" className="conn-row" onClick={() => toggleConn("safari")}>
                       <ConnectorGlyph kind="safari" connected={true} statusTone="emerald" />
                       <div className="conn-info">
-                        <strong>Safari &amp; Browser</strong>
-                        <span>Active tab links &amp; clipping</span>
+                        <strong>Browser Clipper</strong>
+                        <span>Safari · Chrome · Arc → Notion</span>
                       </div>
                       <span className="conn-badge is-on">Ready</span>
                       <ChevronDown size={13} className={`conn-chev ${expandedConn === "safari" ? "open" : ""}`} />
@@ -4463,34 +4779,200 @@ export function GlassPanelApp() {
                   </>,
                 )}
 
-                {/* IMPORTANT (Collapsible): MCP Servers */}
+                {/* OBVIOUS / IMPORTANT: Universal MCP Hub (Auto-Synced + 1-Click Presets + JSON Import) */}
                 {renderAccordion(
                   "conn.mcps",
-                  "MCP Servers",
-                  discoveredMcps.length > 0 ? `${discoveredMcps.length} connected` : "None detected",
-                  false,
+                  "MCP Hub",
+                  discoveredMcps.length > 0 ? `${discoveredMcps.length} connected` : "1-Click Connect",
+                  true,
                   <>
                     {discoveredMcps.length > 0 ? (
                       <div className="mcp-list">
                         {discoveredMcps.map((m) => {
-                          const ok = /ok|ready|connected|active|enabled/i.test(m.status);
+                          const ok = m.enabled !== false && /ok|ready|connected|active|enabled|installed/i.test(m.status);
                           return (
-                            <div key={`${m.name}-${m.type}`} className="mcp-row">
+                            <div key={`${m.name}-${m.source || m.type}`} className="mcp-row">
                               <ConnectorGlyph kind="mcp" connected={ok} statusTone={ok ? "emerald" : "amber"} size={13} />
                               <div className="shortcut-info">
                                 <strong>{m.name}</strong>
-                                <span>{m.type}</span>
+                                <span>
+                                  {m.source || m.type}
+                                  {typeof m.toolCount === "number" && m.toolCount > 0 ? ` · ${m.toolCount} tools` : ""}
+                                </span>
                               </div>
-                              <span className={`conn-badge ${ok ? "is-on" : ""}`}>{m.status}</span>
+                              <button
+                                type="button"
+                                className="gpill xs"
+                                disabled={mcpProbing === m.name}
+                                onClick={() => void handleProbeMcp(m.name)}
+                                title={`Test ${m.name} tools`}
+                              >
+                                {mcpProbing === m.name ? "..." : "Test"}
+                              </button>
+                              {m.editable && (
+                                <button
+                                  type="button"
+                                  className="micro-btn danger-hover"
+                                  onClick={() => void handleRemoveMcp(m.name)}
+                                  aria-label={`Remove ${m.name}`}
+                                  title="Remove MCP"
+                                >
+                                  <Trash2 size={11} strokeWidth={1.85} />
+                                </button>
+                              )}
                             </div>
                           );
                         })}
                       </div>
                     ) : (
                       <span className="well-meta">
-                        No Antigravity MCP servers discovered yet. Configure MCP servers in Antigravity and click Refresh.
+                        Pick any MCP below for 1-click setup, or paste a JSON snippet.
                       </span>
                     )}
+
+                    {/* 1-Click Open-Source MCP Quick-Connect */}
+                    {(() => {
+                      const installedNames = new Set(discoveredMcps.map((m) => m.name.toLowerCase()));
+                      const catalog = mcpPresets.length > 0
+                        ? mcpPresets
+                        : [
+                            { id: "notion", name: "Notion", description: "Pages & databases", category: "Notes", requiresToken: true, tokenPlaceholder: "ntn_..." },
+                            { id: "context7", name: "Context7 Docs", description: "Live library docs", category: "Dev", zeroKey: true },
+                            { id: "fetch", name: "Web Fetch", description: "Read any webpage", category: "Web", zeroKey: true },
+                            { id: "memory", name: "Memory", description: "Persistent knowledge graph", category: "Memory", zeroKey: true },
+                            { id: "filesystem", name: "Local Files", description: "Documents & Desktop", category: "Files", zeroKey: true },
+                            { id: "playwright", name: "Playwright", description: "Browser automation", category: "Web", zeroKey: true },
+                          ];
+                      const available = catalog.filter((p) => !installedNames.has(p.id.toLowerCase()));
+                      if (available.length === 0) return null;
+                      return (
+                        <div className="mcp-presets-wrap">
+                          <div className="field">
+                            <label>1-Click Add MCP</label>
+                            <div className="pill-wrap compact-gap">
+                              {available.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  className={`gpill xs ${mcpActivePreset?.id === preset.id ? "active" : ""}`}
+                                  disabled={connBusy === `mcp-${preset.id}`}
+                                  title={preset.description}
+                                  onClick={() => {
+                                    if (preset.requiresToken) {
+                                      setMcpActivePreset(mcpActivePreset?.id === preset.id ? null : preset);
+                                      setMcpPresetToken("");
+                                    } else {
+                                      void handleConnectMcpPreset(preset);
+                                    }
+                                  }}
+                                >
+                                  <Plus size={10} strokeWidth={2.2} />
+                                  <span>{preset.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {mcpActivePreset && (
+                            <div className="mcp-token-box">
+                              <span className="well-meta">{mcpActivePreset.description}</span>
+                              <div className="alarm-add-row">
+                                <input
+                                  type="password"
+                                  className="focus-input"
+                                  value={mcpPresetToken}
+                                  onChange={(e) => setMcpPresetToken(e.target.value)}
+                                  placeholder={mcpActivePreset.tokenPlaceholder || "API Token..."}
+                                />
+                                <button
+                                  type="button"
+                                  className="gpill xs emerald"
+                                  disabled={connBusy === `mcp-${mcpActivePreset.id}`}
+                                  onClick={() => void handleConnectMcpPreset(mcpActivePreset, mcpPresetToken)}
+                                >
+                                  Connect
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Custom MCP / JSON Importer (Hidden until expanded — zero overload!) */}
+                    <div className="pill-wrap compact-gap">
+                      <button
+                        type="button"
+                        className={`gpill xs ${mcpShowCustom ? "active" : ""}`}
+                        onClick={() => setMcpShowCustom((v) => !v)}
+                      >
+                        <Terminal size={10} strokeWidth={2} />
+                        <span>{mcpShowCustom ? "Hide Custom" : "Add Custom / JSON"}</span>
+                      </button>
+                      <label className="mcp-sync-check">
+                        <input
+                          type="checkbox"
+                          checked={mcpSyncAgy}
+                          onChange={(e) => setMcpSyncAgy(e.target.checked)}
+                        />
+                        <span>Sync to Antigravity</span>
+                      </label>
+                    </div>
+
+                    {mcpShowCustom && (
+                      <div className="mcp-custom-box">
+                        <div className="seg-row compact-seg">
+                          <button
+                            type="button"
+                            className={`seg-btn ${mcpCustomMode === "json" ? "active" : ""}`}
+                            onClick={() => setMcpCustomMode("json")}
+                          >
+                            Paste JSON
+                          </button>
+                          <button
+                            type="button"
+                            className={`seg-btn ${mcpCustomMode === "manual" ? "active" : ""}`}
+                            onClick={() => setMcpCustomMode("manual")}
+                          >
+                            Command / URL
+                          </button>
+                        </div>
+                        {mcpCustomMode === "json" ? (
+                          <textarea
+                            className="mcp-json-input"
+                            rows={3}
+                            value={mcpJsonInput}
+                            onChange={(e) => setMcpJsonInput(e.target.value)}
+                            placeholder={'{"mcpServers":{"fetch":{"command":"npx","args":["-y","@modelcontextprotocol/server-fetch"]}}}'}
+                          />
+                        ) : (
+                          <div className="grid-2">
+                            <input
+                              type="text"
+                              className="focus-input"
+                              value={mcpNameInput}
+                              onChange={(e) => setMcpNameInput(e.target.value)}
+                              placeholder="Server name"
+                            />
+                            <input
+                              type="text"
+                              className="focus-input"
+                              value={mcpCmdOrUrlInput}
+                              onChange={(e) => setMcpCmdOrUrlInput(e.target.value)}
+                              placeholder="npx -y ... or https://..."
+                            />
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="gpill xs emerald"
+                          disabled={connBusy === "mcp-custom" || (mcpCustomMode === "json" ? !mcpJsonInput.trim() : (!mcpNameInput.trim() || !mcpCmdOrUrlInput.trim()))}
+                          onClick={() => void handleAddCustomMcp()}
+                        >
+                          {connBusy === "mcp-custom" ? "Saving..." : "Save & Connect"}
+                        </button>
+                      </div>
+                    )}
+
                     <div className="alarm-add-row">
                       <input
                         type="text"

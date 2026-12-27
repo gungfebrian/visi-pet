@@ -252,6 +252,8 @@ final class AgentControlEngine {
 
         // Category permission checks (Full Access unlocks ALL capabilities cleanly whenever Gung commands it!)
         switch req.type {
+        case "daily_brief":
+            break // Safe read-only daily overview (calendar + GitHub + active context)
         case "open_app", "move_window", "open_workflow", "type_text", "press_key", "calendar_list", "calendar_create", "calendar_delete", "run_command", "run_applescript", "whatsapp_send", "whatsapp_open":
             guard isFullAccess || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
@@ -272,7 +274,7 @@ final class AgentControlEngine {
                 ))
                 return
             }
-        case "notion_write":
+        case "notion_write", "clipboard_to_notion":
             guard isFullAccess || p.allowAntigravityMcp || p.allowAppsAndWindows else {
                 completion(AgentActionOutcome(
                     ok: false,
@@ -455,6 +457,30 @@ final class AgentControlEngine {
                 self.lock.unlock()
                 Self.writeToNotion(title: title, content: content, url: url, mode: mode, policy: p, completion: completion)
 
+            case "clipboard_to_notion":
+                self.lock.lock()
+                let p = self.policy
+                self.lock.unlock()
+                let clip = LiveContextEngine.shared.safeClipboardText(maxLength: 3500)
+                guard !clip.full.isEmpty else {
+                    completion(AgentActionOutcome(
+                        ok: false,
+                        message: "Clipboard kosong (atau sedang menyalin password tersembunyi). Copy teks/link dulu ya, Gung.",
+                        pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                        permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                    ))
+                    return
+                }
+                let customTitle = (req.args["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isUrl = (clip.kind == "url")
+                let noteTitle = !customTitle.isEmpty ? customTitle : (isUrl ? "Saved Link" : "Clipboard Capture")
+                let noteContent = isUrl ? "Saved from clipboard" : clip.full
+                let noteUrl = isUrl ? clip.full : ""
+                Self.writeToNotion(title: noteTitle, content: noteContent, url: noteUrl, mode: "append", policy: p, completion: completion)
+
+            case "daily_brief":
+                Self.buildDailyBrief(completion: completion)
+
             case "whatsapp_send", "whatsapp_open":
                 let contact = (req.args["contact"] ?? req.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let phone = (req.args["phone"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -596,6 +622,23 @@ final class AgentControlEngine {
             case "antigravity_mcp":
                 let task = (req.args["task"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let model = req.args["model"]
+                if let srv = req.args["server"], !srv.isEmpty, let tool = req.args["tool"], !tool.isEmpty {
+                    var toolArgs: [String: Any] = [:]
+                    if let rawJson = req.args["arguments"],
+                       let d = rawJson.data(using: .utf8),
+                       let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                        toolArgs = parsed
+                    }
+                    McpHub.callTool(serverName: srv, toolName: tool, arguments: toolArgs) { ok, out in
+                        completion(AgentActionOutcome(
+                            ok: ok,
+                            message: out,
+                            pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                            permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                        ))
+                    }
+                    return
+                }
                 CliBridge.runAntigravityAgentTask(task: task, model: model, fullAccess: self.policy.permissionMode == "full") { ok, out, err in
                     completion(AgentActionOutcome(
                         ok: ok,
@@ -1122,28 +1165,95 @@ final class AgentControlEngine {
         policy: AgentPolicy,
         completion: @escaping (AgentActionOutcome) -> Void
     ) {
-        let browser = resolveBrowserName(browserHint)
-        guard let tab = readBrowserTabInfo(browser: browser), !tab.url.isEmpty else {
+        let hint = (browserHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferred = hint.isEmpty ? LiveContextEngine.shared.preferredBrowserName() : resolveBrowserName(hint)
+        var tab = readBrowserTabInfo(browser: preferred)
+        var usedBrowser = preferred
+        if tab == nil || tab?.url.isEmpty == true {
+            if let liveTab = LiveContextEngine.shared.activeBrowserTab(preferred: hint.isEmpty ? nil : preferred) {
+                tab = (title: liveTab.title, url: liveTab.url)
+                usedBrowser = liveTab.browser
+            }
+        }
+        guard let validTab = tab, !validTab.url.isEmpty else {
             completion(AgentActionOutcome(
                 ok: false,
-                message: "Tidak ada tab aktif yang terbaca di \(browser), Gung. Pastikan \(browser) terbuka.",
+                message: "Tidak ada tab aktif yang terbaca di \(usedBrowser), Gung. Pastikan browser terbuka.",
                 pendingId: nil, pendingTitle: nil, pendingDetail: nil,
                 permission: "automation", petMoveSpot: nil, petMoveStyle: nil
             ))
             return
         }
-        let snippet = readBrowserTabText(browser: browser, maxChars: 650) ?? ""
+        let snippet = readBrowserTabText(browser: usedBrowser, maxChars: 650) ?? ""
         let content = snippet.isEmpty
-            ? "Web clip dari \(browser): \(tab.title)"
+            ? "Web clip dari \(usedBrowser): \(validTab.title)"
             : snippet
         writeToNotion(
-            title: tab.title,
+            title: validTab.title,
             content: content,
-            url: tab.url,
+            url: validTab.url,
             mode: "append",
             policy: policy,
             completion: completion
         )
+    }
+
+    private static func buildDailyBrief(completion: @escaping (AgentActionOutcome) -> Void) {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "id_ID")
+        df.dateFormat = "EEEE, d MMM yyyy"
+        let dateStr = df.string(from: Date())
+
+        let group = DispatchGroup()
+        var calLines: [String] = []
+        var ghCardBlock = ""
+
+        group.enter()
+        CalendarEngine.shared.listUpcomingEvents(daysAhead: 2, maxCount: 6, requestPermission: false) { ok, events, _, _ in
+            if ok && !events.isEmpty {
+                calLines = events.prefix(5).map { ev in
+                    let day = (ev["dayLabel"] as? String) ?? ""
+                    let tr = (ev["timeRange"] as? String) ?? ""
+                    let title = (ev["title"] as? String) ?? ""
+                    return "- **\(day) \(tr)** — \(title)"
+                }
+            }
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let gh = UsageAndSystemBridge.readGitHubUsage(forceRefresh: false)
+            if (gh["available"] as? Bool) == true,
+               let jsonData = try? JSONSerialization.data(withJSONObject: gh, options: []),
+               let jsonStr = String(data: jsonData, encoding: .utf8) {
+                ghCardBlock = "```github-card\n\(jsonStr)\n```"
+            }
+            group.leave()
+        }
+
+        group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+            let ctx = LiveContextEngine.shared.captureSnapshot(includeClipboard: false)
+            let activeLabel = (ctx["label"] as? String) ?? ""
+            var sections: [String] = ["**Daily Brief · \(dateStr)**"]
+            if !calLines.isEmpty {
+                sections.append("**Agenda Terdekat**\n" + calLines.joined(separator: "\n"))
+            } else {
+                sections.append("**Agenda Terdekat**\n- Jadwal hari ini & besok kosong — waktu bagus untuk deep work.")
+            }
+            if !activeLabel.isEmpty && activeLabel != "Desktop" {
+                sections.append("**Konteks Aktif:** \(activeLabel)")
+            }
+            if !ghCardBlock.isEmpty {
+                sections.append(ghCardBlock)
+            }
+            completion(AgentActionOutcome(
+                ok: true,
+                message: sections.joined(separator: "\n\n"),
+                pendingId: nil, pendingTitle: nil, pendingDetail: nil,
+                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+            ))
+        }
     }
 
     private static func controlBrowser(action: String, browserHint: String? = nil, query: String? = nil) -> AgentActionOutcome {
@@ -1868,8 +1978,8 @@ final class AgentControlEngine {
             || fm.fileExists(atPath: "/System/Applications/Safari.app")
             || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") != nil
 
-        let mcps = CliBridge.listAntigravityMcps()
-        let notionMcpAvailable = mcps.contains { ($0["name"] ?? "").lowercased().contains("notion") }
+        let mcps = McpHub.listForUI()
+        let notionMcpAvailable = mcps.contains { (($0["name"] as? String) ?? "").lowercased().contains("notion") }
         let resolvedPageId = extractNotionPageId(from: policy.notionDefaultPageId)
             ?? extractNotionPageId(from: policy.notionMemoryUrl)
 
@@ -1891,7 +2001,8 @@ final class AgentControlEngine {
             "safari": [
                 "appInstalled": safariAppInstalled
             ],
-            "mcps": mcps
+            "mcps": mcps,
+            "mcpPresets": McpHub.presetCatalog()
         ]
     }
 
