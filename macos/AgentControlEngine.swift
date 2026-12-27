@@ -2,6 +2,8 @@ import ApplicationServices
 import Carbon
 import Cocoa
 import Foundation
+import ScreenCaptureKit
+import Vision
 
 // Owner-Only macOS Personal Agent Control Engine (0 background daemons, <40ms native execution).
 // Patterns inspired by open-source Rectangle / Loop / AXorcist (AXUIElement + Chromium AXEnhancedUserInterface guard)
@@ -1130,17 +1132,197 @@ final class AgentControlEngine {
         return (title: title.isEmpty ? url : title, url: url)
     }
 
+    // Safe Zero-JS-Injection Page Reader (identical security model to ChatGPT Desktop):
+    // Tier 1 (<25ms): macOS Accessibility Tree (AXWebArea, strictly skipping AXSecureTextField passwords).
+    // Tier 2 (<200ms): On-device Apple Vision OCR on the browser's front window (if Screen Recording allowed).
+    // Never uses Safari "Allow JavaScript from Apple Events" or injects JS into authenticated sessions!
     private static func readBrowserTabText(browser: String, maxChars: Int = 4500) -> String? {
-        let js = "(document.body && document.body.innerText ? document.body.innerText.replace(/\\s+\\n/g, '\\n').trim().slice(0, \(maxChars)) : '')"
-        let src: String
-        if browser == "Safari" {
-            src = "tell application \"Safari\" to if (count of windows) > 0 then return do JavaScript \"\(js)\" in current tab of front window"
-        } else {
-            src = "tell application \"\(browser)\" to if (count of windows) > 0 then return execute active tab of front window javascript \"\(js)\""
+        if let axText = readBrowserTextViaAX(browser: browser, maxChars: maxChars), axText.count >= 40 {
+            return axText
         }
-        let res = runAppleScript(src)
-        let cleaned = res.out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return res.ok && !cleaned.isEmpty ? String(cleaned.prefix(maxChars)) : nil
+        if let ocrText = readBrowserTextViaVisionOCR(browser: browser, maxChars: maxChars), !ocrText.isEmpty {
+            return ocrText
+        }
+        if let axShort = readBrowserTextViaAX(browser: browser, maxChars: maxChars), !axShort.isEmpty {
+            return axShort
+        }
+        return nil
+    }
+
+    private static func findRunningBrowserApp(named browser: String) -> NSRunningApplication? {
+        let low = browser.lowercased()
+        let bundleMap: [String: String] = [
+            "safari": "com.apple.Safari",
+            "google chrome": "com.google.Chrome",
+            "chrome": "com.google.Chrome",
+            "arc": "company.thebrowser.Browser",
+            "brave browser": "com.brave.Browser",
+            "brave": "com.brave.Browser",
+            "microsoft edge": "com.microsoft.edgemac",
+            "edge": "com.microsoft.edgemac"
+        ]
+        if let bid = bundleMap[low],
+           let match = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bid }) {
+            return match
+        }
+        return NSWorkspace.shared.runningApplications.first {
+            ($0.localizedName ?? "").lowercased() == low
+        }
+    }
+
+    private static func axStringAttr(_ el: AXUIElement, _ attr: String) -> String? {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success, let v = val else { return nil }
+        if let s = v as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    private static func axChildren(_ el: AXUIElement) -> [AXUIElement] {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &val) == .success,
+              let arr = val as? [AXUIElement] else { return [] }
+        return arr
+    }
+
+    private static func readBrowserTextViaAX(browser: String, maxChars: Int) -> String? {
+        guard AXIsProcessTrusted(), let app = findRunningBrowserApp(named: browser) else { return nil }
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+
+        // For Chromium-based browsers, gently request accessibility tree if needed
+        let bid = app.bundleIdentifier ?? ""
+        if bid != "com.apple.Safari" {
+            AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+
+        var winRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) != .success || winRef == nil {
+            _ = AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winRef)
+        }
+        guard let winCF = winRef, CFGetTypeID(winCF) == AXUIElementGetTypeID() else { return nil }
+        let winEl = winCF as! AXUIElement
+
+        // 1. Locate AXWebArea first so we skip browser chrome/toolbar/tabs
+        var webArea: AXUIElement?
+        var bfs: [AXUIElement] = [winEl]
+        var bfsIdx = 0
+        var scanned = 0
+        while bfsIdx < bfs.count && scanned < 220 {
+            let cur = bfs[bfsIdx]
+            bfsIdx += 1
+            scanned += 1
+            let role = axStringAttr(cur, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" {
+                webArea = cur
+                break
+            }
+            let kids = axChildren(cur)
+            if !kids.isEmpty {
+                bfs.append(contentsOf: kids.prefix(40))
+            }
+        }
+        guard let root = webArea else { return nil }
+
+        // 2. Depth-first reading-order extraction (strictly skipping AXSecureTextField!)
+        var lines: [String] = []
+        var totalChars = 0
+        var lastLine = ""
+        var visited = 0
+        let deadline = Date().addingTimeInterval(0.28)
+        var stack: [AXUIElement] = [root]
+
+        while let el = stack.popLast(), visited < 950, totalChars < maxChars, Date() < deadline {
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute) ?? ""
+            // Never read password inputs or hidden controls
+            if role == "AXSecureTextField" || role == "AXMenuBar" || role == "AXToolbar" {
+                continue
+            }
+
+            if role == "AXStaticText" || role == "AXHeading" || role == "AXTextArea" {
+                let txt = axStringAttr(el, kAXValueAttribute) ?? axStringAttr(el, kAXTitleAttribute) ?? ""
+                if !txt.isEmpty && txt != lastLine {
+                    lines.append(txt)
+                    lastLine = txt
+                    totalChars += txt.count + 1
+                }
+                continue
+            } else if role == "AXLink" || role == "AXButton" {
+                let kids = axChildren(el)
+                if kids.isEmpty {
+                    let txt = axStringAttr(el, kAXTitleAttribute) ?? axStringAttr(el, kAXDescriptionAttribute) ?? ""
+                    if txt.count >= 2 && txt != lastLine {
+                        lines.append(txt)
+                        lastLine = txt
+                        totalChars += txt.count + 1
+                    }
+                    continue
+                }
+            }
+
+            let kids = axChildren(el)
+            if !kids.isEmpty {
+                for child in kids.prefix(60).reversed() {
+                    stack.append(child)
+                }
+            }
+        }
+
+        let joined = lines.joined(separator: "\n")
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : String(joined.prefix(maxChars))
+    }
+
+    private static func readBrowserTextViaVisionOCR(browser: String, maxChars: Int) -> String? {
+        guard CGPreflightScreenCaptureAccess(),
+              let app = findRunningBrowserApp(named: browser) else { return nil }
+        let targetPid = app.processIdentifier
+        let sema = DispatchSemaphore(value: 0)
+        var extracted: String?
+
+        Task.detached(priority: .userInitiated) {
+            defer { sema.signal() }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let candidates = content.windows.filter {
+                    $0.owningApplication?.processID == targetPid &&
+                    $0.frame.width >= 300 &&
+                    $0.frame.height >= 200
+                }
+                guard let win = candidates.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) }) else {
+                    return
+                }
+                let filter = SCContentFilter(desktopIndependentWindow: win)
+                let cfg = SCStreamConfiguration()
+                let scale = min(1.0, 1440.0 / max(1.0, win.frame.width))
+                cfg.width = max(320, Int(win.frame.width * scale))
+                cfg.height = max(200, Int(win.frame.height * scale))
+                cfg.showsCursor = false
+                let cgImg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.recognitionLanguages = ["id-ID", "en-US"]
+                req.usesLanguageCorrection = true
+                let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+                try handler.perform([req])
+                let obs = (req.results ?? [])
+                let lines = obs.compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let text = lines.joined(separator: "\n")
+                if !text.isEmpty {
+                    extracted = String(text.prefix(maxChars))
+                }
+            } catch {
+                // Silent fallback if window is off-screen or permission revoked
+            }
+        }
+
+        _ = sema.wait(timeout: .now() + 3.0)
+        return extracted
     }
 
     private static func resolveBrowserOpenTarget(_ raw: String) -> (urlString: String, displayLabel: String)? {
@@ -1354,14 +1536,11 @@ final class AgentControlEngine {
                     permission: nil, petMoveSpot: nil, petMoveStyle: nil
                 )
             }
-            let hint = isSafari
-                ? "\n(Aktifkan Safari → Develop → Allow JavaScript from Apple Events agar isi halaman penuh bisa dibaca.)"
-                : ""
             return AgentActionOutcome(
                 ok: true,
-                message: "**\(tab.title)**\n\(tab.url)\(hint)",
+                message: "**\(tab.title)**\n\(tab.url)\n\n(Aktifkan izin Accessibility atau Screen Recording di System Settings — atau klik ikon Kamera di Chat — agar Visi bisa membaca isi halaman secara aman tanpa menyalakan JavaScript Apple Events.)",
                 pendingId: nil, pendingTitle: nil, pendingDetail: nil,
-                permission: nil, petMoveSpot: nil, petMoveStyle: nil
+                permission: "accessibility", petMoveSpot: nil, petMoveStyle: nil
             )
 
         case "get_tab":
