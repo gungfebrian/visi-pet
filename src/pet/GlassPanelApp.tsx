@@ -5770,13 +5770,20 @@ export function GlassPanelApp() {
                     </div>
                     <div className="field">
                       <label>Form</label>
-                      <div className="seg-mini cols-2">
+                      <div className="seg-mini cols-3">
                         <button
                           type="button"
-                          className={pet.form === "figure" ? "active" : ""}
-                          onClick={() => sendVisi({ saveAvatar: true, form: "figure" })}
+                          className={pet.form === "figure" && pet.framing === "bust" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, form: "figure", framing: "bust" })}
                         >
-                          Figure
+                          Body
+                        </button>
+                        <button
+                          type="button"
+                          className={pet.form === "figure" && pet.framing === "face" ? "active" : ""}
+                          onClick={() => sendVisi({ saveAvatar: true, form: "figure", framing: "face" })}
+                        >
+                          Head
                         </button>
                         <button
                           type="button"
